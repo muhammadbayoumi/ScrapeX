@@ -1,0 +1,842 @@
+"""The weekly job says on the newest-Python issue when every dependency has a Windows wheel.
+
+On 2026-11-29 the move to 3.15 stopped on one package: `zstandard` had no cp315 wheel,
+and his PC cannot compile it (#2045). `python-is-current.yml` opened #1705 once and then
+said "Already recorded" every Monday, so nothing would ever have said when the wheel
+landed. `tools/wheels_for_python.py` asks pip, wheels only, for Windows x64, and comments
+on that issue when the list of missing packages changes.
+
+What these hold: the set asked for is all of `pyproject.toml` plus the build tool; every
+missing package is named, not only the first pip meets; a name is recorded only when the
+pinned Python resolves it in the same run; the record is the token's own last comment,
+and nothing else moves it; a comment is posted exactly when the list changed; and every
+way of reaching no verdict exits 2 and posts nothing.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+import wheels_for_python as tool  # noqa: E402
+
+SCRIPT = ROOT / "tools" / "wheels_for_python.py"
+WORKFLOW = ROOT / ".github" / "workflows" / "python-is-current.yml"
+RELEASE = ROOT / ".github" / "workflows" / "release-engine.yml"
+REPO = "muhammadbayoumi/ScrapeX"
+ASKED = ["zstandard>=0.22", "playwright>=1.44", "lxml>=5.2"]
+
+#: What pip printed on 2026-11-29 for CPython 3.15 on Windows x64, wheels only (#2045).
+ZSTANDARD_3_15 = (
+    "ERROR: Could not find a version that satisfies the requirement zstandard>=0.22 "
+    "(from versions: none)\n"
+    "ERROR: No matching distribution found for zstandard>=0.22\n")
+
+#: pip's options that take a value, so the fake can tell a requirement from an argument.
+VALUED = {"--platform", "--implementation", "--python-version", "--abi"}
+
+
+class FakePip:
+    """pip's resolver from memory. `unmet[(python, project)]` is the requirement pip prints
+    when no wheel of that project fits that Python; `needs[project]` what it pulls in."""
+
+    def __init__(self, unmet=None, needs=None):
+        self.unmet = unmet or {}
+        self.needs = needs or {}
+        self.calls: list[tuple[str, tuple[str, ...], bool]] = []
+
+    def __call__(self, args):
+        assert args[0] == "install" and "--dry-run" in args and "--only-binary=:all:" in args
+        python = args[args.index("--python-version") + 1]
+        asked, skip = [], False
+        for arg in args[1:]:
+            if skip or arg in VALUED:
+                skip = not skip
+                continue
+            if not arg.startswith("-"):
+                asked.append(arg)
+        no_deps = "--no-deps" in args
+        self.calls.append((python, tuple(asked), no_deps))
+        for requirement in asked:
+            pulled = [] if no_deps else self.needs.get(tool.project_name(requirement), [])
+            for wanted in [requirement, *pulled]:
+                printed = self.unmet.get((python, tool.project_name(wanted)))
+                if printed is not None:
+                    return 1, (f"ERROR: Could not find a version that satisfies the "
+                               f"requirement {printed} (from versions: none)\nERROR: No "
+                               f"matching distribution found for {printed}\n"), None
+        return 0, "", {"install": [
+            {"metadata": {"name": tool.project_name(r), "version": "1.0"},
+             "download_info": {"url": f"https://files.example/{tool.project_name(r)}-1.0-"
+                                      "py3-none-any.whl"}} for r in asked]}
+
+
+class FakeGitHub:
+    """Stands in for the `GitHub` class: called with the repository, then read and posted to."""
+
+    def __init__(self, comments=(), fail=None):
+        self.comments_ = list(comments)
+        self.fail = fail
+        self.repos: list[str] = []
+        self.posted: list[tuple[int, str]] = []
+
+    def __call__(self, repo):
+        self.repos.append(repo)
+        return self
+
+    def comments(self, issue):
+        if self.fail == "read":
+            raise tool.CouldNotCheck("gh api repos/x exited 1: HTTP 502")
+        return list(self.comments_)
+
+    def post(self, issue, body):
+        if self.fail == "post":
+            raise tool.CouldNotCheck("gh issue comment exited 1: HTTP 403")
+        self.posted.append((issue, body))
+        return f"https://github.com/{REPO}/issues/{issue}#issuecomment-99"
+
+
+class NoGitHub:
+    """A read-only run must never reach GitHub at all."""
+
+    def __call__(self, repo):
+        raise AssertionError("a read-only run asked for GitHub")
+
+
+def _comment(body, login=tool.BOT, number=1):
+    return {"user": {"login": login}, "body": body,
+            "html_url": f"https://github.com/{REPO}/issues/1705#issuecomment-{number}"}
+
+
+def _record(*names, version="3.15"):
+    return f"<!-- python-wheels {version} missing={','.join(names)} -->\n**the verdict**"
+
+
+def _main(capsys, argv, pip, hub, repo=REPO):
+    code = tool.main(argv, pip=pip, github=hub,
+                     environ={"GITHUB_REPOSITORY": repo} if repo is not None else {})
+    return code, capsys.readouterr().out
+
+
+# --- what is asked ------------------------------------------------------------------
+
+
+def test_every_requirement_and_every_extra_is_asked_for_and_the_build_tool_last():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    declared = [*project["dependencies"],
+                *(r for group in project["optional-dependencies"].values() for r in group)]
+
+    asked = tool.requirements()
+
+    assert set(asked) == set(declared) | set(tool.BUILD_TOOLS)
+    assert asked[-len(tool.BUILD_TOOLS):] == list(tool.BUILD_TOOLS)
+    assert len(asked) == len(set(asked)), "a requirement asked for twice"
+
+
+def test_an_extra_added_tomorrow_is_asked_for_too(tmp_path):
+    """Read from the file, not from a list of extras that would have to remember it."""
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('[project]\ndependencies = ["a>=1"]\n'
+                         '[project.optional-dependencies]\nnew = ["b>=2", "a>=1"]\n',
+                         encoding="utf-8")
+
+    assert tool.requirements(pyproject) == ["a>=1", "b>=2", *tool.BUILD_TOOLS]
+
+
+@pytest.mark.parametrize("text", [
+    "",
+    "[project]\n",
+    '[project]\ndependencies = "a>=1"\n',
+    "[project]\ndependencies = [1]\n",
+    '[project]\ndependencies = []\noptional-dependencies = ["x"]\n',
+    '[project]\ndependencies = []\n[project.optional-dependencies]\nx = "y"\n',
+    "this = is = not toml\n",
+], ids=["empty", "no-dependencies", "a-string", "not-strings", "extras-a-list",
+        "an-extra-a-string", "not-toml"])
+def test_a_pyproject_of_another_shape_is_could_not_check(tmp_path, text):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(text, encoding="utf-8")
+
+    with pytest.raises(tool.CouldNotCheck):
+        tool.requirements(pyproject)
+
+
+def test_a_missing_pyproject_is_could_not_check(tmp_path):
+    with pytest.raises(tool.CouldNotCheck, match="could not be read"):
+        tool.requirements(tmp_path / "pyproject.toml")
+
+
+def test_the_target_is_cpython_on_windows_x64_and_nothing_but_wheels():
+    assert tool.wheels_only((3, 15)) == [
+        "--only-binary=:all:", "--platform", "win_amd64", "--implementation", "cp",
+        "--python-version", "3.15", "--abi", "cp315"]
+
+
+# --- reading pip --------------------------------------------------------------------
+
+
+def test_the_refusal_pip_printed_for_zstandard_names_it():
+    assert tool.resolve(["zstandard>=0.22"], (3, 15), lambda args: (1, ZSTANDARD_3_15, None)) \
+        == ([], ["zstandard>=0.22"])
+
+
+@pytest.mark.parametrize("printed, name", [
+    ("zstandard>=0.22", "zstandard"),
+    ("httpx[http2]>=0.27", "httpx"),
+    ("Pydantic_Core<3,>=2", "pydantic-core"),
+    ("zope.interface", "zope-interface"),
+    ("greenlet<4.0,>=3.1.1", "greenlet"),
+])
+def test_a_name_is_compared_in_pep_503s_form(printed, name):
+    assert tool.project_name(printed) == name
+
+
+def test_a_requirement_with_no_project_name_is_could_not_check():
+    with pytest.raises(tool.CouldNotCheck, match="no project name"):
+        tool.project_name(">=1.0")
+
+
+@pytest.mark.parametrize("output", [
+    "",
+    "ERROR: Could not install packages due to an OSError: [Errno 28] No space left\n",
+    "WARNING: Retrying (Retry(total=4)) after connection broken\nERROR: Exception:\n",
+], ids=["silent", "disk", "network-traceback"])
+def test_a_pip_failure_that_names_no_requirement_is_not_a_verdict(output):
+    with pytest.raises(tool.CouldNotCheck, match="without naming a requirement"):
+        tool.resolve(["a"], (3, 15), lambda args: (1, output, None))
+
+
+@pytest.mark.parametrize("report", [
+    None,
+    {},
+    {"install": []},
+    {"install": "a"},
+    {"install": [{"metadata": {"name": "a"}}]},
+    {"install": [{"metadata": {"name": "a", "version": "1"},
+                  "download_info": {"url": "https://files.example/a-1.tar.gz"}}]},
+], ids=["none", "empty", "nothing-installed", "a-string", "no-version", "an-sdist"])
+def test_a_resolution_reported_in_another_shape_is_not_a_verdict(report):
+    with pytest.raises(tool.CouldNotCheck):
+        tool.resolve(["a"], (3, 15), lambda args: (0, "", report))
+
+
+def test_a_resolution_names_the_wheel_of_each_package():
+    report = {"install": [{"metadata": {"name": "lxml", "version": "6.2.0"},
+                           "download_info": {"url": "https://files.example/lxml-6.2.0-cp315-"
+                                                    "cp315-win_amd64.whl"}}]}
+
+    assert tool.resolve(["lxml"], (3, 15), lambda args: (0, "", report)) == (
+        [("lxml", "6.2.0", "lxml-6.2.0-cp315-cp315-win_amd64.whl")], [])
+
+
+# --- the verdict --------------------------------------------------------------------
+
+
+def test_when_the_whole_set_resolves_pip_runs_once_and_nothing_is_missing():
+    pip = FakePip()
+
+    picked, missing = tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)
+
+    assert missing == {}
+    assert [name for name, _, _ in picked] == ["zstandard", "playwright", "lxml"]
+    assert pip.calls == [("3.15", tuple(ASKED), False)]
+
+
+def test_a_missing_wheel_is_named_after_the_set_then_each_requirement_then_the_pin():
+    pip = FakePip(unmet={("3.15", "zstandard"): "zstandard>=0.22"})
+
+    assert tool.missing_wheels(ASKED, (3, 15), (3, 14), pip) == (
+        [], {"zstandard": ("zstandard>=0.22", "zstandard>=0.22")})
+    assert pip.calls == [
+        ("3.15", tuple(ASKED), False),
+        ("3.15", ("zstandard>=0.22",), False),
+        ("3.15", ("playwright>=1.44",), False),
+        ("3.15", ("lxml>=5.2",), False),
+        ("3.14", ("zstandard>=0.22",), True)]
+
+
+def test_a_missing_wheel_deep_under_one_requirement_names_the_one_that_needs_it():
+    pip = FakePip(unmet={("3.15", "greenlet"): "greenlet<4.0,>=3.1.1"},
+                  needs={"playwright": ["greenlet<4.0,>=3.1.1"]})
+
+    assert tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)[1] == {
+        "greenlet": ("greenlet<4.0,>=3.1.1", "playwright>=1.44")}
+
+
+def test_two_missing_under_two_requirements_are_both_named_where_pip_names_one():
+    pip = FakePip(unmet={("3.15", "zstandard"): "zstandard>=0.22",
+                         ("3.15", "lxml"): "lxml>=5.2"})
+
+    assert sorted(tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)[1]) == ["lxml",
+                                                                            "zstandard"]
+    assert pip.calls[0][0:2] == ("3.15", tuple(ASKED))
+
+
+def test_a_name_the_pinned_python_cannot_resolve_either_is_not_recorded():
+    """pip prints the same refusal when PyPI does not answer; the pin tells them apart."""
+    pip = FakePip(unmet={("3.15", "zstandard"): "zstandard>=0.22",
+                         ("3.14", "zstandard"): "zstandard>=0.22"})
+
+    with pytest.raises(tool.CouldNotCheck, match="cannot tell a missing wheel from an index"):
+        tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)
+
+
+def test_a_set_with_no_answer_only_as_a_whole_is_not_a_verdict():
+    def pip(args):
+        asked = [a for a in args if a in ASKED]
+        if len(asked) > 1:
+            return 1, "ERROR: No matching distribution found for conflict>=2\n", None
+        return FakePip()(args)
+
+    with pytest.raises(tool.CouldNotCheck, match="every requirement has one alone"):
+        tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)
+
+
+# --- the record ---------------------------------------------------------------------
+
+
+def test_no_comment_and_a_comment_without_the_marker_are_no_record():
+    assert tool.last_record([], "3.15") is None
+    assert tool.last_record([_comment("Measured 2026-11-29: blocked on zstandard.")],
+                            "3.15") is None
+
+
+def test_the_newest_of_the_tokens_records_for_this_python_wins():
+    comments = [_comment(_record("lxml", "zstandard"), number=1),
+                _comment(_record("zstandard"), number=2)]
+
+    assert tool.last_record(comments, "3.15") == (
+        ("zstandard",), f"https://github.com/{REPO}/issues/1705#issuecomment-2")
+
+
+def test_an_empty_list_is_the_ready_record():
+    assert tool.last_record([_comment(_record())], "3.15")[0] == ()
+
+
+def test_a_person_quoting_the_marker_moves_nothing():
+    comments = [_comment(_record("zstandard"), number=1),
+                _comment(_record(), login="someone", number=2)]
+
+    assert tool.last_record(comments, "3.15")[0] == ("zstandard",)
+
+
+def test_a_record_for_another_python_is_not_this_ones():
+    assert tool.last_record([_comment(_record("lxml", version="3.16"))], "3.15") is None
+
+
+@pytest.mark.parametrize("first", [
+    "<!-- python-wheels 3.15 missing=Zstandard -->",
+    "<!-- python-wheels 3.15 -->",
+    "<!-- python-wheels 3.15 missing=a,,b -->",
+    "<!-- python-wheels 3.15.1 missing= -->",
+    "<!-- python-wheels 3.15 missing=zstandard --> trailing",
+], ids=["capitals", "no-list", "empty-name", "a-patch", "trailing-words"])
+def test_a_token_comment_that_begins_with_the_marker_and_cannot_be_read_stops_the_run(first):
+    with pytest.raises(tool.CouldNotCheck, match="issuecomment-1 begins with the marker"):
+        tool.last_record([_comment(first + "\nbody")], "3.15")
+
+
+def test_a_record_written_with_windows_line_endings_is_read():
+    body = "<!-- python-wheels 3.15 missing=zstandard -->\r\n**the verdict**\r\n"
+
+    assert tool.last_record([_comment(body)], "3.15")[0] == ("zstandard",)
+
+
+@pytest.mark.parametrize("comments", [
+    "not a list",
+    [None],
+    [{"body": "x", "html_url": "u"}],
+    [{"user": None, "body": "x", "html_url": "u"}],
+    [{"user": {"login": tool.BOT}, "html_url": "u"}],
+], ids=["a-string", "none", "no-user", "user-none", "no-body"])
+def test_comments_of_another_shape_stop_the_run(comments):
+    with pytest.raises(tool.CouldNotCheck):
+        tool.last_record(comments, "3.15")
+
+
+def test_a_comment_whose_body_is_null_is_no_record():
+    assert tool.last_record([_comment(None)], "3.15") is None
+
+
+# --- what the issue reads -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("missing", [
+    {},
+    {"zstandard": ("zstandard>=0.22", "zstandard>=0.22")},
+    {"zstandard": ("zstandard>=0.22", "zstandard>=0.22"),
+     "greenlet": ("greenlet<4.0,>=3.1.1", "playwright>=1.44")},
+], ids=["ready", "one", "two"])
+def test_each_verdict_reads_back_as_the_list_it_was_written_from(missing):
+    body = tool.comment("3.15", "3.14", missing)
+
+    assert tool.last_record([_comment(body)], "3.15")[0] == tuple(sorted(missing))
+
+
+def test_the_ready_verdict_says_the_move_can_go_ahead_and_still_needs_the_suite():
+    body = tool.comment("3.15", "3.14", {})
+
+    assert ("**Every dependency now has a Windows wheel for Python 3.15, so the move can go "
+            "ahead.**") in body
+    assert "the suite and the PyInstaller build must pass on 3.15" in body
+
+
+def test_the_missing_verdict_names_each_package_and_what_needs_it():
+    body = tool.comment("3.15", "3.14", {
+        "zstandard": ("zstandard>=0.22", "zstandard>=0.22"),
+        "greenlet": ("greenlet<4.0,>=3.1.1", "playwright>=1.44")})
+
+    assert ("**No Windows wheel for Python 3.15 yet: `greenlet`, `zstandard`.** The move "
+            "waits for them.") in body
+    assert ("- `greenlet`: no wheel meets `greenlet<4.0,>=3.1.1`, which `playwright>=1.44` "
+            "needs") in body
+    assert "- `zstandard`: no wheel meets `zstandard>=0.22`\n" in body
+    assert "resolved for 3.14, the pinned Python, in the same run" in body
+
+
+# --- the run, from the arguments to the comment --------------------------------------
+
+
+def test_the_first_verdict_is_posted_with_its_record(capsys):
+    hub = FakeGitHub()
+
+    code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"],
+                      FakePip(unmet={("3.15", "zstandard"): "zstandard>=0.22"}), hub)
+
+    assert code == 0, out
+    assert hub.repos == [REPO]
+    [(issue, body)] = hub.posted
+    assert issue == 1705
+    assert body.splitlines()[0] == "<!-- python-wheels 3.15 missing=zstandard -->"
+    assert f"Posted https://github.com/{REPO}/issues/1705#issuecomment-99" in out
+
+
+def test_an_unchanged_list_posts_nothing(capsys):
+    hub = FakeGitHub([_comment(_record("zstandard"), number=7)])
+
+    code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"],
+                      FakePip(unmet={("3.15", "zstandard"): "zstandard>=0.22"}), hub)
+
+    assert code == 0, out
+    assert hub.posted == []
+    assert f"Unchanged since https://github.com/{REPO}/issues/1705#issuecomment-7" in out
+
+
+def test_an_unchanged_list_found_in_another_order_posts_nothing(capsys):
+    """zstandard is a dependency and greenlet comes in with the `browser` extra, so they are
+    found in that order; the record lists them sorted."""
+    hub = FakeGitHub([_comment(_record("greenlet", "zstandard"))])
+    pip = FakePip(unmet={("3.15", "zstandard"): "zstandard>=0.22",
+                         ("3.15", "greenlet"): "greenlet<4.0,>=3.1.1"},
+                  needs={"playwright": ["greenlet<4.0,>=3.1.1"]})
+
+    code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"], pip, hub)
+
+    assert code == 0, out
+    assert out.index("MISSING greenlet") < out.index("MISSING zstandard")
+    assert hub.posted == []
+
+
+def test_a_changed_list_is_posted(capsys):
+    hub = FakeGitHub([_comment(_record("lxml", "zstandard"))])
+
+    code, _ = _main(capsys, ["--python", "3.15", "--issue", "1705"],
+                    FakePip(unmet={("3.15", "zstandard"): "zstandard>=0.22"}), hub)
+
+    assert code == 0
+    assert [body.splitlines()[0] for _, body in hub.posted] == [
+        "<!-- python-wheels 3.15 missing=zstandard -->"]
+
+
+def test_the_list_emptying_posts_that_the_move_can_go_ahead(capsys):
+    hub = FakeGitHub([_comment(_record("zstandard"))])
+
+    code, _ = _main(capsys, ["--python", "3.15", "--issue", "1705"], FakePip(), hub)
+
+    assert code == 0
+    [(_, body)] = hub.posted
+    assert body.splitlines()[0] == "<!-- python-wheels 3.15 missing= -->"
+    assert "so the move can go ahead" in body
+
+
+def test_a_ready_list_that_is_already_recorded_posts_nothing(capsys):
+    hub = FakeGitHub([_comment(_record("zstandard"), number=1), _comment(_record(), number=2)])
+
+    code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"], FakePip(), hub)
+
+    assert code == 0
+    assert hub.posted == []
+    assert "Unchanged since" in out
+
+
+def test_without_an_issue_it_reaches_no_github_and_prints_what_it_would_post(capsys):
+    code, out = _main(capsys, ["--python", "3.15"],
+                      FakePip(unmet={("3.15", "zstandard"): "zstandard>=0.22"}), NoGitHub(),
+                      repo=None)
+
+    assert code == 0, out
+    assert "<!-- python-wheels 3.15 missing=zstandard -->" in out
+    assert "MISSING zstandard: no wheel meets zstandard>=0.22" in out
+    assert "Read-only: nothing was compared with an issue, and nothing was posted." in out
+
+
+@pytest.mark.parametrize("fail", ["read", "post"])
+def test_github_not_answering_is_could_not_check(capsys, fail):
+    hub = FakeGitHub(fail=fail)
+
+    code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"],
+                      FakePip(unmet={("3.15", "zstandard"): "zstandard>=0.22"}), hub)
+
+    assert code == 2
+    assert hub.posted == []
+    assert out.rstrip().splitlines()[-1].startswith("COULD NOT CHECK: gh ")
+
+
+def test_pip_not_answering_posts_nothing(capsys):
+    hub = FakeGitHub()
+
+    code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"],
+                      lambda args: (2, "ERROR: Exception:\n", None), hub)
+
+    assert code == 2
+    assert hub.repos == [] and hub.posted == []
+    assert "COULD NOT CHECK: pip exited 2" in out
+
+
+@pytest.mark.parametrize("argv, repo, says", [
+    (["--python", "3.15.1"], REPO, "--python must be MAJOR.MINOR"),
+    (["--python", "3"], REPO, "--python must be MAJOR.MINOR"),
+    (["--python", "3.15", "--issue", "1705"], None, "GITHUB_REPOSITORY"),
+    (["--python", "3.15", "--issue", "1705"], "not a repository", "GITHUB_REPOSITORY"),
+    (["--python", "3.15", "--issue", "0"], REPO, "a positive number"),
+], ids=["a-patch", "a-major", "no-repository", "a-bad-repository", "issue-zero"])
+def test_arguments_of_another_shape_are_could_not_check_before_pip_runs(capsys, argv, repo,
+                                                                        says):
+    pip = FakePip()
+
+    code, out = _main(capsys, argv, pip, FakeGitHub(), repo=repo)
+
+    assert code == 2
+    assert says in out
+    assert pip.calls == []
+
+
+# --- the two real doors: pip and gh -------------------------------------------------
+
+
+def test_the_real_runner_asks_this_interpreters_pip_and_reads_its_report(monkeypatch):
+    def run(command, **kwargs):
+        assert command[:3] == [sys.executable, "-m", "pip"]
+        report = Path(command[command.index("--report") + 1])
+        report.write_text('{"install": []}', encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stdout="out ", stderr="err")
+
+    monkeypatch.setattr(tool.subprocess, "run", run)
+
+    assert tool.run_pip(["install"]) == (0, "out err", {"install": []})
+
+
+def test_the_real_runner_with_no_report_returns_none(monkeypatch):
+    monkeypatch.setattr(tool.subprocess, "run", lambda command, **kwargs:
+                        subprocess.CompletedProcess(command, 1, stdout="", stderr=ZSTANDARD_3_15))
+
+    assert tool.run_pip(["install"]) == (1, ZSTANDARD_3_15, None)
+
+
+def test_a_report_that_is_not_json_is_could_not_check(monkeypatch):
+    def run(command, **kwargs):
+        Path(command[command.index("--report") + 1]).write_text("{", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(tool.subprocess, "run", run)
+
+    with pytest.raises(tool.CouldNotCheck, match="report could not be read"):
+        tool.run_pip(["install"])
+
+
+@pytest.mark.parametrize("error", [OSError("no python"),
+                                   subprocess.TimeoutExpired(["pip"], 600)])
+def test_pip_that_does_not_run_is_could_not_check(monkeypatch, error):
+    def run(command, **kwargs):
+        raise error
+
+    monkeypatch.setattr(tool.subprocess, "run", run)
+
+    with pytest.raises(tool.CouldNotCheck, match="pip did not run"):
+        tool.run_pip(["install"])
+
+
+def test_the_comments_are_read_through_gh_every_page(monkeypatch):
+    asked = []
+
+    def run(command, **kwargs):
+        asked.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps([[{"a": 1}], [{"b": 2}]]),
+                                           stderr="")
+
+    monkeypatch.setattr(tool.subprocess, "run", run)
+
+    assert tool.GitHub(REPO).comments(1705) == [{"a": 1}, {"b": 2}]
+    assert asked == [["gh", "api", "--paginate", "--slurp",
+                      f"repos/{REPO}/issues/1705/comments"]]
+
+
+def test_a_comment_is_posted_through_gh_from_stdin(monkeypatch):
+    seen = {}
+
+    def run(command, **kwargs):
+        seen.update(command=command, stdin=kwargs.get("input"))
+        return subprocess.CompletedProcess(command, 0, stdout="https://x/1705#issuecomment-1\n",
+                                           stderr="")
+
+    monkeypatch.setattr(tool.subprocess, "run", run)
+
+    assert tool.GitHub(REPO).post(1705, "the body") == "https://x/1705#issuecomment-1"
+    assert seen == {"command": ["gh", "issue", "comment", "1705", "--repo", REPO,
+                                "--body-file", "-"], "stdin": "the body"}
+
+
+@pytest.mark.parametrize("stdout", ["not json", json.dumps({"message": "Not Found"}),
+                                    json.dumps([{"a": 1}])],
+                         ids=["not-json", "an-object", "pages-not-lists"])
+def test_gh_answering_in_another_shape_is_could_not_check(monkeypatch, stdout):
+    monkeypatch.setattr(tool.subprocess, "run", lambda command, **kwargs:
+                        subprocess.CompletedProcess(command, 0, stdout=stdout, stderr=""))
+
+    with pytest.raises(tool.CouldNotCheck, match="gh api answered"):
+        tool.GitHub(REPO).comments(1705)
+
+
+def test_gh_failing_says_what_gh_said(monkeypatch):
+    monkeypatch.setattr(tool.subprocess, "run", lambda command, **kwargs:
+                        subprocess.CompletedProcess(command, 1, stdout="",
+                                                    stderr="HTTP 404: Not Found\n"))
+
+    with pytest.raises(tool.CouldNotCheck, match="exited 1: HTTP 404: Not Found"):
+        tool.GitHub(REPO).post(1705, "the body")
+
+
+def test_gh_missing_is_could_not_check(monkeypatch):
+    def run(command, **kwargs):
+        raise FileNotFoundError("gh")
+
+    monkeypatch.setattr(tool.subprocess, "run", run)
+
+    with pytest.raises(tool.CouldNotCheck, match="gh api did not run"):
+        tool.GitHub(REPO).comments(1705)
+
+
+# --- run as the step runs it: the verdict is the process's exit status --------------
+#
+# Every test above calls main() and reads the number it returns. GitHub reads neither: it
+# reads the exit status, which only `raise SystemExit(main())` at the foot of the script
+# sets. -S, because nothing here may need more than the standard library and the tree.
+
+
+def _process(*args, environ=None):
+    return subprocess.run([sys.executable, "-S", str(SCRIPT), *args], cwd=ROOT,
+                          capture_output=True, text=True, encoding="utf-8", timeout=120,
+                          env={"SYSTEMROOT": os.environ.get("SYSTEMROOT", ""), **(environ or {})})
+
+
+def test_run_as_the_step_runs_it_a_python_of_another_shape_exits_2():
+    done = _process("--python", "3.15.1")
+
+    assert done.returncode == 2, (done.stdout, done.stderr)
+    assert done.stdout.startswith("COULD NOT CHECK: --python must be MAJOR.MINOR"), done.stdout
+
+
+def test_run_as_the_step_runs_it_an_issue_with_no_repository_exits_2():
+    done = _process("--python", "3.15", "--issue", "1705")
+
+    assert done.returncode == 2, (done.stdout, done.stderr)
+    assert "GITHUB_REPOSITORY" in done.stdout
+
+
+def test_run_as_the_step_runs_it_with_no_python_exits_2():
+    done = _process()
+
+    assert done.returncode == 2, (done.stdout, done.stderr)
+    assert "--python" in done.stderr
+
+
+# --- the workflow that runs it -------------------------------------------------------
+
+
+def _workflow() -> dict:
+    parsed = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    assert isinstance(parsed, dict) and list(parsed.get("jobs") or {}) == ["newest"], parsed
+    return parsed
+
+
+def _steps() -> list[dict]:
+    steps = _workflow()["jobs"]["newest"]["steps"]
+    assert isinstance(steps, list) and all(isinstance(step, dict) for step in steps), steps
+    return steps
+
+
+def _running_the_tool() -> list[dict]:
+    """The steps whose command is the tool; the issue body only names it."""
+    found = [s for s in _steps()
+             if str(s.get("run") or "").strip().startswith("python tools/wheels_for_python.py")]
+    assert len(found) == 2, f"expected the recording step and the read-only one: {found}"
+    return found
+
+
+def test_the_check_runs_on_windows_under_the_newest_python_itself():
+    """pip judges markers against the interpreter running it, so on Linux, or under the
+    pin, the set it checked would not be the set his PC installs."""
+    steps = _steps()
+    pythons = [i for i, s in enumerate(steps) if "setup-python" in str(s.get("uses") or "")]
+
+    assert _workflow()["jobs"]["newest"]["runs-on"] == "windows-latest"
+    assert [steps[i].get("id") for i in pythons] == ["newest-python"]
+    assert all(steps.index(step) > pythons[0] for step in _running_the_tool())
+    assert all(step.get("shell") == "bash" for step in _running_the_tool())
+
+
+def test_the_recording_step_takes_the_newest_and_its_issue_from_the_comparison():
+    compare = next(s for s in _steps() if s.get("id") == "compare")
+    recording = next(s for s in _running_the_tool() if "--issue" in s["run"])
+
+    assert 'echo "newest=$newest" >> "$GITHUB_OUTPUT"' in compare["run"]
+    assert 'echo "issue=$issue" >> "$GITHUB_OUTPUT"' in compare["run"]
+    assert recording["if"] == "steps.compare.outputs.issue != ''"
+    assert recording["env"]["NEWEST"] == "${{ steps.compare.outputs.newest }}"
+    assert recording["env"]["ISSUE"] == "${{ steps.compare.outputs.issue }}"
+    assert recording["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert recording["run"].strip() == (
+        'python tools/wheels_for_python.py --python "$NEWEST" --issue "$ISSUE"')
+
+
+def test_the_issue_number_is_taken_whether_the_issue_is_found_or_opened():
+    """`exit 0` on "Already recorded" used to end the step, and the wheels are asked about
+    exactly then: every week after the first."""
+    run = next(s for s in _steps() if s.get("id") == "compare")["run"]
+
+    assert "Already recorded" in run
+    assert re.search(r"issue=\$\(gh issue list .*--jq 'map\(\.number\) \| min // empty'\)", run)
+    assert 'issue=${url##*/}' in run
+    assert run.index("Already recorded") < run.index('echo "issue=$issue"')
+    assert run.count("exit 0") == 1, "only the engine being on the newest ends the step early"
+
+
+def _run_the_comparison(tmp_path: Path, pinned: str, newest: str, existing: str = "",
+                        created: str = f"https://github.com/{REPO}/issues/1706"):
+    """RUN, NOT READ: the comparison step's own script, as GitHub runs `shell: bash`.
+
+    `python` answers `newest`, and `gh` answers `existing` to the issue search and
+    `created` to opening one, logging each call's first four words. Both are shell
+    functions, not files on PATH: Git's bin\\bash.exe launcher puts the real tools first
+    (tests/test_the_tag_follows_the_version.py). Any other `gh` call fails the step.
+    """
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("bash is not on PATH, so the step's script cannot be run")
+    script = next(s for s in _steps() if s.get("id") == "compare")["run"]
+    assert "${{" not in script
+    (tmp_path / ".python-version").write_text(f"{pinned}\r\n", encoding="utf-8")
+    log, output = tmp_path / "gh.log", tmp_path / "output"
+    output.write_text("", encoding="utf-8")
+    stubs = (f'gh() {{ printf "%s\\n" "$1 $2 $3 $4" >> "{log.as_posix()}"\n'
+             f'  case "$1 $2" in\n'
+             f'    "issue list") printf "%s" "{existing}" ;;\n'
+             f'    "issue create") printf "%s\\n" "{created}" ;;\n'
+             f"    *) return 99 ;;\n"
+             f"  esac; }}\n"
+             f'python() {{ printf "%s\\n" "{newest}"; }}\n')
+    step = tmp_path / "step.sh"
+    step.write_text(stubs + script, encoding="utf-8", newline="\n")
+    done = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", step.as_posix()],
+                          cwd=tmp_path, capture_output=True, text=True, encoding="utf-8",
+                          timeout=60, env={**os.environ, "GITHUB_OUTPUT": output.as_posix()})
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return done, output.read_text(encoding="utf-8").splitlines(), calls
+
+
+@pytest.mark.parametrize("pinned, newest", [("3.15", "3.15"), ("3.15", "3.14")],
+                         ids=["on-the-newest", "the-runner-behind-the-pin"])
+def test_the_comparison_with_nothing_newer_hands_nothing_on(tmp_path, pinned, newest):
+    done, output, calls = _run_the_comparison(tmp_path, pinned, newest)
+
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    assert "The engine is on the newest stable Python." in done.stdout
+    assert output == [] and calls == []
+
+
+def test_an_issue_already_open_is_handed_to_the_wheel_check_and_not_opened_again(tmp_path):
+    done, output, calls = _run_the_comparison(tmp_path, "3.14", "3.15", existing="1705")
+
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    assert "Already recorded: Python 3.15 is out and the engine is on 3.14 (#1705)" \
+        in done.stdout
+    assert output == ["newest=3.15", "issue=1705"]
+    assert calls == ["issue list --state open"]
+
+
+def test_an_issue_opened_this_run_is_handed_to_the_wheel_check(tmp_path):
+    done, output, calls = _run_the_comparison(tmp_path, "3.14", "3.15")
+
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    assert output == ["newest=3.15", "issue=1706"]
+    assert calls == ["issue list --state open",
+                     "issue create --title Python 3.15 is out and the engine is on 3.14"]
+
+
+def test_an_issue_opened_with_no_number_stops_the_step(tmp_path):
+    done, output, _ = _run_the_comparison(tmp_path, "3.14", "3.15", created="nothing useful")
+
+    assert done.returncode == 1
+    assert "No issue number to record the wheels on" in done.stderr
+    assert output == []
+
+
+def test_a_dispatch_that_names_a_python_files_nothing_and_comments_nothing():
+    compare = next(s for s in _steps() if s.get("id") == "compare")
+    read_only = next(s for s in _running_the_tool() if "--issue" not in s["run"])
+    inputs = _workflow()[True]["workflow_dispatch"]["inputs"]
+
+    assert inputs["python"]["default"] == ""
+    assert compare["if"] == "github.event_name != 'workflow_dispatch' || inputs.python == ''"
+    assert read_only["if"] == "github.event_name == 'workflow_dispatch' && inputs.python != ''"
+    assert read_only["env"] == {"ASKED": "${{ inputs.python }}"}, "no token: it cannot write"
+    assert read_only["run"].strip() == 'python tools/wheels_for_python.py --python "$ASKED"'
+
+
+def test_no_step_splices_an_expression_into_its_command():
+    """A dispatch input is text someone typed; it reaches the shell as an environment
+    variable or not at all."""
+    spliced = [step.get("name") for step in _steps() if "${{" in str(step.get("run") or "")]
+
+    assert spliced == []
+
+
+def test_one_run_at_a_time_so_two_cannot_both_find_no_record():
+    concurrency = _workflow()["concurrency"]
+
+    assert concurrency["cancel-in-progress"] is False
+    assert concurrency["group"] == "${{ github.workflow }}"
+
+
+def test_the_build_tool_asked_for_is_the_one_the_release_build_installs():
+    """PyInstaller is in no extra; release-engine.yml installs it by name. Pinning it there
+    (#1322) must change what this asks for, so the two are held together."""
+    installed = {token.strip("\"'")
+                 for line in RELEASE.read_text(encoding="utf-8").splitlines()
+                 if "pip install" in line
+                 for token in line.split() if token.lower().startswith("pyinstaller")}
+
+    assert installed == set(tool.BUILD_TOOLS), (
+        f"release-engine.yml installs {sorted(installed)}; BUILD_TOOLS asks for "
+        f"{list(tool.BUILD_TOOLS)}")

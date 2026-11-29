@@ -136,8 +136,10 @@ def test_the_upgrade_issue_reaches_the_engine_he_runs():
     issue must name that step, and each name it cites must still be real — a renamed
     command would leave a checklist that sends the next upgrade to nothing."""
     body = _issue_body()
-    for cited in ("scrapex/nativehost.py", "write_launcher", "install-native-host", "[ui]"):
+    for cited in ("scrapex/nativehost.py", "write_launcher", "install-native-host", "[ui]",
+                  "tools/wheels_for_python.py"):
         assert cited in body, f"the upgrade issue no longer names {cited!r}"
+    assert (ROOT / "tools" / "wheels_for_python.py").is_file()
     assert callable(getattr(nativehost, "write_launcher", None))
     subcommands = next(action.choices for action in build_parser()._actions
                        if isinstance(action, argparse._SubParsersAction))
