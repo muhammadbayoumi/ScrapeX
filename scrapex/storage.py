@@ -32,7 +32,9 @@ import re
 import shutil
 import sqlite3
 import sys
+import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
@@ -51,6 +53,12 @@ POINTER_FILE = Path(
 
 # A move needs room for the copy plus headroom for the WAL and normal growth.
 FREE_SPACE_MARGIN = 1.2
+
+# HOW LONG A REFUSED RENAME IS RETRIED (#2035). A virus scanner or the search indexer
+# opens a file for a moment after it changes, and Windows refuses to rename a file
+# anyone holds. A handle that stays longer than this belongs to a program that has the
+# database open, and that is said rather than waited out.
+RENAME_PATIENCE_S = 3.0
 
 # Windows drive types (winbase.h). Used only to warn, never to refuse.
 _DRIVE_REMOVABLE, _DRIVE_REMOTE = 2, 4
@@ -1167,12 +1175,87 @@ def backup_now(conn: sqlite3.Connection, db_path: Path | str, tag: str = "manual
     return result
 
 
-def restore(db_path: Path | str, backup_path: Path | str) -> RunResult:
+#: Said whenever the file stays held after this process let go of it: the holder is a
+#: program ScrapeX cannot see into. One sentence for restore, start fresh and the
+#: command line, which all switch the file through `_switch`.
+_HELD_ELSEWHERE = ("ScrapeX cannot tell which program; DB Browser for SQLite and a "
+                   "ScrapeX engine that is still running are the usual ones. Close it "
+                   "and try again. Nothing was changed.")
+
+
+def _replace_patiently(src: Path, dst: Path) -> None:
+    """`os.replace`, retried for `RENAME_PATIENCE_S` while the file is refused as in use."""
+    deadline = time.monotonic() + RENAME_PATIENCE_S
+    pause = 0.05
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if time.monotonic() + pause > deadline:
+                raise
+            time.sleep(pause)
+            pause = min(pause * 2, 0.5)
+
+
+def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
+    """Put `incoming` where `path` is, keeping what was there at `displaced`.
+
+    Returns whether there was a live file to keep. The one place a restore, a start
+    fresh and `scrapex restore-database` replace the warehouse, so all three treat its
+    log the same way (#2035).
+
+    THE LOG IS FOLDED FIRST. SQLite folds the `-wal` into the main file only when the
+    last connection closes, and a rename carries the main file alone. The route used to
+    delete the old log after the switch, so the database it promised to keep "still on
+    disk" lost every transaction the log had not folded; the command line left the log
+    where it was, beside the copy that took the name, and SQLite replays a log into
+    whatever file has its name. `drain_wal` folds it, or says that a reader stopped it.
+
+    THE RENAMES ARE PATIENT, briefly: see `RENAME_PATIENCE_S`.
+
+    The caller keeps everything of its own off the file meanwhile; what still holds it
+    after that is another program, and the refusal says so. On any failure the original
+    is back where it was and nothing has changed.
+    """
+    kept = False
+    try:
+        if path.exists():
+            if not drain_wal(path):
+                raise StorageRefused(
+                    "Another program is reading the database right now, so it could not "
+                    "be set aside safely. " + _HELD_ELSEWHERE)
+            _replace_patiently(path, displaced)
+            kept = True
+            # What is left of the old log describes nothing now -- the fold emptied it --
+            # and a log beside the copy about to take this name is replayed into it.
+            for suffix in ("-wal", "-shm"):
+                path.with_name(path.name + suffix).unlink(missing_ok=True)
+        _replace_patiently(incoming, path)
+    except OSError as exc:
+        incoming.unlink(missing_ok=True)
+        if kept and not path.exists():
+            _replace_patiently(displaced, path)          # put the original back
+        raise StorageRefused(
+            f"Another program on this computer has the database open, so it could not "
+            f"be replaced ({exc}). " + _HELD_ELSEWHERE) from exc
+    except StorageRefused:
+        incoming.unlink(missing_ok=True)
+        raise
+    return kept
+
+
+def restore(db_path: Path | str, backup_path: Path | str, *,
+            quiet: Callable[[], AbstractContextManager] = nullcontext) -> RunResult:
     """Make a backup live again WITHOUT overwriting the current database.
 
     The current file is moved aside under a name that says what it is; only then
     does the backup take its place. Nothing is destroyed, so a restore chosen by
     mistake is undone by moving one file back.
+
+    `quiet` keeps the rest of the process off the file while it is switched -- the
+    engine's own requests and job worker (`webui.app`) -- and is entered only for the
+    switch, never for the copy before it.
     """
     path = Path(db_path)
 
@@ -1198,8 +1281,31 @@ def restore(db_path: Path | str, backup_path: Path | str) -> RunResult:
         raise StorageRefused(
             "ScrapeX restores only a backup it listed for this database. Reopen "
             "the Storage page to refresh the list, then pick the backup again.")
+    displaced = put_in_place(path, source, quiet=quiet)
+    detail = f"Restored from {source.name}."
+    if displaced:
+        detail += (f" The database that was here is still on disk as "
+                   f"{displaced.name} — delete it yourself once you have "
+                   "confirmed the restore.")
+    return RunResult(ok=True, location=str(path), detail=detail)
+
+
+def put_in_place(path: Path, source: Path, *,
+                 quiet: Callable[[], AbstractContextManager] = nullcontext) -> Path | None:
+    """Make `source` the live database at `path`. Returns where the old one was kept.
+
+    The restore itself, for the panel's route and for `scrapex restore-database` alike,
+    so both accept the same backups (#2035): the command line opened the copy with
+    `EngineDatabase.connect()`, which demands this build's exact schema, and refused
+    his 26 October bundle that the route restored. A backup only behind this build is
+    restorable, and the engine's next start upgrades it.
+
+    WHO MAY NAME `source` IS THE CALLER'S QUESTION. The route accepts only a backup it
+    listed, because a path posted to it can come from any page in the browser; the
+    command line is a person naming a file on their own machine.
+    """
     try:
-        if source == path.resolve():
+        if Path(source).resolve() == path.resolve():
             raise StorageRefused("The selected backup is already the live database.")
     except OSError:
         pass
@@ -1231,43 +1337,22 @@ def restore(db_path: Path | str, backup_path: Path | str) -> RunResult:
             "was not changed. Try an older backup or another storage device."
         )
 
-    displaced = ""
+    displaced = path.with_name(f"{path.stem}.replaced-{settings.file_stamp()}{path.suffix}")
+    # Unguarded, a refused switch escaped as a bare 500 and stranded a full-size copy
+    # of the warehouse at .restore-incoming that nothing ever counted: whatever
+    # stops it -- the switch, or `quiet` refusing to clear the way -- removes the copy.
     try:
-        if path.exists():
-            displaced = str(path.with_name(
-                f"{path.stem}.replaced-{settings.file_stamp()}{path.suffix}"))
-            # On Windows this fails outright if ANY connection still holds the
-            # live database — the job worker keeps one open for its whole life.
-            # Unguarded, it escaped as a bare 500 and stranded a full-size copy
-            # of the warehouse at .restore-incoming that nothing ever counted.
-            os.replace(path, displaced)
-        os.replace(incoming, path)
-    except OSError as exc:
-        if displaced and not path.exists():   # put the original back
-            os.replace(displaced, path)
+        with quiet():
+            kept = _switch(path, incoming, displaced)
+    except BaseException:
         incoming.unlink(missing_ok=True)
-        raise StorageRefused(
-            f"The database could not be replaced ({exc}). Another part of ScrapeX "
-            "still has it open — stop any running crawl and try again. Nothing "
-            "was changed.") from exc
-    # The WAL of the replaced database describes a file that is no longer there.
-    for suffix in ("-wal", "-shm"):
-        try:
-            path.with_name(path.name + suffix).unlink(missing_ok=True)
-        except OSError:
-            # Cosmetic, and AFTER the commit point: the restore succeeded and
-            # must not be reported as a failure because a stale journal lingered.
-            pass
-    detail = f"Restored from {source.name}."
-    if displaced:
-        detail += (f" The database that was here is still on disk as "
-                   f"{Path(displaced).name} — delete it yourself once you have "
-                   "confirmed the restore.")
-    return RunResult(ok=True, location=str(path), detail=detail)
+        raise
+    return displaced if kept else None
 
 
 def start_fresh(db_path: Path | str,
-                initialize: Callable[[Path], None]) -> RunResult:
+                initialize: Callable[[Path], None], *,
+                quiet: Callable[[], AbstractContextManager] = nullcontext) -> RunResult:
     """Put an EMPTY warehouse in place. The full one is sealed aside, not erased.
 
     Restore's shape exactly, with the incoming file built by `initialize`
@@ -1276,9 +1361,9 @@ def start_fresh(db_path: Path | str,
     every row and is named like a backup on purpose: it appears in the Restore
     picker, so undoing a reset is the same one click as any other restore.
 
-    Same commit discipline as restore: the switch is the only destructive-
-    LOOKING step and it is a rename; on failure the original is put back and
-    nothing has changed.
+    Same commit discipline as restore, through the same `_switch` and the same
+    `quiet`: the switch is the only destructive-LOOKING step and it is a rename; on
+    failure the original is put back and nothing has changed.
     """
     path = Path(db_path)
     incoming = path.with_name(path.name + ".fresh-incoming")
@@ -1295,33 +1380,18 @@ def start_fresh(db_path: Path | str,
             f"The fresh database did not pass a health check ({verdict['status']}): "
             f"{verdict['detail']} The current database was not touched.")
 
-    displaced = ""
+    displaced = path.with_name(
+        f"{path.stem}.reset-backup-{settings.file_stamp()}{path.suffix}")
     try:
-        if path.exists():
-            displaced = str(path.with_name(
-                f"{path.stem}.reset-backup-{settings.file_stamp()}{path.suffix}"))
-            # Windows refuses this while ANY connection holds the live file —
-            # the caller must have released the worker's connection first, and
-            # must hold no connection of its own (restore's hard lesson).
-            os.replace(path, displaced)
-        os.replace(incoming, path)
-    except OSError as exc:
-        if displaced and not path.exists():   # put the original back
-            os.replace(displaced, path)
+        with quiet():
+            kept = _switch(path, incoming, displaced)
+    except BaseException:
         incoming.unlink(missing_ok=True)
-        raise StorageRefused(
-            f"The database could not be replaced ({exc}). Another part of ScrapeX "
-            "still has it open — stop any running crawl and try again. Nothing "
-            "was changed.") from exc
-    for suffix in ("-wal", "-shm"):
-        try:
-            path.with_name(path.name + suffix).unlink(missing_ok=True)
-        except OSError:
-            pass                                   # cosmetic, after the commit
+        raise
     detail = "Started fresh with an empty database."
-    if displaced:
+    if kept:
         detail += (f" Everything that was here is intact in "
-                   f"{Path(displaced).name}, listed under Restore — restoring "
+                   f"{displaced.name}, listed under Restore — restoring "
                    "it undoes this completely.")
     return RunResult(ok=True, location=str(path), detail=detail)
 

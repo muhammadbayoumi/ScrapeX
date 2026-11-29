@@ -1065,6 +1065,16 @@ HEARTBEAT_MAX_AGE_S = 30.0
 # poll is still due on the next one, half a second later.
 SCHEDULE_LOCK_TIMEOUT_S = 2.0
 
+# HOW LONG A SWITCH OF THE FILE WAITS FOR THE WORKER TO LET GO (#982, #2035). An idle
+# worker lets go at the top of its next pass, but the pass it is in may first sit out a
+# lock wait of its own -- SCHEDULE_LOCK_TIMEOUT_S, or `write_lock`'s ten seconds on the
+# pass that refreshes the rates -- and the switch holds the write lock throughout. Past
+# this the answer is a refusal that says why, never a rename under the worker's handle.
+HOLD_WAIT_S = 15.0
+
+# How often a worker that has let go looks whether the hold has ended.
+_HOLD_POLL_S = 0.05
+
 # A JOB may go quiet for far longer than a loop pass and still be healthy:
 # a polite crawler waits out a Crawl-delay between requests, and job 40
 # logged progress every ~8 minutes against a rate-limited shop. Judging a
@@ -1437,6 +1447,22 @@ def _finish(conn: sqlite3.Connection, job_id: int, status: JobStatus, error_summ
 
 # ---- the background worker ---------------------------------------------------
 
+class DatabaseStillHeld(RuntimeError):
+    """The worker did not let go of the warehouse within the hold's bound.
+
+    `jobs` names the jobs of this runtime whose threads hold their own connections; it
+    is empty when the loop itself was still busy, so a caller never blames a crawl that
+    is not there (#2035).
+    """
+
+    def __init__(self, jobs: list[str], waited_s: float) -> None:
+        self.jobs = jobs
+        self.waited_s = waited_s
+        super().__init__(
+            f"jobs {', '.join(jobs)} hold the database" if jobs else
+            f"the job worker did not let go of the database within {waited_s:g}s")
+
+
 class JobRunner:
     """One poll loop that dispatches queued jobs, running several at once.
 
@@ -1467,7 +1493,11 @@ class JobRunner:
         self._poll_interval_s = poll_interval_s
         self._capture = capture          # injectable so the thread itself is testable
         self._stop = threading.Event()
-        self._reopen = threading.Event()   # a restore needs our file handle gone
+        # A SWITCH OF THE FILE NEEDS IT LET GO OF, AND KEPT LET GO OF (#982). `_hold` is
+        # set by whoever is about to rename the warehouse; `_let_go` is the loop's answer
+        # that it has closed its connection and is staying away. See `database_held`.
+        self._hold = threading.Event()
+        self._let_go = threading.Event()
         self._thread: threading.Thread | None = None
         # job_ref -> its running thread. The loop launches into this and reaps
         # from it; the SAME admission below is shared by every job in it, which
@@ -1512,15 +1542,56 @@ class JobRunner:
                               lock=lambda: dbmod.write_lock(self._db_path),
                               **extras)
 
-    def release_database(self) -> None:
-        """Ask the worker to drop its connection before the next poll.
+    def running_jobs(self) -> list[str]:
+        """The jobs this runtime is executing now, each on a thread that holds its own
+        connection to the warehouse."""
+        return sorted(ref for ref, thread in dict(self._running).items()
+                      if thread.is_alive())
 
-        A restore has to RENAME the live database, and on Windows an open handle
-        makes that impossible. The route gave up its own connection; this one is
-        held for the worker's whole life, so it has to be asked. The worker
-        reopens on its next iteration, which is also the only safe moment.
+    @contextmanager
+    def database_held(self, timeout_s: float | None = None):
+        """Close the worker's connection, and keep it closed until the block ends.
+
+        `release_database` stood here and was a flag, not a lease (#982): the loop
+        dropped its handle and reopened it one poll later, while a restore spent about
+        two minutes reading, copying and re-reading his 2.5 GB before the rename that
+        needs the file unheld. On Windows every restore of a warehouse that size failed
+        with WinError 32 on an idle engine (#2035).
+
+        NOTHING NEW STARTS WHILE THIS IS ASKED. A job thread holds its own connection and
+        cannot be torn mid-wave, so the loop lets go only once the wave is empty, and
+        dispatches nothing meanwhile. A wave that outlasts `timeout_s` is a refusal that
+        names its jobs (`DatabaseStillHeld`), never a rename attempted under its handles.
+
+        A loop that is not running holds nothing, so there is nothing to wait for.
+        `timeout_s` defaults to `HOLD_WAIT_S`, read when asked rather than when defined.
         """
-        self._reopen.set()
+        if timeout_s is None:
+            timeout_s = HOLD_WAIT_S
+        if not self.is_alive:
+            yield
+            return
+        self._let_go.clear()
+        self._hold.set()
+        try:
+            if not self._let_go.wait(timeout_s):
+                raise DatabaseStillHeld(self.running_jobs(), timeout_s)
+            yield
+        finally:
+            self._hold.clear()
+
+    def _stay_away(self, conn: sqlite3.Connection | None) -> None:
+        """Let go of the warehouse and stay away while a switch of the file is held.
+
+        The caller holds no connection afterwards, so the first pass after the hold
+        reopens whatever file is there then -- the restored one -- through the loop's
+        reconnect, which reclaims what that file says was mid-flight.
+        """
+        if conn is not None:
+            conn.close()
+        while self._hold.is_set() and not self._stop.is_set():
+            self._let_go.set()       # every turn: a later holder clears it before asking
+            self._stop.wait(_HOLD_POLL_S)
 
     def _follow_the_warehouse(self, conn: sqlite3.Connection) -> sqlite3.Connection:
         """Reopen if the database moved under us; otherwise return `conn` as is.
@@ -1529,28 +1600,23 @@ class JobRunner:
         file must finish against it, and the switch is only safe at the same
         boundary the pause and cancel controls already use.
 
-        NOTHING IS COMMITTED UNTIL THE NEW HANDLE EXISTS. The handle really does
-        have to be released before the reopen — a restore renames the file and
-        Windows will not rename what anyone holds — so the failure window cannot
-        be closed by opening first. What CAN be fixed is what a failed reopen
-        leaves behind. Clearing `_reopen` and moving `_db_path` up front meant
-        that a connect which raised (the instant during `os.replace` when the
-        path does not exist, a migration mismatch, a locked file) left the loop
-        holding a CLOSED connection that the guard above then returned on every
-        later pass: no crawls, no scheduler, no heartbeat, and the failure
-        recorder's own rollback raising on the same dead handle, so nothing was
-        written anywhere. Both are now committed only on success, and the caller
-        drops the dead handle — so a transient fault stays transient.
+        NOTHING IS COMMITTED UNTIL THE NEW HANDLE EXISTS. Moving `_db_path` up front
+        meant that a connect which raised (a migration mismatch, a locked file, an
+        unplugged drive) left the loop holding a CLOSED connection that the guard
+        above then returned on every later pass: no crawls, no scheduler, no
+        heartbeat, and the failure recorder's own rollback raising on the same dead
+        handle, so nothing was written anywhere. It is now committed only on
+        success, and the caller drops the dead handle — so a transient fault stays
+        transient.
+
+        A RESTORE DOES NOT COME THROUGH HERE: its file keeps the same path, and the
+        worker stays away from it while it is switched (`database_held`).
         """
         current = str(self._path_provider())
-        if current == str(self._db_path) and not self._reopen.is_set():
+        if current == str(self._db_path):
             return conn
         conn.commit()
         conn.close()
-        # Give the file up for a moment: a restore renames it while we wait, and
-        # reopening immediately would take the handle straight back.
-        if self._stop.wait(self._poll_interval_s):
-            pass
         fresh = dbmod.connect(current)
         # ANYTHING LEFT RUNNING BELONGS TO THE OLD FILE -- and `keep` is passed anyway.
         # `_loop` only reaches this when `self._running` is empty, so the set is empty and
@@ -1559,7 +1625,6 @@ class JobRunner:
         reclaim_orphaned_jobs(fresh, keep=set(self._running))
         fresh.commit()
         self._db_path = current
-        self._reopen.clear()
         return fresh
 
     def _refresh_rates(self, conn) -> None:
@@ -1656,11 +1721,23 @@ class JobRunner:
             reclaim_orphaned_jobs(conn)     # a previous runtime may have died mid-run
             while not self._stop.wait(self._poll_interval_s):
                 try:
+                    self._reap_finished()
+                    # A SWITCH OF THE FILE IS WAITING (`database_held`), and nothing of
+                    # this runtime still holds it: let go, and stay away until it is
+                    # done. Before the reconnect below, which is how the first pass
+                    # afterwards opens the file the switch left in place.
+                    if self._hold.is_set() and not self._running:
+                        try:
+                            self._stay_away(conn)
+                        finally:
+                            conn = None
+                        continue
                     if conn is None:
                         # A previous pass released the handle and could not get
-                        # a new one. Retrying here is the whole recovery: the
-                        # fault that broke the reopen (a restore mid-rename, an
-                        # unplugged drive) is usually over by the next poll.
+                        # a new one, or a switch of the file has just ended.
+                        # Retrying here is the whole recovery: the fault that broke
+                        # the reopen (an unplugged drive, a locked file) is usually
+                        # over by the next poll.
                         conn = dbmod.connect(self._db_path)
                         # `keep` IS THE DIFFERENCE BETWEEN A CRASH AND A RECONNECT.
                         # `reclaim_orphaned_jobs` justifies itself with "at startup any
@@ -1671,9 +1748,8 @@ class JobRunner:
                         # startup call twenty lines up passes nothing, which is correct:
                         # at startup nothing of ours is running.
                         reclaim_orphaned_jobs(conn, keep=set(self._running))
-                    self._reap_finished()
-                    # A database move or a restore renames the live file, which
-                    # cannot happen under a live crawl handle — so the reopen
+                    # A database move changes the live file, which cannot happen
+                    # under a live crawl handle — so the reopen
                     # waits until every job thread has let its connection go.
                     # This is the same boundary the single-job worker used
                     # ("between jobs"); with several jobs it is "between waves".
@@ -1693,6 +1769,10 @@ class JobRunner:
                     # an idle pass `continue`s before it gets there.
                     clear_worker_failure(conn)
                     conn.commit()
+                    if self._hold.is_set():
+                        # A switch of the file waits for this wave to end: start
+                        # nothing new, and take no lock it is holding.
+                        continue
                     # The local runtime IS the scheduler (spec 26) — browser
                     # alarms cannot be relied on to wake anything.
                     self._fire_schedules(conn)
@@ -1755,14 +1835,15 @@ class JobRunner:
     def _dispatch(self, conn: sqlite3.Connection) -> None:
         """Fill the wave up to the budget with queued jobs.
 
-        A reopen pending means a rename is waiting on our handles, so nothing new
-        starts until the wave drains — see the loop. The admission is created
+        A move pending, or a hold (`database_held`), means a switch of the file is
+        waiting on our handles, so nothing new starts until the wave drains — see
+        the loop. The admission is created
         once per wave and reused while any job runs, because a NEW admission per
         job would give each its own host locks and the cross-job rule would
         govern nothing. Its budget is re-read only when the wave is empty, so a
         setting change takes effect between waves rather than mid-crawl.
         """
-        if str(self._path_provider()) != str(self._db_path) or self._reopen.is_set():
+        if str(self._path_provider()) != str(self._db_path) or self._hold.is_set():
             return
         capacity = job_capacity(conn)
         if not self._running or self._admission is None:

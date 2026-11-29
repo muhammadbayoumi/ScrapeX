@@ -1,0 +1,690 @@
+"""A restore puts its copy in place with the engine running, on Windows too (#2035, #982).
+
+Windows refuses to rename a file anyone holds open, and SQLite opens its files without
+`FILE_SHARE_DELETE`, so one handle anywhere in the engine defeats the switch: the job
+worker's, or any request's. His restore of 2026-11-28 failed that way on an idle engine
+("[WinError 32] ... stop any running crawl"), with no crawl anywhere, and was finished by
+hand with the engine stopped.
+
+Linux, where CI runs, renames an open file without a word. So every test that switches a
+file runs under `windows_renames`: on Windows it is the operating system itself, and
+elsewhere a model that refuses `os.replace` and `os.unlink` on a file this process holds
+open, read from the process's own descriptors in `/proc`.
+"""
+from __future__ import annotations
+
+import inspect
+import os
+import shutil
+import sqlite3
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from scrapex import cli, storage  # noqa: E402
+from scrapex import db as dbmod  # noqa: E402
+from scrapex.config import MANIFEST_FILE  # noqa: E402
+from scrapex.databases import DatabaseRegistry, EngineDatabase  # noqa: E402
+from scrapex.jobs import HEARTBEAT_KEY, JobRunner  # noqa: E402
+from scrapex.webui import app as appmod  # noqa: E402
+from scrapex.webui.app import create_app  # noqa: E402
+
+#: The worker's poll, read from the class rather than copied: the race is "a copy that
+#: outlasts one poll", and a copied number would stop describing it the day it changes.
+POLL_S = inspect.signature(JobRunner).parameters["poll_interval_s"].default
+
+SHARING_VIOLATION = ("The process cannot access the file because it is being used by "
+                     "another process")
+
+
+# ---- Windows' rule, as a fixture ---------------------------------------------------
+
+def _descriptors_on(path) -> int:
+    """How many of this process's open descriptors refer to `path` (Linux `/proc`)."""
+    target = os.path.realpath(path)
+    count = 0
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            if os.readlink(f"/proc/self/fd/{fd}") == target:
+                count += 1
+        except OSError:
+            continue        # a descriptor closed while the list was being read
+    return count
+
+
+@pytest.fixture()
+def windows_renames(monkeypatch):
+    """`os.replace` and `os.unlink` refuse a file this process holds open, as Windows does.
+
+    Both sides of a rename are asked, because Windows refuses to replace an open
+    destination as well as to move an open source.
+    """
+    if sys.platform == "win32":
+        return "windows"
+    if not os.path.isdir("/proc/self/fd"):
+        pytest.skip("this platform has neither Windows' rule nor /proc to model it")
+    real_replace, real_unlink = os.replace, os.unlink
+
+    def held(path) -> bool:
+        return os.path.exists(path) and _descriptors_on(path) > 0
+
+    def replace(src, dst, *args, **kwargs):
+        for side in (src, dst):
+            if held(side):
+                raise PermissionError(13, SHARING_VIOLATION, os.fspath(side))
+        return real_replace(src, dst, *args, **kwargs)
+
+    def unlink(path, *args, **kwargs):
+        if held(path):
+            raise PermissionError(13, SHARING_VIOLATION, os.fspath(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(os, "remove", unlink)
+    return "model"
+
+
+def test_the_rule_refuses_an_open_file_and_lets_a_closed_one_move(tmp_path, windows_renames):
+    """The fixture is itself a claim, so it is checked before anything leans on it."""
+    held = tmp_path / "held.db"
+    conn = sqlite3.connect(held)
+    conn.execute("CREATE TABLE t (x)")
+    conn.commit()
+    try:
+        with pytest.raises(PermissionError):
+            os.replace(held, tmp_path / "moved.db")
+        with pytest.raises(PermissionError):
+            os.unlink(held)
+    finally:
+        conn.close()
+    os.replace(held, tmp_path / "moved.db")
+    assert (tmp_path / "moved.db").is_file()
+
+
+# ---- the engine as he runs it ------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def isolated_pointer(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "POINTER_FILE", tmp_path / "location.json")
+
+
+@pytest.fixture(autouse=True)
+def a_quiet_worker(monkeypatch):
+    """The worker's first pass would fetch exchange rates from the internet, and its
+    schedules are not what these tests are about."""
+    monkeypatch.setattr(JobRunner, "_refresh_rates", lambda self, conn: None)
+    monkeypatch.setattr(JobRunner, "_fire_schedules", lambda self, conn: None)
+
+
+def _engine(tmp_path, *, worker: bool) -> SimpleNamespace:
+    manifest = tmp_path / "sources.yaml"
+    shutil.copy(MANIFEST_FILE, manifest)
+    registry = DatabaseRegistry(EngineDatabase(tmp_path / "engine" / "scrapex-engine.db"),
+                                pointer_file=tmp_path / "databases.json")
+    registry.initialize()
+    app = create_app(databases=registry, manifest_path=manifest, start_worker=worker)
+    return SimpleNamespace(app=app, client=TestClient(app), path=registry.engine.path)
+
+
+@pytest.fixture()
+def engine(tmp_path):
+    """A registry, a manifest, and the job worker polling, as `scrapex ui` serves him."""
+    served = _engine(tmp_path, worker=True)
+    try:
+        yield served
+    finally:
+        served.app.state.runner.stop()
+
+
+@pytest.fixture()
+def served(tmp_path):
+    """The same engine with no worker, so a test can isolate what the requests do."""
+    return _engine(tmp_path, worker=False)
+
+
+def _heartbeat(path: Path) -> str:
+    probe = sqlite3.connect(path)
+    try:
+        row = probe.execute("SELECT value FROM scrapex_meta WHERE key = ?",
+                            (HEARTBEAT_KEY,)).fetchone()
+    finally:
+        probe.close()
+    return row[0] if row else ""
+
+
+def _wait_for_a_heartbeat_after(path: Path, after: str, within_s: float = 10.0) -> str:
+    """The worker's proof of life, written later than `after` -- it holds the file."""
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        beat = _heartbeat(path)
+        if beat and beat > after:
+            return beat
+        time.sleep(0.05)
+    raise AssertionError(f"no heartbeat newer than {after!r} within {within_s}s")
+
+
+def _backup(engine) -> str:
+    answer = engine.client.post("/api/storage/backup")
+    assert answer.status_code == 200, answer.text
+    return answer.json()["location"]
+
+
+def _replaced(path: Path) -> list[Path]:
+    return sorted(path.parent.glob(f"{path.stem}.replaced-*{path.suffix}"))
+
+
+def _alone(path: Path, folder: Path) -> Path:
+    """The main file copied with no sidecar, so only what is IN it can be read."""
+    folder.mkdir(exist_ok=True)
+    lone = folder / "carried-alone.db"
+    shutil.copyfile(path, lone)
+    return lone
+
+
+# ---- the race of #982: the worker comes back while the copy is made ----------------
+
+def test_a_restore_lands_while_the_worker_polls_through_a_long_copy(
+        engine, windows_renames, monkeypatch):
+    """`release_database` was a flag, not a lease: the worker let go for one poll and
+    reopened, while `restore()` read, copied and re-read his 2.5 GB for about two
+    minutes before it renamed anything. A copy that outlasts one poll is that race."""
+    _wait_for_a_heartbeat_after(engine.path, "")
+    backup = _backup(engine)
+    real_copy = shutil.copy2
+
+    def a_copy_longer_than_a_poll(src, dst, *args, **kwargs):
+        time.sleep(4 * POLL_S)
+        return real_copy(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(storage.shutil, "copy2", a_copy_longer_than_a_poll)
+    started = _heartbeat(engine.path)
+    answer = engine.client.post("/api/storage/restore", json={"backup_path": backup})
+
+    assert answer.status_code == 200, answer.json()
+    assert answer.json()["ok"] is True
+    assert _replaced(engine.path), "the database that was live was not kept aside"
+    # AND THE WORKER COMES BACK, to the restored file. The copy carries the heartbeat
+    # of the moment it was taken, which is older than `started`; only a worker that
+    # reopened the restored file writes a newer one. A hold that never ended would
+    # leave a port that answers and a worker that never crawls again.
+    _wait_for_a_heartbeat_after(engine.path, started)
+
+
+def test_start_fresh_lands_while_the_worker_polls_through_a_slow_build(
+        engine, windows_renames, monkeypatch):
+    """Start fresh is restore's twin: the same switch, the same worker, the same race."""
+    _wait_for_a_heartbeat_after(engine.path, "")
+    real_initialize = EngineDatabase.initialize
+
+    def a_build_longer_than_a_poll(self):
+        time.sleep(4 * POLL_S)
+        return real_initialize(self)
+
+    monkeypatch.setattr(EngineDatabase, "initialize", a_build_longer_than_a_poll)
+    answer = engine.client.post("/api/storage/start-fresh", json={"confirm": "start fresh"})
+
+    assert answer.status_code == 200, answer.json()
+    assert answer.json()["ok"] is True
+
+
+def test_the_worker_lets_go_and_stays_away_until_the_switch_is_done(
+        tmp_path, windows_renames):
+    """The lease itself, below the route: several polls pass while it is held, and the
+    file can be moved throughout -- then the worker returns to whatever is there."""
+    path = tmp_path / "scrapex-engine.db"
+    EngineDatabase(path).initialize()
+    runner = JobRunner(str(path), lambda: None, path_provider=lambda: str(path))
+    runner.start()
+    try:
+        first = _wait_for_a_heartbeat_after(path, "")
+        with runner.database_held(timeout_s=5):
+            time.sleep(4 * POLL_S)           # a flag would have reopened by now
+            aside = tmp_path / "aside.db"
+            os.replace(path, aside)           # refused while the worker holds it
+            os.replace(aside, path)
+        _wait_for_a_heartbeat_after(path, first)
+    finally:
+        runner.stop()
+
+
+def test_a_running_job_keeps_its_connection_and_the_lease_says_so(tmp_path):
+    """A job thread holds its own connection and cannot be torn mid-wave, so the lease
+    is refused within its bound, and it names what holds the file."""
+    from scrapex.jobs import DatabaseStillHeld
+
+    path = tmp_path / "scrapex-engine.db"
+    EngineDatabase(path).initialize()
+    runner = JobRunner(str(path), lambda: None, path_provider=lambda: str(path))
+    stop = threading.Event()
+    crawl = threading.Thread(target=stop.wait, args=(10,), daemon=True)
+    crawl.start()
+    runner._running["job-crawling-now"] = crawl
+    runner.start()
+    try:
+        began = time.monotonic()
+        with pytest.raises(DatabaseStillHeld) as refused:
+            with runner.database_held(timeout_s=4 * POLL_S):
+                pass
+        assert time.monotonic() - began < 10 * POLL_S, "the lease waited past its bound"
+        assert refused.value.jobs == ["job-crawling-now"]
+    finally:
+        stop.set()
+        runner.stop()
+
+
+# ---- the requests: in flight at the switch, and arriving during it -----------------
+
+def test_a_request_in_flight_at_the_switch_is_waited_for(
+        served, windows_renames, monkeypatch):
+    """The panel polls while he restores, and a request that holds its connection at
+    the moment of the rename is the handle Windows refuses over. The rename's own
+    patience is cut below the request's second, so only the wait for it can pass."""
+    backup = _backup(served)
+    monkeypatch.setattr(storage, "RENAME_PATIENCE_S", 0.2, raising=False)
+    entered = threading.Event()
+    real_status = appmod.storage_status
+
+    def a_slow_storage_page(conn, db_path):
+        entered.set()
+        time.sleep(1.0)                       # holding this request's connection
+        return real_status(conn, db_path)
+
+    monkeypatch.setattr(appmod, "storage_status", a_slow_storage_page)
+    answers: dict = {}
+    real_copy = shutil.copy2
+
+    def copy_then_the_panel_asks(src, dst, *args, **kwargs):
+        made = real_copy(src, dst, *args, **kwargs)
+        asking = threading.Thread(
+            target=lambda: answers.__setitem__("storage", served.client.get("/api/storage")))
+        asking.start()
+        answers["thread"] = asking
+        assert entered.wait(10), "the panel's request never reached its handler"
+        return made
+
+    monkeypatch.setattr(storage.shutil, "copy2", copy_then_the_panel_asks)
+    answer = served.client.post("/api/storage/restore", json={"backup_path": backup})
+    answers["thread"].join(30)
+
+    assert answer.status_code == 200, answer.json()
+    assert answers["storage"].status_code == 200, "the request waited for was not answered"
+
+
+def test_no_request_opens_the_warehouse_while_the_file_is_switched(
+        served, windows_renames, monkeypatch):
+    """Between the fold and the last rename no handler may open the file: a request
+    arriving then waits, and is answered once the copy is in place."""
+    backup = _backup(served)
+    live = os.path.normcase(os.path.realpath(served.path))
+    switching: dict = {}
+    opened_meanwhile = threading.Event()
+    real_connect = sqlite3.connect
+
+    def connect(database, *args, **kwargs):
+        if (switching.get("thread") not in (None, threading.get_ident())
+                and os.path.normcase(os.path.realpath(os.fspath(database))) == live):
+            opened_meanwhile.set()
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    answers: dict = {}
+    model_replace = os.replace
+
+    def replace(src, dst, *args, **kwargs):
+        if (not switching and os.path.normcase(os.path.realpath(os.fspath(src))) == live):
+            # The live file is about to be moved aside: the panel's poll arrives now.
+            switching["thread"] = threading.get_ident()
+            asking = threading.Thread(
+                target=lambda: answers.__setitem__("health", served.client.get("/api/health")))
+            asking.start()
+            answers["thread"] = asking
+            opened_meanwhile.wait(1.5)
+        return model_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    answer = served.client.post("/api/storage/restore", json={"backup_path": backup})
+    switching["thread"] = None                 # the switch is over; opening is fine now
+    answers["thread"].join(30)
+
+    assert answer.status_code == 200, answer.json()
+    assert not opened_meanwhile.is_set(), \
+        "a request opened the warehouse while the file was being switched"
+    assert answers["health"].status_code == 200, "the held request was never answered"
+
+
+def test_a_request_that_outlasts_the_wait_is_named_and_nothing_moves(
+        served, windows_renames, monkeypatch):
+    """A bounded wait, and a refusal that says which request holds the file -- then the
+    engine answers again at once, because a door left shut is an engine that is down."""
+    backup = _backup(served)
+    monkeypatch.setattr(appmod, "QUIET_WAIT_S", 0.5, raising=False)
+    entered, release = threading.Event(), threading.Event()
+    real_status = appmod.storage_status
+
+    def a_storage_page_that_takes_its_time(conn, db_path):
+        entered.set()
+        release.wait(20)
+        return real_status(conn, db_path)
+
+    monkeypatch.setattr(appmod, "storage_status", a_storage_page_that_takes_its_time)
+    answers: dict = {}
+    real_copy = shutil.copy2
+
+    def copy_then_the_panel_asks(src, dst, *args, **kwargs):
+        made = real_copy(src, dst, *args, **kwargs)
+        asking = threading.Thread(
+            target=lambda: answers.__setitem__("storage", served.client.get("/api/storage")))
+        asking.start()
+        answers["thread"] = asking
+        assert entered.wait(10)
+        return made
+
+    monkeypatch.setattr(storage.shutil, "copy2", copy_then_the_panel_asks)
+    try:
+        answer = served.client.post("/api/storage/restore", json={"backup_path": backup})
+        began = time.monotonic()
+        health = served.client.get("/api/health")
+        assert health.status_code == 200
+        assert time.monotonic() - began < 2.0, "the engine stayed shut after the refusal"
+    finally:
+        release.set()
+        answers["thread"].join(30)
+
+    detail = answer.json()["detail"]
+    assert answer.status_code == 409, answer.json()
+    assert "GET /api/storage" in detail, detail
+    assert "crawl" not in detail.lower(), detail
+    assert detail.count("Nothing was changed") == 1, detail
+    assert not _replaced(served.path), "the live database moved although the restore was refused"
+    assert not list(served.path.parent.glob("*.restore-incoming")), \
+        "a refused restore left a full copy of the warehouse behind"
+
+
+# ---- what is said when something holds the file -------------------------------------
+
+def _a_running_crawl(engine) -> threading.Event:
+    """A job thread of this runtime, holding its own connection as a crawl does."""
+    stop, holding = threading.Event(), threading.Event()
+
+    def crawl():
+        conn = dbmod.connect(engine.path)
+        try:
+            holding.set()
+            stop.wait(30)
+        finally:
+            conn.close()
+
+    thread = threading.Thread(target=crawl, daemon=True)
+    thread.start()
+    assert holding.wait(10)
+    engine.app.state.runner._running["job-crawling-now"] = thread
+    return stop
+
+
+def test_a_running_crawl_is_named_before_anything_is_copied(
+        engine, windows_renames, monkeypatch):
+    """A crawl really does hold the file, and restoring under it would tear it. That is
+    said first, before two and a half gigabytes are copied for nothing, with the page
+    where the crawl can be stopped."""
+    _wait_for_a_heartbeat_after(engine.path, "")
+    backup = _backup(engine)
+    copies: list = []
+    monkeypatch.setattr(storage.shutil, "copy2",
+                        lambda *args, **kwargs: copies.append(args))
+    stop = _a_running_crawl(engine)
+    try:
+        answer = engine.client.post("/api/storage/restore", json={"backup_path": backup})
+    finally:
+        stop.set()
+
+    detail = answer.json()["detail"]
+    assert answer.status_code == 409, answer.json()
+    assert "crawl is running" in detail.lower(), detail
+    assert "Jobs" in detail, "the refusal must say where the crawl can be stopped"
+    assert detail.count("Nothing was changed") == 1, detail
+    assert copies == [], "the backup was copied although the restore could not happen"
+    assert not _replaced(engine.path)
+
+
+def test_a_worker_busy_past_the_bound_is_not_called_a_crawl(
+        engine, windows_renames, monkeypatch):
+    """The worker's loop can sit in a lock wait of its own longer than the hold waits.
+    That is refused, in words that say so -- not as a crawl, when no crawl runs."""
+    from scrapex import jobs
+
+    _wait_for_a_heartbeat_after(engine.path, "")
+    backup = _backup(engine)
+    monkeypatch.setattr(jobs, "HOLD_WAIT_S", 4 * POLL_S)
+    monkeypatch.setattr(JobRunner, "_dispatch",
+                        lambda self, conn: self._stop.wait(20 * POLL_S))
+    time.sleep(2 * POLL_S)                     # the loop is now inside the long pass
+    answer = engine.client.post("/api/storage/restore", json={"backup_path": backup})
+
+    detail = answer.json()["detail"]
+    assert answer.status_code == 409, answer.json()
+    assert "crawl" not in detail.lower(), detail
+    assert "job worker" in detail, detail
+    assert detail.count("Nothing was changed") == 1, detail
+    assert not _replaced(engine.path)
+
+
+def test_a_file_another_program_holds_is_said_so_once_and_no_crawl_is_blamed(
+        served, windows_renames, monkeypatch):
+    """After the engine has let go, a handle that stays is another program's -- DB
+    Browser for SQLite, a second engine. The sentence says that, says it cannot tell
+    which, and says "Nothing was changed" once, where it used to blame a crawl that
+    did not exist and say it twice."""
+    backup = _backup(served)
+    monkeypatch.setattr(storage, "RENAME_PATIENCE_S", 0.5, raising=False)
+    outsider = sqlite3.connect(served.path, check_same_thread=False)
+    try:
+        answer = served.client.post("/api/storage/restore", json={"backup_path": backup})
+    finally:
+        outsider.close()
+
+    detail = answer.json()["detail"]
+    assert answer.status_code == 400, answer.json()
+    assert "crawl" not in detail.lower(), detail
+    assert "another program" in detail.lower(), detail
+    assert detail.count("Nothing was changed") == 1, detail
+    assert storage.health(served.path)["ok"], "the live database must survive"
+    assert not _replaced(served.path)
+    assert not list(served.path.parent.glob("*.restore-incoming"))
+
+
+def test_a_handle_that_lets_go_within_moments_does_not_fail_the_restore(
+        served, windows_renames, monkeypatch):
+    """A virus scanner or the search indexer opens a file for a moment after it
+    changes; one refused rename is retried briefly, not reported."""
+    backup = _backup(served)
+    live = os.path.normcase(os.path.realpath(served.path))
+    scanner = sqlite3.connect(served.path, check_same_thread=False)
+    model_replace = os.replace
+    attempts: list = []
+
+    def replace(src, dst, *args, **kwargs):
+        if os.path.normcase(os.path.realpath(os.fspath(src))) == live:
+            if not attempts:
+                threading.Timer(0.3, scanner.close).start()
+            attempts.append(time.monotonic())
+        return model_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    answer = served.client.post("/api/storage/restore", json={"backup_path": backup})
+
+    assert answer.status_code == 200, answer.json()
+    assert len(attempts) > 1, "the first attempt cannot have succeeded with the file held"
+
+
+# ---- the old database's log, folded before the switch ------------------------------
+
+MARKERS = [(f"written-after-the-backup-{n}", "only in the log") for n in range(25)]
+
+
+def _a_warehouse_killed_mid_write(folder: Path) -> tuple[Path, Path]:
+    """The files a hard kill leaves: rows committed to the `-wal` and never folded into
+    the main file, and a listed backup taken before those rows existed."""
+    build = folder / "build"
+    build.mkdir()
+    live = build / "scrapex-engine.db"
+    EngineDatabase(live).initialize()
+    conn = dbmod.connect(live)
+    try:
+        backup = Path(storage.backup_now(conn, live).location)
+        conn.commit()
+        conn.execute("PRAGMA wal_autocheckpoint = 0")
+        conn.executemany("INSERT INTO scrapex_meta (key, value) VALUES (?, ?)", MARKERS)
+        conn.commit()
+        killed = folder / "engine"
+        killed.mkdir()
+        # The disk at the instant of the kill: the open connection never closes here.
+        for name in (live.name, live.name + "-wal"):
+            shutil.copyfile(build / name, killed / name)
+        shutil.copyfile(backup, killed / backup.name)
+    finally:
+        conn.close()
+    assert (killed / (live.name + "-wal")).stat().st_size > 0, "the fixture built no log"
+    return killed / live.name, killed / backup.name
+
+
+def _markers_in(path: Path) -> int:
+    probe = sqlite3.connect(path)
+    try:
+        return probe.execute(
+            "SELECT COUNT(*) FROM scrapex_meta WHERE key LIKE 'written-after-the-backup-%'"
+        ).fetchone()[0]
+    finally:
+        probe.close()
+
+
+def _sound(path: Path) -> bool:
+    probe = sqlite3.connect(path)
+    try:
+        return probe.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+    finally:
+        probe.close()
+
+
+def test_the_copy_a_restore_keeps_aside_holds_what_was_still_in_its_log(
+        tmp_path, windows_renames):
+    """The route deleted the old `-wal` after the switch, so the database it promised to
+    keep "still on disk" lost every transaction the log had not folded yet."""
+    live, backup = _a_warehouse_killed_mid_write(tmp_path)
+
+    storage.restore(live, backup)
+
+    (kept,) = _replaced(live)
+    assert _markers_in(_alone(kept, tmp_path / "carried")) == len(MARKERS), \
+        "the database kept aside is missing what was still in its log"
+    assert _markers_in(live) == 0, "the restored copy holds rows the backup never had"
+    assert _sound(live)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "Windows refuses the rename itself while another program holds the file, so the "
+    "state this guards cannot arise there"))
+def test_off_windows_the_old_sidecars_do_not_stay_beside_the_copy(served):
+    """Off Windows a rename succeeds under another program's open handle. That program
+    keeps the old `-wal` and `-shm` open, so the fold cannot delete them; left at the old
+    names, the copy that takes the name would share a log index with a different
+    database."""
+    backup = _backup(served)
+    other = sqlite3.connect(served.path, check_same_thread=False)
+    try:
+        other.execute("SELECT COUNT(*) FROM scrapex_meta").fetchone()   # its log is open
+        answer = served.client.post("/api/storage/restore", json={"backup_path": backup})
+        assert answer.status_code == 200, answer.json()
+        for suffix in ("-wal", "-shm"):
+            assert not served.path.with_name(served.path.name + suffix).exists(), \
+                f"the old database's {suffix} stayed beside the restored copy"
+    finally:
+        other.close()
+    assert storage.health(served.path)["ok"]
+
+
+def test_the_command_line_folds_the_old_log_before_the_switch(tmp_path, windows_renames):
+    """`scrapex restore-database` moved the main file and left its `-wal` and `-shm`
+    beside the copy that took its name, where the next open replays them into it."""
+    live, backup = _a_warehouse_killed_mid_write(tmp_path)
+
+    kept = EngineDatabase(live).restore(backup)
+
+    assert _markers_in(_alone(kept, tmp_path / "carried")) == len(MARKERS), \
+        "the database kept aside is missing what was still in its log"
+    assert _markers_in(live) == 0, "the old log was replayed into the restored copy"
+    assert _sound(live)
+
+
+# ---- the command line restores what the panel restores -----------------------------
+
+@pytest.fixture()
+def one_migration_behind(tmp_path, monkeypatch):
+    """A real warehouse made by the real stream with its newest migration held back --
+    a backup from the build before this one, as his 26 October bundle was."""
+    real = sorted(dbmod.MIGRATIONS_DIR.glob("*.sql"))
+    assert real, "the stream has no migration above the baseline to hold back"
+    held_back = tmp_path / "migrations-held-back"
+    held_back.mkdir()
+    for file in real[:-1]:
+        shutil.copy2(file, held_back / file.name)
+    # SCOPED, not `monkeypatch.undo()`: that would also undo the autouse fixtures'
+    # patches, which share this monkeypatch.
+    with monkeypatch.context() as scoped:
+        scoped.setattr(dbmod, "MIGRATIONS_DIR", held_back)
+        older = EngineDatabase(tmp_path / "older" / "scrapex-engine.db")
+        older.initialize()
+    return older.path, older.latest_schema_version
+
+
+def _version(path: Path) -> int:
+    probe = sqlite3.connect(path)
+    try:
+        return int(probe.execute("PRAGMA user_version").fetchone()[0])
+    finally:
+        probe.close()
+
+
+def test_the_command_line_restores_a_backup_only_behind_this_build(
+        tmp_path, one_migration_behind, capsys):
+    """The panel's route restored his v26 bundle; `scrapex restore-database` refused the
+    same file ("expected v27; use the Upgrade database button"). One rule decides what
+    is restorable, and a backup only behind this build is: its next start upgrades it."""
+    older, behind = one_migration_behind
+    registry = DatabaseRegistry(EngineDatabase(tmp_path / "engine" / "scrapex-engine.db"),
+                                pointer_file=tmp_path / "databases.json")
+    registry.initialize()
+    assert behind == registry.engine.latest_schema_version - 1
+    backup = registry.engine.path.with_name("scrapex-engine.bundle-20261128T100613Z.backup.db")
+    shutil.copyfile(older, backup)
+
+    code = cli.main(["restore-database", str(backup),
+                     "--registry", str(registry.pointer_file)])
+
+    assert code == 0, capsys.readouterr()
+    assert _version(registry.engine.path) == behind, "the backup is restored as it is"
+    assert _replaced(registry.engine.path), "the database that was live was not kept aside"
+
+
+def test_the_command_line_still_refuses_a_database_of_another_kind(tmp_path):
+    """Accepting a backup that is behind is not accepting anything: a foreign file is
+    refused before the live one moves."""
+    from scrapex.databases import DatabaseKindError
+    from tests.databaserigs import foreign_database
+
+    engine = EngineDatabase(tmp_path / "scrapex-engine.db")
+    engine.initialize()
+    original = engine.path.read_bytes()
+
+    with pytest.raises(DatabaseKindError, match="expected a engine database"):
+        engine.restore(foreign_database(tmp_path / "someone-elses.db"))
+
+    assert engine.path.read_bytes() == original
+    assert not _replaced(engine.path)
