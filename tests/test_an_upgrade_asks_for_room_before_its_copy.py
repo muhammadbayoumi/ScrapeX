@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -47,9 +48,24 @@ def _version(path) -> int:
         probe.close()
 
 
+def _room(monkeypatch, path, free: int) -> None:
+    """`free` bytes on the drive holding `path` -- and only that drive: the copy is
+    written beside the database, so a question asked of any other folder is a bug."""
+    def free_space(folder):
+        assert Path(folder) == path.parent, f"asked about {folder}, not {path.parent}"
+        return free
+
+    monkeypatch.setattr(storage, "free_space", free_space)
+
+
 def _too_little_room(monkeypatch, path) -> None:
-    need = int(path.stat().st_size * storage.FREE_SPACE_MARGIN)
-    monkeypatch.setattr(storage, "free_space", lambda folder: need - 1)
+    _room(monkeypatch, path, int(path.stat().st_size * storage.FREE_SPACE_MARGIN) - 1)
+
+
+def _a_warehouse_of(monkeypatch, path, size: int) -> None:
+    """The warehouse's size as the check reads it. Safe in a refusal: nothing is copied."""
+    real = storage._size
+    monkeypatch.setattr(storage, "_size", lambda p: size if Path(p) == path else real(p))
 
 
 def test_too_little_room_refuses_before_any_copy_and_says_how_much(behind, monkeypatch):
@@ -60,17 +76,45 @@ def test_too_little_room_refuses_before_any_copy_and_says_how_much(behind, monke
     _report, outcome = upgrade_what_is_only_behind(behind, behind.ensure_ready())
 
     assert outcome.refused, "an upgrade with no room for its backup went ahead"
-    assert "GB free" in outcome.refused and "needs about" in outcome.refused, outcome.refused
+    assert "MB free" in outcome.refused and "needs about" in outcome.refused, outcome.refused
     assert str(path.parent) in outcome.refused, "the refusal must say which drive"
     assert not list(path.parent.glob("*pre-upgrade*")), "a copy was started anyway"
     assert _version(path) == before, "the database was migrated without its backup"
     assert outcome.backups == ()
 
 
+def test_the_refusal_names_both_figures_in_the_database_pages_unit(behind, monkeypatch):
+    """His 2.5 GB warehouse on a drive with 1.2 GB free. The figures are megabytes of
+    1,048,576 bytes to one decimal, as the Database page prints the size rows beside
+    this sentence (`fmtMegabytes`), each in its own place in the sentence."""
+    path = behind.engine.path
+    _a_warehouse_of(monkeypatch, path, 2_500 * 1_048_576)       # the copy: 3,000 MB
+    _room(monkeypatch, path, 1_200 * 1_048_576)
+
+    _report, outcome = upgrade_what_is_only_behind(behind, behind.ensure_ready())
+
+    assert "has 1200.0 MB free and" in outcome.refused, outcome.refused
+    assert "needs about 3000.0 MB, so" in outcome.refused, outcome.refused
+
+
+def test_a_byte_short_never_reads_as_enough_room(behind, monkeypatch):
+    """One byte short of the copy printed both figures as "3.2 GB" when they were
+    rounded alike. Free rounds down and need rounds up, so they cannot meet."""
+    path = behind.engine.path
+    size = 2_560 * 1_048_576
+    need = int(size * storage.FREE_SPACE_MARGIN)                 # 3,072 MB exactly
+    _a_warehouse_of(monkeypatch, path, size)
+    _room(monkeypatch, path, need - 1)
+
+    _report, outcome = upgrade_what_is_only_behind(behind, behind.ensure_ready())
+
+    assert "has 3071.9 MB free and" in outcome.refused, outcome.refused
+    assert "needs about 3072.0 MB, so" in outcome.refused, outcome.refused
+
+
 def test_room_for_the_copy_lets_it_upgrade_behind_a_named_backup(behind, monkeypatch):
     path = behind.engine.path
-    need = int(path.stat().st_size * storage.FREE_SPACE_MARGIN)
-    monkeypatch.setattr(storage, "free_space", lambda folder: need)
+    _room(monkeypatch, path, int(path.stat().st_size * storage.FREE_SPACE_MARGIN))
 
     _report, outcome = upgrade_what_is_only_behind(behind, behind.ensure_ready())
 
@@ -90,4 +134,4 @@ def test_the_helper_says_the_refusal_in_words(behind, monkeypatch):
 
     assert answer["ok"] is False
     assert answer["error"] == "database_upgrade_failed"
-    assert "GB free" in answer["detail"], answer
+    assert "MB free" in answer["detail"], answer
