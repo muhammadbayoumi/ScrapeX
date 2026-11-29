@@ -9580,6 +9580,8 @@ def test_a_restart_with_the_engine_gone_unnoticed_draws_what_answers(open_panel)
     assert text_of(page, "#engine-state-text") == "Running"
     page.evaluate(THE_ENGINE_WENT_UNNOTICED, "refuses")
     watch_the_banner(page)
+    pings = "() => window.__nativeCalls.filter((c) => c === 'PING').length"
+    asked_before = page.evaluate(pings)
     page.click("#runtime-restart")
     page.wait_for_function(
         "() => !document.getElementById('runtime-restart').disabled", timeout=10_000)
@@ -9587,6 +9589,11 @@ def test_a_restart_with_the_engine_gone_unnoticed_draws_what_answers(open_panel)
     assert text_of(page, "#engine-restart-note") == (
         "No engine is running, so there is nothing to restart. Start it on the Run page.")
     assert page.evaluate("() => window.__bannerSaid") == ["Restarting", "Stopped"]
+    # ONE ASK FOR ONE ENDING (#2014's merge gate): the ending's own `renderEngines()` asks
+    # the helper. Its `render()` must not draw the Engine page and ask again, which
+    # `updateEngineState` skips while a restart runs.
+    assert page.evaluate(pings) == asked_before + 1, (
+        f"{page.evaluate(pings) - asked_before} helper asks for one restart ending")
     assert page.get_attribute("#engine-state-banner", "data-tone") is None
     assert page.evaluate(RUN_DRAWS_ITS_START), "Run draws no Start for the engine that went"
     # What the row says for an engine that does not answer is #1636's; here, only that it
