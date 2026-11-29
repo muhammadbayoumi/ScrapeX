@@ -994,32 +994,6 @@ def test_a_sidecar_that_cannot_be_removed_puts_the_original_back(
 
 
 
-def test_a_log_nothing_could_fold_goes_aside_with_its_file(
-        tmp_path, windows_renames, monkeypatch):
-    """When SQLite cannot fold a file's log -- it cannot read the file -- the log and its
-    index go aside WITH it, under the kept name, and the copy that takes the name has no
-    log beside it to replay.
-
-    ANSWERED FOR SQLITE, because SQLite never leaves this state by itself, measured: a
-    log whose frames hold page 1 is folded into a damaged file (the copy kept aside comes
-    out whole), and a log it cannot use is deleted when its probe closes. What is left
-    for this branch is a log SQLite could neither fold nor delete.
-    """
-    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
-    log = b"frames nobody could fold"
-    live.with_name(live.name + "-wal").write_bytes(log)
-    live.with_name(live.name + "-shm").write_bytes(bytes(32768))
-    monkeypatch.setattr(storage, "_fold_log", lambda path: "unreadable")
-
-    storage.restore(live, backup)
-
-    (kept,) = _replaced(live)
-    assert kept.with_name(kept.name + "-wal").read_bytes() == log,         "the log nothing could fold was not kept beside its file"
-    assert kept.with_name(kept.name + "-shm").exists()
-    assert not live.with_name(live.name + "-wal").exists(),         "the old log stayed beside the restored copy, where it would be replayed"
-    assert storage.health(live)["ok"]
-
-
 def _a_job_the_warehouse_holds(path: Path, status: str) -> str:
     """A job row in `status`, written as a worker in another process would leave it."""
     from scrapex.jobs import create_job
@@ -1073,3 +1047,189 @@ def test_a_queued_or_paused_job_does_not_stop_a_switch(served, windows_renames, 
     finally:
         probe.close()
     assert kept == (status,), "the job did not go aside with the file it was in"
+
+
+# ---- what the gate's second architecture pass found (#2041), kept as guards -----------
+# A job a worker is still stopping, a file another program has locked, start fresh's
+# refusal words, `drain_wal`'s answers to `_retire` against main's, and the carry
+# branch with real SQLite.
+
+@pytest.mark.parametrize("status", ["pausing", "cancelling"])
+def test_a_job_a_worker_is_still_stopping_holds_the_file_too(
+        served, windows_renames, status):
+    """`reclaim_orphaned_jobs` settles `pausing` and `cancelling` as states only a live
+    worker leaves: the worker still holds the job until its next boundary. A crawl in
+    another process that was just asked to stop is still crawling."""
+    _a_job_the_warehouse_holds(served.path, status)
+    answer = served.client.post("/api/storage/start-fresh", json={"confirm": "start fresh"})
+    assert answer.status_code == 409, (status, answer.status_code, answer.json())
+
+
+def test_a_file_another_program_has_locked(tmp_path, windows_renames):
+    """A file another program holds an exclusive SQLite lock on is BUSY: the switch
+    refuses it and nothing moves. Called unreadable, its log would be carried aside
+    under a program that is writing to it."""
+    from scrapex import jobs
+
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    locker = sqlite3.connect(live, isolation_level=None, check_same_thread=False)
+    locker.execute("PRAGMA locking_mode = EXCLUSIVE")
+    locker.execute("BEGIN EXCLUSIVE")
+    locker.execute("INSERT INTO scrapex_meta (key, value) VALUES ('locked', 'x')")
+    state: dict = {}
+    try:
+        began = time.monotonic()
+        state["held_job_refs"] = (jobs.held_job_refs(live), round(time.monotonic() - began, 1))
+        began = time.monotonic()
+        state["_fold_log"] = (storage._fold_log(live), round(time.monotonic() - began, 1))
+        began = time.monotonic()
+        try:
+            storage.restore(live, backup)
+            state["restore"] = "ok"
+        except Exception as exc:
+            state["restore"] = f"{type(exc).__name__}: {str(exc)[:150]}"
+        state["restore_s"] = round(time.monotonic() - began, 1)
+    finally:
+        locker.execute("ROLLBACK")
+        locker.close()
+    state["original_in_place"] = _holds_the_original(live)
+    assert state["_fold_log"][0] == "busy", state
+
+
+def test_a_held_fresh_copy_is_not_called_a_copy_of_a_backup(
+        tmp_path, windows_renames, monkeypatch):
+    live, _ = _a_warehouse_with_a_listed_backup(tmp_path)
+    monkeypatch.setattr(storage, "RENAME_PATIENCE_S", 0.2)
+    held: dict = {}
+
+    def build_then_a_scanner_opens_it(path):
+        EngineDatabase(path).initialize()
+        held["handle"] = open(path, "rb")
+
+    try:
+        storage.start_fresh(live, build_then_a_scanner_opens_it)
+        raised = None
+    except Exception as exc:
+        raised = exc
+    finally:
+        if "handle" in held:
+            held["handle"].close()
+    message = str(raised)
+    assert _holds_the_original(live)
+    assert "backup" not in message and "next restore" not in message, message
+
+
+def _old_drain_wal(db_path) -> bool:
+    """main's `drain_wal`, verbatim, to compare `_retire`'s answer."""
+    try:
+        conn = sqlite3.connect(str(db_path))
+    except sqlite3.DatabaseError:
+        return False
+    try:
+        row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        return bool(row) and row[0] == 0
+    except sqlite3.DatabaseError:
+        return False
+    finally:
+        conn.close()
+
+
+def _a_db_killed_mid_write(folder: Path, name: str, *, page_size: int = 4096,
+                           touch_page_one: bool = True) -> Path:
+    """A WAL database with committed frames never folded, as a hard kill leaves it."""
+    build = folder / f"build-{name}"
+    build.mkdir()
+    src = build / "x.db"
+    conn = sqlite3.connect(src, isolation_level=None)
+    conn.execute(f"PRAGMA page_size = {page_size}")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("CREATE TABLE t (k INTEGER PRIMARY KEY, v TEXT)")
+    conn.executemany("INSERT INTO t (v) VALUES (?)", [("a" * 50,)] * 20)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.execute("PRAGMA wal_autocheckpoint = 0")
+    if touch_page_one:
+        conn.executemany("INSERT INTO t (v) VALUES (?)", [("b" * 500,)] * 200)
+    else:
+        conn.execute("UPDATE t SET v = ? WHERE k = 1", ("c" * 50,))
+    dest = folder / name
+    dest.mkdir()
+    for suffix in ("", "-wal", "-shm"):
+        shutil.copyfile(str(src) + suffix, str(dest / "x.db") + suffix)
+    conn.close()
+    return dest / "x.db"
+
+
+def test_drain_wal_answers_retire_as_main_did(tmp_path):
+    states = {}
+    states["log with frames"] = _a_db_killed_mid_write(tmp_path, "frames")
+    nolog = _a_db_killed_mid_write(tmp_path, "nolog")
+    for s in ("-wal", "-shm"):
+        Path(str(nolog) + s).unlink()
+    states["no log"] = nolog
+    empty = _a_db_killed_mid_write(tmp_path, "empty")
+    Path(str(empty) + "-wal").write_bytes(b"")
+    states["empty log"] = empty
+    badhdr = _a_db_killed_mid_write(tmp_path, "badwalheader")
+    with open(str(badhdr) + "-wal", "r+b") as f:
+        f.write(b"\0" * 32)
+    states["damaged log header"] = badhdr
+    badmain = _a_db_killed_mid_write(tmp_path, "badmain", touch_page_one=False)
+    with open(badmain, "r+b") as f:
+        f.write(b"\0" * 100)
+    states["damaged main, log without page 1"] = badmain
+    answers = {}
+    for label, path in states.items():
+        twin = path.with_name("twin.db")
+        for s in ("", "-wal", "-shm"):
+            if Path(str(path) + s).exists():
+                shutil.copyfile(str(path) + s, str(twin) + s)
+        answers[label] = (storage.drain_wal(path), _old_drain_wal(twin))
+    busy = _a_db_killed_mid_write(tmp_path, "busy")
+    twin = busy.with_name("twin.db")
+    for s in ("", "-wal", "-shm"):
+        shutil.copyfile(str(busy) + s, str(twin) + s)
+    out = []
+    for p, fn in ((busy, storage.drain_wal), (twin, _old_drain_wal)):
+        reader = sqlite3.connect(p)
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM t").fetchone()
+        try:
+            out.append(fn(p))
+        finally:
+            reader.close()
+    answers["a reader mid-read"] = tuple(out)
+    assert all(new == old for new, old in answers.values()), answers
+
+
+def test_a_real_log_sqlite_could_not_fold_goes_aside_with_its_file(
+        tmp_path, windows_renames):
+    """The carry branch with real SQLite, no monkeypatch: a damaged main file whose log
+    holds no page 1 and has a page size that is not SQLite's default, so the probe's
+    close cannot fold it."""
+    killed = _a_db_killed_mid_write(tmp_path, "carry", page_size=8192, touch_page_one=False)
+    live = tmp_path / "engine" / "scrapex-engine.db"
+    live.parent.mkdir()
+
+    def lay_down() -> bytes:
+        for s in ("", "-wal", "-shm"):
+            Path(str(live) + s).unlink(missing_ok=True)
+            shutil.copyfile(str(killed) + s, str(live) + s)
+        with open(live, "r+b") as f:
+            f.write(b"\0" * 100)
+        return Path(str(live) + "-wal").read_bytes()
+
+    log_before = lay_down()
+    folded = storage._fold_log(live)
+    wal_after_probe = Path(str(live) + "-wal").exists()
+    lay_down()
+    result = storage.start_fresh(live, lambda p: EngineDatabase(p).initialize())
+    (kept,) = sorted(live.parent.glob(f"{live.stem}.reset-backup-*{live.suffix}"))
+    kept_wal = Path(str(kept) + "-wal")
+    state = {"_fold_log": folded, "wal_left_after_probe": wal_after_probe,
+             "result": result.detail[:80],
+             "kept_wal_is_the_log": kept_wal.exists() and kept_wal.read_bytes() == log_before,
+             "log_beside_new_copy": Path(str(live) + "-wal").exists()
+             and Path(str(live) + "-wal").stat().st_size > 0,
+             "new_copy_ok": storage.health(live)["ok"]}
+    assert state["kept_wal_is_the_log"] and not state["log_beside_new_copy"], state
+    assert state["new_copy_ok"], state

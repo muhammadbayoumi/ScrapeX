@@ -537,6 +537,14 @@ WORKER_HELD_STATUSES = frozenset({
     JobStatus.PREPARING.value, JobStatus.RUNNING.value, JobStatus.RESUMING.value,
 })
 
+# A worker is still IN the job: the three it holds, and the two it is bringing to a stop
+# at its next safe boundary. A job in one of these has a worker with the warehouse open
+# -- they are the five `reclaim_orphaned_jobs` settles when that worker is gone -- so a
+# switch of the file refuses over them (`jobs.held_job_refs`, #2035).
+LIVE_WORKER_STATUSES = WORKER_HELD_STATUSES | frozenset({
+    JobStatus.PAUSING.value, JobStatus.CANCELLING.value,
+})
+
 # "Occupying the worker, or waiting for it." Deliberately NOT every non-terminal
 # status: `paused` and `requires_review` wait on the OWNER and never advance on
 # their own, so treating them as busy would silently block a source's schedule

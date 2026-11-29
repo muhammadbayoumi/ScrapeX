@@ -37,6 +37,7 @@ from .connectors.base import CrawlBlocked, CrawlInterrupted, HostRefused, stoppe
 from .ingest import canary_breach, previous_rows_seen
 from .payload import utc_now_iso
 from .vocab import (
+    LIVE_WORKER_STATUSES,
     TERMINAL_JOB_STATUSES,
     WORKER_HELD_STATUSES,
     JobControl,
@@ -167,26 +168,28 @@ def list_jobs(conn: sqlite3.Connection, limit: int = 20, active_only: bool = Fal
 
 
 def held_job_refs(db_path) -> list[str]:
-    """The jobs the warehouse itself says a worker holds (`WORKER_HELD_STATUSES`).
+    """The jobs the warehouse itself says a worker is still in (`LIVE_WORKER_STATUSES`).
 
     Asked before a switch replaces the file (#2035): a crawl in another process holds
-    it, and this runtime's `JobRunner.running_jobs()` cannot see one. A queued or paused
-    job holds nothing and goes aside with the file it is in.
+    it, and this runtime's `JobRunner.running_jobs()` cannot see one. A job that worker
+    is still pausing or cancelling holds it too, until its next boundary. A queued or
+    paused job holds nothing and goes aside with the file it is in (#2042).
 
     READ WITHOUT VERIFYING THE FILE, because the file being replaced may be behind this
     build or damaged, and a verified open refuses both -- the very cases a restore is
     for. A file SQLite cannot read has no job anyone is running in it, so it answers
-    none rather than refusing the restore that replaces it.
+    none rather than refusing the restore that replaces it; a file another program has
+    locked answers none here too, and the switch's own fold then refuses it as busy.
     """
     path = Path(db_path)
     if not path.is_file():
         return []
-    marks = ",".join("?" for _ in WORKER_HELD_STATUSES)
+    marks = ",".join("?" for _ in LIVE_WORKER_STATUSES)
     try:
         with closing(sqlite3.connect(str(path))) as conn:
             return [row[0] for row in conn.execute(
                 f"SELECT job_ref FROM crawl_job WHERE status IN ({marks}) ORDER BY job_id",
-                tuple(WORKER_HELD_STATUSES))]
+                tuple(sorted(LIVE_WORKER_STATUSES)))]
     except sqlite3.DatabaseError:
         return []
 

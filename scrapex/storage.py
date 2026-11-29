@@ -1250,8 +1250,8 @@ def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
             if not was.exists():
                 _replace_patiently(went, was)
         left = "" if _discard(incoming) else (
-            f" The copy it made of the backup is still at {incoming.name}, because "
-            "something holds it; the next restore replaces it.")
+            f" The file it prepared is still at {incoming.name}, because something "
+            "holds it; the next attempt replaces it.")
         raise StorageRefused(
             f"Another program on this computer has the database open, so it could not "
             f"be replaced ({exc}). " + _HELD_ELSEWHERE + left) from exc
@@ -1715,8 +1715,8 @@ def _fold_log(path: Path) -> str:
     """
     try:
         conn = sqlite3.connect(str(path))
-    except sqlite3.DatabaseError:
-        return "unreadable"
+    except sqlite3.DatabaseError as exc:
+        return "busy" if dbmod.another_app_holds_it(exc) else "unreadable"
     try:
         row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         # (busy, log_pages, checkpointed_pages). `busy` is 1 when the checkpoint
@@ -1724,8 +1724,11 @@ def _fold_log(path: Path) -> str:
         if not row:
             return "unreadable"
         return "busy" if row[0] != 0 else "folded"
-    except sqlite3.DatabaseError:
-        return "unreadable"
+    except sqlite3.DatabaseError as exc:
+        # A FILE ANOTHER PROGRAM HAS LOCKED IS BUSY, NOT UNREADABLE: "database is
+        # locked" is the SQLITE_BUSY family, asked by its code. Called unreadable, its
+        # log would be carried aside under a program that is writing to it.
+        return "busy" if dbmod.another_app_holds_it(exc) else "unreadable"
     finally:
         conn.close()
 
