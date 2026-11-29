@@ -13787,6 +13787,39 @@ def test_a_refused_restore_keeps_the_question_open_and_says_why(open_panel):
     assert page.is_enabled("#restore-cancel")
 
 
+def test_a_refusal_that_says_nothing_changed_is_not_said_twice(open_panel):
+    """His dialog read "... try again. Nothing was changed.. Nothing has been changed."
+    (#2035): the engine's refusal already ends with its full stop and says nothing
+    changed, and the dialog added a second full stop and said it again.
+
+    The engine's words are its own -- this is the sentence a restore refuses with when
+    a crawl holds the file -- so the fetch is answered here, inside the page, rather
+    than by the harness's generic failure.
+    """
+    refusal = ("A crawl is running, and it has the database open. Let it finish, or "
+               "cancel it on Jobs, then try again. Nothing was changed.")
+    page = _open_database(open_panel)
+    page.evaluate("""(detail) => {
+      const prior = window.fetch;
+      window.fetch = (url, options) => String(url).includes("/api/storage/restore")
+        ? Promise.resolve(new Response(JSON.stringify({detail}), {
+            status: 409, headers: {"content-type": "application/json"}}))
+        : prior(url, options);
+    }""", refusal)
+    page.locator("#db-snapshots button.manage-account-row-button").nth(0).click()
+    page.wait_for_selector("#restore-veil:not(.hidden)")
+    page.click("#restore-confirm")
+    page.wait_for_function(
+        "() => /did not happen/.test("
+        "document.getElementById('restore-dialog-copy').innerText)",
+        timeout=10_000)
+
+    said = page.inner_text("#restore-dialog-copy")
+    assert said == f"The restore did not happen: {refusal}", said
+    assert ".." not in said, said
+    assert said.count("changed") == 1, said
+
+
 def test_an_engine_that_cannot_be_read_offers_no_copy_to_restore(open_panel):
     """A row from an earlier read is a button that looks live and cannot work.
 

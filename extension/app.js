@@ -8124,9 +8124,14 @@ async function restoreSnapshot() {
     // somebody who pressed a destructive button with no idea whether it
     // happened -- and the engine's own refusals are the useful half here: a
     // failed health check, too little free space, a file that moved.
-    $("restore-dialog-copy").textContent =
-      `The restore did not happen: ${(error && error.message) || "the engine did not answer"}. `
-      + "Nothing has been changed.";
+    //
+    // ONE FULL STOP AND ONE "NOTHING CHANGED" (#2035). The engine's refusals end in
+    // their own full stop, and most say themselves that nothing was changed; this added
+    // a second of each: "... Nothing was changed.. Nothing has been changed."
+    const said = ((error && error.message) || "the engine did not answer").trim();
+    $("restore-dialog-copy").textContent = `The restore did not happen: ${said}`
+      + (/[.!?]$/.test(said) ? "" : ".")
+      + (/nothing (?:was|has been) changed/i.test(said) ? "" : " Nothing has been changed.");
   } finally {
     confirm.disabled = false;
     cancel.disabled = false;
