@@ -60,8 +60,7 @@ panel reports it — `/api/health` says `stale`.
 
 panel ↔ engine ↔ warehouse. A change inside one surface does not earn a cold read; one
 that crosses does. A change to `normalize` or a connector crosses into the frozen corpora
-as well — `python -m scrapex.contract` re-freezes, and every changed vector is explained
-in the PR body.
+as well, and owes everything `CLAUDE.md`'s rule for such a change asks of its PR.
 
 The twin search covers the engine, the extension, the templates, the warehouse schema and
 the generated copies: a rule, key, status or mapping decided in one of them is often
@@ -77,12 +76,18 @@ account to your own process instead, per `CLAUDE.md`.
 ## Also, the generated copies and the merge
 
 - **Each generated copy, and the tool that regenerates it.** The design assets:
-  `tools/sync_design_assets.py`. `AGENTS.md`, `CHANGELOG.md`, `docs/data-page-schema.md`,
-  `contracts/version-vectors.json`, `contracts/capability-baseline.json` and
-  `contracts/contract-baseline.json`: `python -m scrapex.cli export-version`.
-  `contracts/funnel-payload.schema.json` and `contracts/header-baseline.json`:
-  `python -m scrapex.cli export-contract`. A file headed GENERATED names its own tool. A
-  conflict in a copy is settled by running its tool, never by editing the copy.
+  `tools/sync_design_assets.py`. `AGENTS.md`, `CHANGELOG.md`, `docs/data-page-schema.md`
+  and `contracts/version-vectors.json`: `python -m scrapex.cli export-version`.
+  `contracts/funnel-payload.schema.json`: `python -m scrapex.cli export-contract`. A file
+  headed GENERATED names its own tool. A conflict in a copy is settled by running its
+  tool, never by editing the copy.
+- **The three baselines are not copies.** `contracts/capability-baseline.json` and
+  `contracts/contract-baseline.json` (`export-version`) are written once for the `VERSION`
+  they describe, and `contracts/header-baseline.json` (`export-contract`) once for its
+  payload generation. None is rewritten for its own number, and each tool stops on a
+  baseline that holds conflict markers. In a conflict, keep `main`'s side, settle the
+  number it is keyed on, then run the tool: it writes a new baseline only for a number it
+  has never described.
 - **What a head behind `main` fails.** The ruleset requires an up-to-date head, and a
   `VERSION` bump on `main` fails `version-intent` on any head that lacks it.
 
