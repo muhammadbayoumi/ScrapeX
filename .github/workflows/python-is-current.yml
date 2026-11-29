@@ -47,8 +47,9 @@ concurrency:
 jobs:
   newest:
     runs-on: windows-latest
-    # pip resolves the whole set, then each requirement alone when the set fails: about
-    # twenty resolutions at worst, each well under a minute.
+    # A hang, not a slow index: the set, then each of its 18 requirements alone, then one
+    # control per missing name -- 20 resolutions took 25 s here on 2026-11-29, and the
+    # worst case is 37.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
