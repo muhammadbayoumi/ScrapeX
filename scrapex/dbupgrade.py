@@ -260,10 +260,26 @@ def upgrade_what_is_only_behind(registry, report: dict) -> tuple[dict, Outcome]:
             "wrong, and migrating a damaged file is how a small corruption becomes an "
             "unrecoverable one: " + "; ".join(other)))
 
+    from . import storage
+
     backups: list[tuple[str, str]] = []
     pruned: list[str] = []
     for state in behind:
         path = Path(state["path"])
+        # ROOM FOR THE COPY, ASKED BEFORE IT STARTS (#2039). The backup is a whole copy
+        # beside the file -- 2.5 GB of his -- and a disk that fills half-way through it
+        # failed only after minutes of copying, in SQLite's words. The margin is the
+        # one a restore, a compaction and a manual backup already ask for. A file that
+        # cannot be read counts as nothing to copy, so the copy below says what is
+        # wrong with it rather than this saying something about space.
+        need = int(storage._size(path) * storage.FREE_SPACE_MARGIN)
+        free = storage.free_space(path.parent)
+        if free < need:
+            return report, Outcome(refused=(
+                f"the {state['kind']} database is behind, but {path.parent} has "
+                f"{free / 1e9:.1f} GB free and the copy taken before an upgrade needs "
+                f"about {need / 1e9:.1f} GB, so it was not upgraded. Free some space on "
+                "that drive, then upgrade again"), backups=tuple(backups))
         try:
             made = backup_database(path, tag="pre-upgrade")
         except Exception as exc:
