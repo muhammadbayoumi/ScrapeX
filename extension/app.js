@@ -12420,7 +12420,12 @@ async function pickExistingSpreadsheet() {
   try {
     const fresh = await getToken({interactive: false});
     token = signsIn(fresh) ? fresh.token : "";
-    if (token) state.token = token;
+    // Chrome's token now, wherever the last one came from, so a failed sign-out says
+    // the next open signs him in again (#2015's merge gate; the swap itself is #2052).
+    if (token) {
+      state.token = token;
+      state.tokenFromChrome = true;
+    }
   } catch {
     token = "";
   }

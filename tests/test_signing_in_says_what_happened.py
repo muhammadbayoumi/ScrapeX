@@ -831,6 +831,51 @@ def test_a_failed_revoke_says_the_access_stands(open_panel):
     assert words.endswith("Until then, the panel signs you in again when it opens.")
 
 
+#: Alice signs in through Chrome; Carol is a second account the switcher holds.
+ALICE = {"sub": "sub-A", "name": "Alice", "email": "alice@example.com"}
+ALICE_AND_CAROL = {"currentId": "sub-A", "accounts": [
+    {"id": "sub-A", "name": "Alice", "email": "alice@example.com", "picture": ""},
+    {"id": "sub-C", "name": "Carol", "email": "carol@example.com", "picture": ""}]}
+
+
+def test_the_chooser_marks_the_token_it_takes_from_chrome(open_panel):
+    """#2015's merge gate. The spreadsheet chooser takes a fresh token from Chrome's
+    getAuthToken, so after it the panel holds Chrome's token, wherever the one before it
+    came from. tokenFromChrome has to follow, or a failed sign-out afterwards leaves out
+    "Until then, the panel signs you in again when it opens.", which is true here:
+    Chrome's grant still stands. That the chooser swaps a switched account's token for
+    Chrome's at all is #2052."""
+    page = open_panel(signed_in=ALICE, remembered_accounts=ALICE_AND_CAROL, revoke_status=500)
+    page.wait_for_selector("#welcome-signed-in:visible", timeout=8_000)
+    # Google's account lookup answers by token: the web flow mints `minted-for-<email>`.
+    page.evaluate("""() => {
+      const original = window.fetch;
+      window.fetch = async (url, options = {}) => {
+        if (String(url).includes('oauth2/v3/userinfo')) {
+          const token = (((options && options.headers) || {}).Authorization || '')
+            .replace(/^Bearer /, '');
+          const who = token.startsWith('minted-for-carol')
+            ? {sub: 'sub-C', name: 'Carol', email: 'carol@example.com'}
+            : {sub: 'sub-A', name: 'Alice', email: 'alice@example.com'};
+          return {ok: true, status: 200, json: async () => who};
+        }
+        return original(url, options);
+      };
+    }""")
+    page.evaluate("(async () => { await switchToAccount('sub-C'); })()")
+    page.wait_for_function("() => state.account && state.account.email === 'carol@example.com'"
+                           " && state.tokenFromChrome === false", timeout=8_000)
+    page.evaluate("() => { pickExistingSpreadsheet(); }")
+    page.wait_for_function("() => state.token === 'stub-token'", timeout=8_000)
+    assert page.evaluate("() => state.tokenFromChrome") is True, (
+        "the chooser took Chrome's token and left the flag saying it did not")
+
+    page.click("#signout")
+    page.wait_for_selector("#signin-blocked:visible", timeout=8_000)
+    words = page.text_content("#signin-blocked-description")
+    assert words.endswith("Until then, the panel signs you in again when it opens."), words
+
+
 def test_our_own_error_after_a_press_is_said_and_keeps_focus(open_panel):
     """State 23b. No silent failure: an exception in the panel's own code while it settles
     an answer is drawn under the button, naming what failed, and focus stays put."""
