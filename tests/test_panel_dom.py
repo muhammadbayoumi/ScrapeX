@@ -15190,6 +15190,33 @@ def test_a_jobs_new_status_is_announced_once(open_panel):
     assert page.locator("#jobs-announce").get_attribute("aria-live") == "polite"
 
 
+def test_each_job_that_changes_in_one_read_is_announced(open_panel):
+    """#2015's merge gate. Three jobs that change in one read are three sentences, each
+    written into #jobs-announce. The sign-in lines cancel a pending sentence so one never
+    lands after a later one cleared it; that cancel is theirs alone, and when it reached
+    Jobs only the last of the three was ever written."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    page = open_panel(jobs=HIS_JOBS)
+    page.click(JOBS_TAB)
+    page.wait_for_timeout(400)
+    page.evaluate(_JOBS_STATUS_REWRITE)
+    page.evaluate("""() => { window.__said = [];
+      const node = document.getElementById('jobs-announce');
+      new MutationObserver(() => { if (node.textContent) window.__said.push(node.textContent); })
+        .observe(node, {childList: true, characterData: true, subtree: true}); }""")
+    page.evaluate("""() => { window.__tickOnly = true;
+      window.__status.job_034c51a29deb = 'paused';
+      window.__status.job_1a95d29ebf89 = 'running';
+      window.__status.job_c7d0f31ab244 = 'running'; }""")
+    try:
+        page.wait_for_function("() => new Set(window.__said).size >= 3", timeout=6000)
+    except PlaywrightTimeout:
+        pass  # the assertion names what was said
+    said = page.evaluate("() => [...new Set(window.__said)]")
+    assert len(said) == 3 and "Profile fetch · muqawil.org: paused" in said, said
+
+
 def test_the_rows_menu_keys_home_tab_arrow_up_and_a_press_outside(open_panel):
     """THE REST OF THE APG MENU BUTTON: ArrowUp opens it on the last item, Home goes to
     the first, Tab leaves and closes it, and a press anywhere outside closes it."""

@@ -50,10 +50,12 @@ def browser():
 def open_panel(browser, tmp_path):
     pages = []
 
-    def opener(*, ready="settled", **stub_kwargs):
+    def opener(*, ready="settled", init_script=None, **stub_kwargs):
         page_file = harness.build_page(tmp_path, harness.stub(**stub_kwargs),
                                        name=f"signin{len(pages)}.html")
         page = browser.new_page(viewport={"width": 400, "height": 900})
+        if init_script:  # runs before the panel's own scripts: what Chrome is at open
+            page.add_init_script(init_script)
         page.goto(page_file.as_uri())
         (harness.wait_until_settled if ready == "settled"
          else harness.wait_until_interactive)(page)
@@ -874,6 +876,37 @@ def test_the_chooser_marks_the_token_it_takes_from_chrome(open_panel):
     page.wait_for_selector("#signin-blocked:visible", timeout=8_000)
     words = page.text_content("#signin-blocked-description")
     assert words.endswith("Until then, the panel signs you in again when it opens."), words
+
+
+def _chrome_throws_at_open(message):
+    """An init script: the panel's Chrome, whose getAuthToken throws `message`."""
+    return ("(() => { let held; Object.defineProperty(window, 'chrome', {configurable: true,"
+            " get() { return held; }, set(v) { held = v; if (v && v.identity) {"
+            f" v.identity.getAuthToken = () => {{ throw new Error({message!r}); }}; }} }} }}); }})();")
+
+
+def test_chrome_throwing_at_open_is_titled_once_and_says_why(open_panel):
+    """#2015's merge gate. getAuthToken throwing is a failed check like any other: one
+    title, and Chrome's own words, or that it said nothing. It used to say the same thing
+    twice, the title above "Chrome could not check the account.", because the throw
+    carried no title of its own and the renderer filled one in."""
+    page = open_panel(init_script=_chrome_throws_at_open(""))
+    page.wait_for_selector("#signin-blocked:visible", timeout=8_000)
+    assert page.text_content("#signin-blocked-title") == "Chrome could not check your account"
+    assert page.text_content("#signin-blocked-description") == "Chrome did not say why."
+
+
+def test_chrome_throwing_on_a_press_says_what_failed_under_the_button(open_panel):
+    """#2015's merge gate. The same throw on a press is drawn under the button with its
+    title, as on open, so the line says what failed, not only Chrome's words."""
+    page = open_panel()
+    page.evaluate("""() => { chrome.identity.getAuthToken = () => {
+      throw new Error('Extension context invalidated.'); }; }""")
+    page.focus("#signin")
+    page.keyboard.press("Enter")
+    page.wait_for_selector("#signin-problem-box:visible", timeout=8_000)
+    assert page.text_content("#signin-problem") == (
+        "Chrome could not check your account. Extension context invalidated.")
 
 
 def test_our_own_error_after_a_press_is_said_and_keeps_focus(open_panel):

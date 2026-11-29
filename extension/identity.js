@@ -68,7 +68,6 @@ export const SIGNIN_WORDS = Object.freeze({
   pressTimeout: "Google sign-in did not finish in time. Try again when you are ready.",
   checkingHelp: "Taking longer than expected? Sign in with Google to continue.",
   signingIn: "Signing in with Google…",
-  chromeThrew: "Chrome could not check the account.",
   revokeAnswered: (status) => `Google answered ${status} to the revoke request.`,
   revokeUnreachable: (message) => `Could not reach Google to end the session (${message}).`,
   ownErrorTitle: "Could not check your account",
@@ -255,8 +254,10 @@ export function getToken({ interactive = true, identity = chrome.identity,
         finish(answer);
       });
     } catch (error) {
-      finish({state: "failed", retryable: true,
-              detail: (error && error.message) || SIGNIN_WORDS.chromeThrew});
+      // A failed check like readTokenResult's: one title, then Chrome's words or that it
+      // said nothing, so no slot repeats the title or draws without it (#2015's gate).
+      finish({state: "failed", retryable: true, title: SIGNIN_WORDS.checkFailedTitle,
+              detail: (error && error.message) || SIGNIN_WORDS.chromeSilent});
     }
   });
 }

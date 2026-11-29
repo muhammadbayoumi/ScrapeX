@@ -3021,9 +3021,14 @@ function clearAccountState() {
   state.accountStatus = null;
 }
 
-/** Write a status sentence into a region that is already on screen, so it is spoken. */
+/** Write a status sentence into a region that is already on screen, so it is spoken.
+ *  A sign-in line holds one sentence, so a newer one cancels a pending older one: a
+ *  sentence never lands after a later one cleared it (#1544). The cancel is the sign-in
+ *  lines' own, not announceIn's, which Jobs and Activity share (#2015's merge gate). */
+const pendingSignInLines = new WeakMap();
 function sayStatus(node, text) {
-  announceIn(node, text);
+  clearTimeout(pendingSignInLines.get(node));
+  pendingSignInLines.set(node, announceIn(node, text));
   node.classList.toggle("hidden", !text);
 }
 
@@ -3234,7 +3239,7 @@ function renderAccount({ tokenProblem = null } = {}) {
     } else if (kind === "authorization-required") {
       block = {type: "note", title: "", detail};
     } else {
-      block = {type: "warning", title: title || SIGNIN_WORDS.checkFailedTitle, detail};
+      block = {type: "warning", title, detail};
     }
   }
   $("signin-problem").textContent = actionError;
@@ -8604,13 +8609,12 @@ function jobsAnnounce(text) {
  *  own view, and a hidden view speaks nowhere: on Data, Sources, Schedules, Settings or
  *  Engine a job's end is not announced at all (one announcer outside the views is
  *  #1074's question). */
-const pendingAnnouncements = new WeakMap();
 function announceIn(node, text) {
-  // Cancellable, so a sentence never lands after a later one cleared it (#1544).
-  clearTimeout(pendingAnnouncements.get(node));
   node.textContent = "";
-  // A fresh text node each time, so the same sentence twice is still spoken twice.
-  pendingAnnouncements.set(node, setTimeout(() => { node.textContent = text; }, 30));
+  // A fresh text node each time, so the same sentence twice is still spoken twice. Every
+  // sentence lands: jobs that change in one read each say so. A caller that holds one
+  // sentence at a time cancels its own pending one with the timer this returns.
+  return setTimeout(() => { node.textContent = text; }, 30);
 }
 
 function jobsHolding() {
