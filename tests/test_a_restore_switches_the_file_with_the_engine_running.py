@@ -347,11 +347,15 @@ def test_no_request_opens_the_warehouse_while_the_file_is_switched(
             asking.start()
             answers["thread"] = asking
             opened_meanwhile.wait(1.5)
-        return model_replace(src, dst, *args, **kwargs)
+            return model_replace(src, dst, *args, **kwargs)
+        done = model_replace(src, dst, *args, **kwargs)
+        if (switching.get("thread") == threading.get_ident()
+                and os.path.normcase(os.path.realpath(os.fspath(dst))) == live):
+            switching["thread"] = None         # the copy has the name: the switch is over
+        return done
 
     monkeypatch.setattr(os, "replace", replace)
     answer = served.client.post("/api/storage/restore", json={"backup_path": backup})
-    switching["thread"] = None                 # the switch is over; opening is fine now
     answers["thread"].join(30)
 
     assert answer.status_code == 200, answer.json()
@@ -688,3 +692,384 @@ def test_the_command_line_still_refuses_a_database_of_another_kind(tmp_path):
 
     assert engine.path.read_bytes() == original
     assert not _replaced(engine.path)
+# ---- what the gate's architecture pass found (#2041), kept as guards ---------------
+# Each failed on the PR's first head and passed on main: a failed switch that removed
+# the copy before putting the original back, a damaged live file refused as if a
+# program held it, and start fresh opening the file in the middle of a restore.
+
+def _a_warehouse_with_a_listed_backup(folder: Path) -> tuple[Path, Path]:
+    """A live warehouse, a backup it lists, then a row written after the backup -- so
+    the original is told apart from the backup by what it holds."""
+    live = folder / "engine" / "scrapex-engine.db"
+    EngineDatabase(live).initialize()
+    conn = dbmod.connect(live)
+    try:
+        backup = Path(storage.backup_now(conn, live).location)
+        conn.commit()
+        conn.execute("INSERT INTO scrapex_meta (key, value) VALUES (?, ?)",
+                     ("only-in-the-original", "x"))
+        conn.commit()
+    finally:
+        conn.close()
+    return live, backup
+
+
+def _holds_the_original(path: Path) -> bool:
+    if not path.exists():
+        return False
+    probe = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        return probe.execute("SELECT COUNT(*) FROM scrapex_meta WHERE key = "
+                             "'only-in-the-original'").fetchone()[0] == 1
+    except sqlite3.DatabaseError:
+        return False
+    finally:
+        probe.close()
+
+
+def _tables_at(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    probe = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        return [r[0] for r in probe.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")]
+    except sqlite3.DatabaseError as exc:
+        return [f"unreadable: {exc}"]
+    finally:
+        probe.close()
+
+
+def _a_scanner_opens_the_copy_once_verified(monkeypatch, incoming: Path, for_s: float):
+    """A virus scanner, the indexer or a sync client reading the file that was just
+    written -- the handle RENAME_PATIENCE_S exists for -- held a little past it."""
+    real = storage._same_contents
+    held: dict = {}
+
+    def verify_then_the_scanner_opens_it(src, dst):
+        verdict = real(src, dst)
+        held["handle"] = open(incoming, "rb")
+        held["timer"] = threading.Timer(for_s, held["handle"].close)
+        held["timer"].start()
+        return verdict
+
+    monkeypatch.setattr(storage, "_same_contents", verify_then_the_scanner_opens_it)
+    return held
+
+
+def test_a_copy_held_past_the_patience_still_puts_the_original_back(
+        tmp_path, windows_renames, monkeypatch):
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    incoming = live.with_name(live.name + ".restore-incoming")
+    monkeypatch.setattr(storage, "RENAME_PATIENCE_S", 0.2)
+    held = _a_scanner_opens_the_copy_once_verified(monkeypatch, incoming, 1.5)
+    try:
+        storage.restore(live, backup)
+        raised = None
+    except Exception as exc:                    # whatever the caller is handed
+        raised = exc
+    finally:
+        if "timer" in held:
+            held["timer"].join()
+    state = {"raised": f"{type(raised).__name__}: {raised}",
+             "live_path_exists": live.exists(),
+             "kept_aside": [(p.name, _holds_the_original(p)) for p in _replaced(live)],
+             "incoming_left_behind": incoming.exists()}
+    assert _holds_the_original(live), state
+
+
+def test_after_that_failure_the_running_engine_still_has_its_warehouse(
+        engine, windows_renames, monkeypatch):
+    _wait_for_a_heartbeat_after(engine.path, "")
+    backup = _backup(engine)
+    incoming = engine.path.with_name(engine.path.name + ".restore-incoming")
+    monkeypatch.setattr(storage, "RENAME_PATIENCE_S", 0.2)
+    held = _a_scanner_opens_the_copy_once_verified(monkeypatch, incoming, 1.5)
+    client = TestClient(engine.app, raise_server_exceptions=False)
+    answer = client.post("/api/storage/restore", json={"backup_path": backup})
+    held["timer"].join()
+    time.sleep(10 * POLL_S)                     # the worker's first passes afterwards
+    health = client.get("/api/health")
+    state = {"restore": (answer.status_code, answer.text[:160]),
+             "then /api/health": (health.status_code, health.text[:160]),
+             "tables_at_the_live_path": _tables_at(engine.path)[:5],
+             "kept_aside": [p.name for p in _replaced(engine.path)],
+             "incoming_left_behind": incoming.exists()}
+    assert "scrapex_meta" in _tables_at(engine.path), state
+
+
+def _header_gone(path: Path) -> None:
+    with open(path, "r+b") as file:
+        file.write(b"\0" * 100)                 # SQLite: "file is not a database"
+
+
+def test_an_unreadable_live_file_can_still_be_restored_over(tmp_path, windows_renames):
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    _header_gone(live)
+    assert storage.health(live)["status"] == "unreadable"
+    try:
+        result = storage.restore(live, backup)
+    except storage.StorageRefused as exc:
+        pytest.fail(f"route's restore refused: {exc}")
+    assert result.ok and storage.health(live)["ok"]
+
+
+def test_an_unreadable_live_file_can_still_be_started_fresh(tmp_path, windows_renames):
+    live, _ = _a_warehouse_with_a_listed_backup(tmp_path)
+    _header_gone(live)
+    try:
+        result = storage.start_fresh(live, lambda p: EngineDatabase(p).initialize())
+    except storage.StorageRefused as exc:
+        pytest.fail(f"start fresh refused: {exc}")
+    assert result.ok and storage.health(live)["ok"]
+
+
+def test_the_command_line_can_still_restore_over_an_unreadable_live_file(
+        tmp_path, windows_renames):
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    _header_gone(live)
+    try:
+        EngineDatabase(live).restore(backup)
+    except storage.StorageRefused as exc:
+        pytest.fail(f"command line refused: {exc}")
+    assert storage.health(live)["ok"]
+
+
+def test_a_start_fresh_pressed_during_a_restore_does_not_open_the_file_mid_switch(
+        served, windows_renames, monkeypatch):
+    backup = _backup(served)
+    live = os.path.normcase(os.path.realpath(served.path))
+    switching: dict = {}
+    opened_meanwhile = threading.Event()
+    real_connect = sqlite3.connect
+
+    def connect(database, *args, **kwargs):
+        if (switching.get("thread") not in (None, threading.get_ident())
+                and os.path.normcase(os.path.realpath(os.fspath(database))) == live):
+            opened_meanwhile.set()
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    answers: dict = {}
+    model_replace = os.replace
+    second_tab = TestClient(served.app, raise_server_exceptions=False)
+
+    def replace(src, dst, *args, **kwargs):
+        if not switching and os.path.normcase(os.path.realpath(os.fspath(src))) == live:
+            switching["thread"] = threading.get_ident()
+            asking = threading.Thread(target=lambda: answers.__setitem__(
+                "fresh", second_tab.post("/api/storage/start-fresh",
+                                         json={"confirm": "start fresh"})))
+            asking.start()
+            answers["thread"] = asking
+            opened_meanwhile.wait(1.5)
+            return model_replace(src, dst, *args, **kwargs)
+        done = model_replace(src, dst, *args, **kwargs)
+        if (switching.get("thread") == threading.get_ident()
+                and os.path.normcase(os.path.realpath(os.fspath(dst))) == live):
+            switching["thread"] = None         # the copy has the name: the switch is over
+        return done
+
+    monkeypatch.setattr(os, "replace", replace)
+    answer = served.client.post("/api/storage/restore", json={"backup_path": backup})
+    answers["thread"].join(30)
+    assert answer.status_code == 200, answer.json()
+    fresh = answers.get("fresh")
+    assert not opened_meanwhile.is_set(), (
+        "POST /api/storage/start-fresh opened the warehouse while the restore was "
+        f"switching it; it then answered {fresh.status_code} {fresh.text[:200]}")
+
+
+def test_a_crawl_that_starts_during_the_copy_is_refused_and_nothing_stays_shut(
+        engine, windows_renames, monkeypatch):
+    from scrapex import jobs
+
+    _wait_for_a_heartbeat_after(engine.path, "")
+    backup = _backup(engine)
+    monkeypatch.setattr(jobs, "HOLD_WAIT_S", 1.0)
+    real_copy = shutil.copy2
+    crawl: dict = {}
+
+    def copy_while_a_crawl_starts(src, dst, *args, **kwargs):
+        made = real_copy(src, dst, *args, **kwargs)
+        crawl["stop"] = _a_running_crawl(engine)
+        return made
+
+    monkeypatch.setattr(storage.shutil, "copy2", copy_while_a_crawl_starts)
+    try:
+        answer = engine.client.post("/api/storage/restore", json={"backup_path": backup})
+        began = time.monotonic()
+        health = engine.client.get("/api/health")
+        waited = time.monotonic() - began
+        held_after = engine.app.state.runner._hold.is_set()
+        shut_after = engine.app.state.door._shut
+    finally:
+        crawl["stop"].set()
+    assert answer.status_code == 409, answer.json()
+    assert "crawl is running" in answer.json()["detail"].lower(), answer.json()
+    assert health.status_code == 200 and waited < 2.0, (health.status_code, waited)
+    assert not held_after and not shut_after
+    assert not _replaced(engine.path)
+    assert not list(engine.path.parent.glob("*.restore-incoming"))
+    _wait_for_a_heartbeat_after(engine.path, _heartbeat(engine.path))
+
+
+def test_the_door_never_holds_a_refused_origin_or_host(served, monkeypatch):
+    monkeypatch.setattr(appmod, "HELD_REQUEST_WAIT_S", 1.0)
+    timed: dict = {}
+
+    def ask(name, method, url, **kwargs):
+        began = time.monotonic()
+        reply = served.client.request(method, url, **kwargs)
+        timed[name] = (reply.status_code, round(time.monotonic() - began, 2))
+
+    with served.app.state.door.shut(0.5):
+        ask("foreign origin", "GET", "/api/health",
+            headers={"Origin": "https://evil.example"})
+        ask("foreign origin, switch path", "POST", "/api/storage/start-fresh",
+            headers={"Origin": "https://evil.example"}, json={"confirm": "start fresh"})
+        ask("rebinding host", "GET", "/api/health", headers={"Host": "evil.example"})
+        ask("own request", "GET", "/api/health")
+    assert timed["foreign origin"][0] == 403 and timed["foreign origin"][1] < 0.5, timed
+    assert timed["foreign origin, switch path"][0] == 403, timed
+    assert timed["foreign origin, switch path"][1] < 0.5, timed
+    assert timed["rebinding host"][0] == 400 and timed["rebinding host"][1] < 0.5, timed
+    assert timed["own request"][0] == 409 and timed["own request"][1] >= 1.0, timed
+
+
+def test_two_restores_pressed_together_both_answer(engine, windows_renames, monkeypatch):
+    _wait_for_a_heartbeat_after(engine.path, "")
+    backup = _backup(engine)
+    real_copy = shutil.copy2
+
+    def a_copy_that_takes_a_second(src, dst, *args, **kwargs):
+        time.sleep(1.0)
+        return real_copy(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(storage.shutil, "copy2", a_copy_that_takes_a_second)
+    answers: list = []
+    presses = [threading.Thread(target=lambda: answers.append(engine.client.post(
+        "/api/storage/restore", json={"backup_path": backup}))) for _ in range(2)]
+    for press in presses:
+        press.start()
+    for press in presses:
+        press.join(60)
+    assert len(answers) == 2, "a press never answered"
+    assert sorted(a.status_code for a in answers) == [200, 200], [a.text for a in answers]
+    assert len(_replaced(engine.path)) == 2
+    _wait_for_a_heartbeat_after(engine.path, _heartbeat(engine.path))
+
+
+def test_a_sidecar_that_cannot_be_removed_puts_the_original_back(
+        tmp_path, windows_renames, monkeypatch):
+    """After the move-aside, the old `-wal` is held (a scanner on it): the unlink fails."""
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    wal = live.with_name(live.name + "-wal")
+    real_fold = storage._fold_log
+    held: dict = {}
+
+    def fold_then_the_log_is_held(path):
+        folded = real_fold(path)
+        assert folded == "folded", folded
+        wal.touch()
+        held["handle"] = open(wal, "rb")
+        return folded
+
+    monkeypatch.setattr(storage, "_fold_log", fold_then_the_log_is_held)
+    monkeypatch.setattr(storage, "RENAME_PATIENCE_S", 0.2)
+    try:
+        storage.restore(live, backup)
+        raised = None
+    except Exception as exc:
+        raised = exc
+    finally:
+        if "handle" in held:
+            held["handle"].close()
+    state = {"raised": f"{type(raised).__name__}: {raised}"[:160],
+             "kept_aside": [p.name for p in _replaced(live)],
+             "incoming_left_behind": live.with_name(live.name + ".restore-incoming").exists()}
+    assert isinstance(raised, storage.StorageRefused), state
+    assert _holds_the_original(live) and not _replaced(live), state
+
+
+
+
+def test_a_log_nothing_could_fold_goes_aside_with_its_file(
+        tmp_path, windows_renames, monkeypatch):
+    """When SQLite cannot fold a file's log -- it cannot read the file -- the log and its
+    index go aside WITH it, under the kept name, and the copy that takes the name has no
+    log beside it to replay.
+
+    ANSWERED FOR SQLITE, because SQLite never leaves this state by itself, measured: a
+    log whose frames hold page 1 is folded into a damaged file (the copy kept aside comes
+    out whole), and a log it cannot use is deleted when its probe closes. What is left
+    for this branch is a log SQLite could neither fold nor delete.
+    """
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    log = b"frames nobody could fold"
+    live.with_name(live.name + "-wal").write_bytes(log)
+    live.with_name(live.name + "-shm").write_bytes(bytes(32768))
+    monkeypatch.setattr(storage, "_fold_log", lambda path: "unreadable")
+
+    storage.restore(live, backup)
+
+    (kept,) = _replaced(live)
+    assert kept.with_name(kept.name + "-wal").read_bytes() == log,         "the log nothing could fold was not kept beside its file"
+    assert kept.with_name(kept.name + "-shm").exists()
+    assert not live.with_name(live.name + "-wal").exists(),         "the old log stayed beside the restored copy, where it would be replayed"
+    assert storage.health(live)["ok"]
+
+
+def _a_job_the_warehouse_holds(path: Path, status: str) -> str:
+    """A job row in `status`, written as a worker in another process would leave it."""
+    from scrapex.jobs import create_job
+
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        ref = create_job(conn, ["ELSEWEDYSHOP"])
+        conn.execute("UPDATE crawl_job SET status = ? WHERE job_ref = ?", (status, ref))
+        conn.commit()
+    finally:
+        conn.close()
+    return ref
+
+
+def test_a_job_the_warehouse_says_is_running_refuses_both_switches(
+        served, windows_renames, monkeypatch):
+    """A crawl in another process holds the file, and this runtime has no thread to see
+    it by: the warehouse's own record is the only witness. One rule for both switches,
+    and it is said before anything is copied."""
+    backup = _backup(served)
+    _a_job_the_warehouse_holds(served.path, "running")
+    copies: list = []
+    monkeypatch.setattr(storage.shutil, "copy2",
+                        lambda *args, **kwargs: copies.append(args))
+
+    restore = served.client.post("/api/storage/restore", json={"backup_path": backup})
+    fresh = served.client.post("/api/storage/start-fresh", json={"confirm": "start fresh"})
+
+    for answer in (restore, fresh):
+        assert answer.status_code == 409, answer.json()
+        assert "crawl is running" in answer.json()["detail"].lower(), answer.json()
+    assert restore.json()["detail"] == fresh.json()["detail"], "two rules, two sentences"
+    assert copies == [] and not _replaced(served.path)
+
+
+@pytest.mark.parametrize("status", ["queued", "paused"])
+def test_a_queued_or_paused_job_does_not_stop_a_switch(served, windows_renames, status):
+    """A job waiting or paused holds nothing, and it goes aside with the file it is in.
+    Start fresh refused over one with "A crawl is running", which was false (#2042)."""
+    ref = _a_job_the_warehouse_holds(served.path, status)
+
+    answer = served.client.post("/api/storage/start-fresh", json={"confirm": "start fresh"})
+
+    assert answer.status_code == 200, answer.json()
+    (sealed,) = sorted(served.path.parent.glob(f"{served.path.stem}.reset-backup-*"))
+    probe = sqlite3.connect(sealed)
+    try:
+        kept = probe.execute("SELECT status FROM crawl_job WHERE job_ref = ?",
+                             (ref,)).fetchone()
+    finally:
+        probe.close()
+    assert kept == (status,), "the job did not go aside with the file it was in"

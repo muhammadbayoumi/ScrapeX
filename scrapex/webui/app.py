@@ -4390,6 +4390,25 @@ def create_app(
                     f"{exc.waited_s:g} s. Try again in a moment. Nothing was changed."
                 )) from exc
 
+    def _refuse_under_a_crawl() -> None:
+        """No switch of the file while a crawl holds it: ONE rule for both switches.
+
+        A crawl holds it when one of this runtime's job threads is running, or when the
+        warehouse itself says a worker holds a job -- another process's crawl, which
+        this runtime cannot see (`jobs.held_job_refs`). A queued or paused job holds
+        nothing and goes aside with the file it is in (#2042).
+
+        ASKED UNDER THE WRITE LOCK, by both switches. A switch holds that lock from its
+        copy to its last rename, so this can never open the file in the middle of the
+        other's switch -- start fresh's own check did, from outside the door (#2041's
+        gate) -- and it reads without verifying, so a damaged or behind file, the very
+        thing a restore replaces, is not refused by the question.
+        """
+        busy = (app.state.runner is not None and app.state.runner.running_jobs()) \
+            or jobs_module.held_job_refs(app.state.db_path)
+        if busy:
+            raise HTTPException(status_code=409, detail=CRAWL_HOLDS_THE_FILE)
+
     @app.post("/api/storage/restore")
     def api_storage_restore(body: dict):
         """Put a backup in place.
@@ -4405,11 +4424,10 @@ def create_app(
         backup_path = (body or {}).get("backup_path", "")
         if not backup_path:
             raise HTTPException(status_code=400, detail="backup_path is required")
-        # A crawl really does hold the file, and restoring under it would tear it.
-        # Said before the copy rather than after two minutes of it.
-        if app.state.runner is not None and app.state.runner.running_jobs():
-            raise HTTPException(status_code=409, detail=CRAWL_HOLDS_THE_FILE)
         with dbmod.write_lock(app.state.db_path):
+            # A crawl really does hold the file, and restoring under it would tear it.
+            # Said before the copy rather than after two minutes of it.
+            _refuse_under_a_crawl()
             try:
                 result = restore(app.state.db_path, backup_path, quiet=_quiet_warehouse)
             except StorageRefused as exc:
@@ -4423,24 +4441,15 @@ def create_app(
         The most destructive-LOOKING action here, so the guards are explicit:
         the exact phrase must be typed (a checkbox is one habitual click; typing
         is a decision), and a running crawl refuses it — resetting mid-ingest
-        would tear the run. Like restore, no connection of ours may be open
-        during the switch, or Windows fails the rename outright: the same
-        `_quiet_warehouse` clears them.
+        would tear the run, by restore's own rule (`_refuse_under_a_crawl`). Like
+        restore, no connection of ours may be open during the switch, or Windows
+        fails the rename outright: the same `_quiet_warehouse` clears them.
         """
         if (body or {}).get("confirm", "") != "start fresh":
             raise HTTPException(status_code=400,
                                 detail='Type "start fresh" to confirm.')
-        conn = read_conn()
-        try:
-            running = list_jobs(conn, active_only=True)
-        finally:
-            conn.close()
-        if running:
-            raise HTTPException(
-                status_code=409,
-                detail="A crawl is running. Let it finish or cancel it first — "
-                       "resetting under a live run would tear it in half.")
         with dbmod.write_lock(app.state.db_path):
+            _refuse_under_a_crawl()
             try:
                 result = start_fresh(
                     app.state.db_path,

@@ -24,9 +24,10 @@ import traceback
 import uuid
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import db as dbmod
@@ -163,6 +164,31 @@ def list_jobs(conn: sqlite3.Connection, limit: int = 20, active_only: bool = Fal
         params = tuple(s.value for s in TERMINAL_JOB_STATUSES)
     sql += " ORDER BY job_id DESC LIMIT ?"
     return [_as_job(r) for r in conn.execute(sql, (*params, limit))]
+
+
+def held_job_refs(db_path) -> list[str]:
+    """The jobs the warehouse itself says a worker holds (`WORKER_HELD_STATUSES`).
+
+    Asked before a switch replaces the file (#2035): a crawl in another process holds
+    it, and this runtime's `JobRunner.running_jobs()` cannot see one. A queued or paused
+    job holds nothing and goes aside with the file it is in.
+
+    READ WITHOUT VERIFYING THE FILE, because the file being replaced may be behind this
+    build or damaged, and a verified open refuses both -- the very cases a restore is
+    for. A file SQLite cannot read has no job anyone is running in it, so it answers
+    none rather than refusing the restore that replaces it.
+    """
+    path = Path(db_path)
+    if not path.is_file():
+        return []
+    marks = ",".join("?" for _ in WORKER_HELD_STATUSES)
+    try:
+        with closing(sqlite3.connect(str(path))) as conn:
+            return [row[0] for row in conn.execute(
+                f"SELECT job_ref FROM crawl_job WHERE status IN ({marks}) ORDER BY job_id",
+                tuple(WORKER_HELD_STATUSES))]
+    except sqlite3.DatabaseError:
+        return []
 
 
 def set_control(conn: sqlite3.Connection, job_ref: str, control: JobControl | str) -> bool:

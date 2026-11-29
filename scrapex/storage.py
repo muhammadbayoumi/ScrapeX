@@ -1210,39 +1210,68 @@ def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
     delete the old log after the switch, so the database it promised to keep "still on
     disk" lost every transaction the log had not folded; the command line left the log
     where it was, beside the copy that took the name, and SQLite replays a log into
-    whatever file has its name. `drain_wal` folds it, or says that a reader stopped it.
+    whatever file has its name. `_fold_log` folds it, or says that a reader stopped it.
+
+    A FILE SQLITE CANNOT READ IS NOT REFUSED: it is what a restore exists to replace.
+    Nothing can fold its log, so the log and its index go aside WITH it, under the kept
+    file's name, and the copy takes a name with no log beside it.
 
     THE RENAMES ARE PATIENT, briefly: see `RENAME_PATIENCE_S`.
 
     The caller keeps everything of its own off the file meanwhile; what still holds it
-    after that is another program, and the refusal says so. On any failure the original
-    is back where it was and nothing has changed.
+    after that is another program, and the refusal says so. On a failure THE ORIGINAL GOES
+    BACK FIRST, and only then is the copy removed: a copy something still holds cannot be
+    removed, and removing it first left the original at `displaced` and nothing at
+    `path`, where the job worker's next connection created an empty warehouse.
     """
-    kept = False
+    moved: list[tuple[Path, Path]] = []        # (where it was, where it went), in order
     try:
         if path.exists():
-            if not drain_wal(path):
+            folded = _fold_log(path)
+            if folded == "busy":
                 raise StorageRefused(
                     "Another program is reading the database right now, so it could not "
                     "be set aside safely. " + _HELD_ELSEWHERE)
             _replace_patiently(path, displaced)
-            kept = True
-            # What is left of the old log describes nothing now -- the fold emptied it --
-            # and a log beside the copy about to take this name is replayed into it.
+            moved.append((path, displaced))
             for suffix in ("-wal", "-shm"):
-                path.with_name(path.name + suffix).unlink(missing_ok=True)
+                sidecar = path.with_name(path.name + suffix)
+                if folded == "folded":
+                    # Empty after the fold, so it describes nothing now -- and a log
+                    # beside the copy about to take this name is replayed into it.
+                    sidecar.unlink(missing_ok=True)
+                elif sidecar.exists():
+                    kept_beside = displaced.with_name(displaced.name + suffix)
+                    _replace_patiently(sidecar, kept_beside)
+                    moved.append((sidecar, kept_beside))
         _replace_patiently(incoming, path)
     except OSError as exc:
-        incoming.unlink(missing_ok=True)
-        if kept and not path.exists():
-            _replace_patiently(displaced, path)          # put the original back
+        for was, went in moved:
+            if not was.exists():
+                _replace_patiently(went, was)
+        left = "" if _discard(incoming) else (
+            f" The copy it made of the backup is still at {incoming.name}, because "
+            "something holds it; the next restore replaces it.")
         raise StorageRefused(
             f"Another program on this computer has the database open, so it could not "
-            f"be replaced ({exc}). " + _HELD_ELSEWHERE) from exc
+            f"be replaced ({exc}). " + _HELD_ELSEWHERE + left) from exc
     except StorageRefused:
-        incoming.unlink(missing_ok=True)
+        _discard(incoming)
         raise
-    return kept
+    return bool(moved)
+
+
+def _discard(copy: Path) -> bool:
+    """Remove a copy that will not be used. False when something still holds it.
+
+    Never raises: it runs on the way out of a failure, and an error raised here would
+    replace the refusal that says why, as it did when a scanner held the copy.
+    """
+    try:
+        copy.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
 
 
 def restore(db_path: Path | str, backup_path: Path | str, *,
@@ -1345,7 +1374,7 @@ def put_in_place(path: Path, source: Path, *,
         with quiet():
             kept = _switch(path, incoming, displaced)
     except BaseException:
-        incoming.unlink(missing_ok=True)
+        _discard(incoming)        # never raises, so the refusal is what he is told
         raise
     return displaced if kept else None
 
@@ -1386,7 +1415,7 @@ def start_fresh(db_path: Path | str,
         with quiet():
             kept = _switch(path, incoming, displaced)
     except BaseException:
-        incoming.unlink(missing_ok=True)
+        _discard(incoming)        # never raises, so the refusal is what he is told
         raise
     detail = "Started fresh with an empty database."
     if kept:
@@ -1670,19 +1699,33 @@ def drain_wal(db_path: Path | str) -> bool:
 
     Returns True when the log is drained and the file stands alone. False when
     SQLite reported the checkpoint BUSY — another connection is mid-read, the
-    log still holds rows, and the file must not be renamed away from it.
+    log still holds rows, and the file must not be renamed away from it — and
+    False when SQLite cannot read the file at all (`_fold_log` tells the two
+    apart, for the callers that must).
+    """
+    return _fold_log(Path(db_path)) == "folded"
+
+
+def _fold_log(path: Path) -> str:
+    """`drain_wal`, saying which of its answers it is: "folded", "busy" or "unreadable".
+
+    A restore cannot treat the last two alike (#2035): a reader in the way is a
+    refusal, but a file SQLite cannot read is exactly what a restore replaces, and
+    its log goes aside WITH it rather than being folded.
     """
     try:
-        conn = sqlite3.connect(str(db_path))
+        conn = sqlite3.connect(str(path))
     except sqlite3.DatabaseError:
-        return False
+        return "unreadable"
     try:
         row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         # (busy, log_pages, checkpointed_pages). `busy` is 1 when the checkpoint
         # could not run to completion — the one answer that must stop a rename.
-        return bool(row) and row[0] == 0
+        if not row:
+            return "unreadable"
+        return "busy" if row[0] != 0 else "folded"
     except sqlite3.DatabaseError:
-        return False
+        return "unreadable"
     finally:
         conn.close()
 
