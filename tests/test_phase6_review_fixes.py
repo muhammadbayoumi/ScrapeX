@@ -453,12 +453,12 @@ def test_restore_refuses_clearly_when_the_file_is_held_open(db_path, tmp_path, m
         "a failed restore left a full copy of the warehouse behind"
 
 
-# `test_the_worker_can_be_asked_to_let_go_of_the_database` STOOD HERE. It asked that
-# `release_database()` made `_follow_the_warehouse` reopen -- the flag #982 showed was
-# not enough, because the worker reopened one poll later while a large restore was
-# still copying. Its successor asks the stronger thing, that the worker stays away for
-# the whole switch: `test_the_worker_lets_go_and_stays_away_until_the_switch_is_done`
-# in tests/test_a_restore_switches_the_file_with_the_engine_running.py.
+# A TEST OF THE WORKER LETTING GO STOOD HERE. It asked that `release_database()` made
+# `_follow_the_warehouse` reopen -- the flag #982 showed was not enough, because the
+# worker reopened one poll later while a large restore was still copying. Its
+# successor asks the stronger thing, that the worker stays away for the whole switch:
+# `test_the_worker_lets_go_and_stays_away_until_the_switch_is_done` in
+# tests/test_a_restore_switches_the_file_with_the_engine_running.py.
 
 
 def test_backups_survive_every_lineage_suffix_the_product_writes(db_path):
