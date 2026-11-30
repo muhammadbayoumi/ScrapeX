@@ -108,6 +108,14 @@ function partialWords(missing) {
     : {title: SIGNIN_WORDS.partialTitle, detail: SIGNIN_WORDS.partialDetail};
 }
 
+// A FAILED CHECK READS ONE WAY, wherever Chrome reported it: getAuthToken's answer,
+// its throw, and launchWebAuthFlow's answer. One title, then Chrome's words or that
+// it said nothing, so no slot repeats the title or draws without it (#2015's gate).
+function failedWords(message) {
+  return {title: SIGNIN_WORDS.checkFailedTitle,
+          detail: message || SIGNIN_WORDS.chromeSilent};
+}
+
 const USERINFO = "https://www.googleapis.com/oauth2/v3/userinfo";
 
 /**
@@ -195,8 +203,7 @@ export function readTokenResult(token, lastError, grantedScopes) {
     return { state: "offline", title: SIGNIN_WORDS.checkFailedTitle,
              detail: SIGNIN_WORDS.offline };
   }
-  return { state: "failed", title: SIGNIN_WORDS.checkFailedTitle,
-           detail: message || SIGNIN_WORDS.chromeSilent };
+  return { state: "failed", ...failedWords(message) };
 }
 
 /** Ask Chrome for a token. `interactive` false checks silently on open. */
@@ -254,10 +261,7 @@ export function getToken({ interactive = true, identity = chrome.identity,
         finish(answer);
       });
     } catch (error) {
-      // A failed check like readTokenResult's: one title, then Chrome's words or that it
-      // said nothing, so no slot repeats the title or draws without it (#2015's gate).
-      finish({state: "failed", retryable: true, title: SIGNIN_WORDS.checkFailedTitle,
-              detail: (error && error.message) || SIGNIN_WORDS.chromeSilent});
+      finish({state: "failed", retryable: true, ...failedWords(error && error.message)});
     }
   });
 }
@@ -526,8 +530,7 @@ export function readRedirect(redirectUrl, lastError) {
     if (DECLINED.test(message)) {
       return { state: "declined", detail: SIGNIN_WORDS.declined };
     }
-    return { state: "failed", title: SIGNIN_WORDS.checkFailedTitle,
-             detail: message || SIGNIN_WORDS.chromeSilent };
+    return { state: "failed", ...failedWords(message) };
   }
 
   let url;

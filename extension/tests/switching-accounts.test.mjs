@@ -9,7 +9,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  SCOPES, accountFor, authUrl, authorize, readRedirect, readTokenResult, WEB_CLIENT_ID,
+  SCOPES, accountFor, authUrl, authorize, getToken, readRedirect, readTokenResult,
+  WEB_CLIENT_ID,
 } from "../identity.js";
 
 const DRIVE = "https://www.googleapis.com/auth/drive.file";
@@ -132,6 +133,27 @@ test("a refusal reads the same here as it does through getAuthToken", () => {
   assert.equal(here.state, "declined");
   assert.equal(here.title, throughChrome.title);
   assert.equal(here.detail, throughChrome.detail);
+});
+
+test("a failure reads the same here as through getAuthToken, and as when Chrome throws",
+     async () => {
+  // One reading of a failed check, wherever Chrome reported it: one title, then
+  // Chrome's words or that it said nothing. A reader with its own words drew the
+  // title twice in one slot and none in another (#2015's merge gate).
+  for (const message of ["The user turned off browser signin", ""]) {
+    const throughChrome = readTokenResult(undefined, { message });
+    const here = readRedirect(undefined, { message });
+    const thrown = await getToken({
+      interactive: true, runtime: RUNTIME, timeoutMs: 1000,
+      identity: { getAuthToken() { throw new Error(message); } },
+    });
+    assert.equal(throughChrome.state, "failed", message);
+    for (const answer of [here, thrown]) {
+      assert.equal(answer.state, "failed", message);
+      assert.equal(answer.title, throughChrome.title, message);
+      assert.equal(answer.detail, throughChrome.detail, message);
+    }
+  }
 });
 
 test("a partial grant reads the same here as it does through getAuthToken", () => {
