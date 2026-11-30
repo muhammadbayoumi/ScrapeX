@@ -451,7 +451,7 @@ def test_a_running_crawl_is_named_before_anything_is_copied(
 
     detail = answer.json()["detail"]
     assert answer.status_code == 409, answer.json()
-    assert "crawl is running" in detail.lower(), detail
+    assert "job is running" in detail.lower(), detail
     assert "Jobs" in detail, "the refusal must say where the crawl can be stopped"
     assert detail.count("Nothing was changed") == 1, detail
     assert copies == [], "the backup was copied although the restore could not happen"
@@ -782,6 +782,11 @@ def test_a_copy_held_past_the_patience_still_puts_the_original_back(
     assert isinstance(raised, storage.StorageRefused), state
     assert f"is still at {incoming.name}" in str(raised), state
     assert str(raised).count("Nothing was changed") == 1, state
+    # THE COPY WAS HELD, NOT THE DATABASE, and the sentence says which: a scanner on the
+    # file just written lets go by itself, where a program holding the database must be
+    # closed.
+    assert "Something is still reading the copy ScrapeX prepared" in str(raised), state
+    assert "has the database open" not in str(raised), state
 
 
 def test_after_that_failure_the_running_engine_still_has_its_warehouse(
@@ -913,7 +918,7 @@ def test_a_crawl_that_starts_during_the_copy_is_refused_and_nothing_stays_shut(
     finally:
         crawl["stop"].set()
     assert answer.status_code == 409, answer.json()
-    assert "crawl is running" in answer.json()["detail"].lower(), answer.json()
+    assert "job is running" in answer.json()["detail"].lower(), answer.json()
     assert health.status_code == 200 and waited < 2.0, (health.status_code, waited)
     assert not held_after and not shut_after
     assert not _replaced(engine.path)
@@ -1032,7 +1037,7 @@ def test_a_job_the_warehouse_says_is_running_refuses_both_switches(
 
     for answer in (restore, fresh):
         assert answer.status_code == 409, answer.json()
-        assert "crawl is running" in answer.json()["detail"].lower(), answer.json()
+        assert "job is running" in answer.json()["detail"].lower(), answer.json()
     assert restore.json()["detail"] == fresh.json()["detail"], "two rules, two sentences"
     assert copies == [] and not _replaced(served.path)
 
@@ -1126,7 +1131,7 @@ def test_a_held_fresh_copy_is_not_called_a_copy_of_a_backup(
             held["handle"].close()
     message = str(raised)
     assert _holds_the_original(live)
-    assert f"The file it prepared is still at {live.name}.fresh-incoming" in message, message
+    assert f"The prepared copy is still at {live.name}.fresh-incoming" in message, message
     assert "backup" not in message and "next restore" not in message, message
 
 
@@ -1357,3 +1362,19 @@ def test_a_finished_job_thread_is_not_a_running_job(tmp_path):
     finished.join()
     runner._running["job-that-finished"] = finished
     assert runner.running_jobs() == []
+
+
+def test_a_copy_that_fails_verification_says_nothing_changed_in_the_dialogs_words(
+        tmp_path, windows_renames, monkeypatch):
+    """The restore dialog adds "Nothing has been changed." unless the engine already said
+    "Nothing was changed" (#2035). This refusal said it in other words ("the live
+    database was not changed"), so the dialog said it twice."""
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    monkeypatch.setattr(storage, "_same_contents", lambda src, dst: False)
+
+    with pytest.raises(storage.StorageRefused) as refused:
+        storage.restore(live, backup)
+
+    assert str(refused.value).endswith("Nothing was changed."), str(refused.value)
+    assert "not changed" not in str(refused.value), str(refused.value)
+    assert _holds_the_original(live) and not _replaced(live)

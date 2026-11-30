@@ -557,17 +557,19 @@ QUIET_WAIT_S = 15.0
 
 #: How long a request that arrives while the door is shut waits outside before it is
 #: answered as busy: past the longest a switch takes -- the wait above, the worker's
-#: (`jobs.HOLD_WAIT_S`), SQLite's five seconds to fold the log, and two patient renames.
+#: (`jobs.HOLD_WAIT_S`), SQLite's five seconds to fold the log, and the switch's patient
+#: renames (`storage.RENAME_PATIENCE_S` each; seven at most, with a carried log and a
+#: put-back), about 56 s in all.
 HELD_REQUEST_WAIT_S = 60.0
 
 #: The routes that shut the door themselves, so they never queue in front of it.
 SWITCH_PATHS = frozenset({"/api/storage/restore", "/api/storage/start-fresh"})
 
-#: Said when a job of this runtime holds the file: before a restore copies anything,
-#: and when one starts while the copy is made.
-CRAWL_HOLDS_THE_FILE = ("A crawl is running, and it has the database open. Let it "
-                        "finish, or cancel it on Jobs, then try again. Nothing was "
-                        "changed.")
+#: Said when a job holds the file: before a restore copies anything, and when one starts
+#: while the copy is made. "A JOB", not "a crawl": an interpretation or an enrichment
+#: holds the file the same way, and Jobs is where each of them is stopped.
+A_JOB_HOLDS_THE_FILE = ("A job is running, and it has the database open. Let it finish, "
+                        "or cancel it on Jobs, then try again. Nothing was changed.")
 
 
 class WarehouseDoor:
@@ -622,9 +624,9 @@ class WarehouseDoor:
                     what, since = min(self._inside.values(), key=lambda one: one[1])
                     raise HTTPException(status_code=409, detail=(
                         "The database could not be set aside: the engine is still "
-                        f"answering {what}, which has had it open for "
-                        f"{time.monotonic() - since:.0f} s. Try again in a moment. "
-                        "Nothing was changed."))
+                        f"answering {what}, which started "
+                        f"{time.monotonic() - since:.0f} s ago and may have it open. "
+                        "Try again in a moment. Nothing was changed."))
                 self._state.wait(left)
         try:
             yield
@@ -4385,7 +4387,7 @@ def create_app(
                     yield
             except jobs_module.DatabaseStillHeld as exc:
                 raise HTTPException(status_code=409, detail=(
-                    CRAWL_HOLDS_THE_FILE if exc.jobs else
+                    A_JOB_HOLDS_THE_FILE if exc.jobs else
                     "The engine's job worker did not let go of the database within "
                     f"{exc.waited_s:g} s. Try again in a moment. Nothing was changed."
                 )) from exc
@@ -4407,7 +4409,7 @@ def create_app(
         busy = (app.state.runner is not None and app.state.runner.running_jobs()) \
             or jobs_module.held_job_refs(app.state.db_path)
         if busy:
-            raise HTTPException(status_code=409, detail=CRAWL_HOLDS_THE_FILE)
+            raise HTTPException(status_code=409, detail=A_JOB_HOLDS_THE_FILE)
 
     @app.post("/api/storage/restore")
     def api_storage_restore(body: dict):

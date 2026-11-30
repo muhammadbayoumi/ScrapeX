@@ -13884,7 +13884,7 @@ def test_a_refusal_that_says_nothing_changed_is_not_said_twice(open_panel):
     a crawl holds the file -- so the fetch is answered here, inside the page, rather
     than by the harness's generic failure.
     """
-    refusal = ("A crawl is running, and it has the database open. Let it finish, or "
+    refusal = ("A job is running, and it has the database open. Let it finish, or "
                "cancel it on Jobs, then try again. Nothing was changed.")
     page = _open_database(open_panel)
     page.evaluate("""(detail) => {

@@ -38,6 +38,7 @@ from .ingest import canary_breach, previous_rows_seen
 from .payload import utc_now_iso
 from .vocab import (
     LIVE_WORKER_STATUSES,
+    SETTLED_WITHOUT_ITS_WORKER,
     TERMINAL_JOB_STATUSES,
     WORKER_HELD_STATUSES,
     JobControl,
@@ -1406,12 +1407,7 @@ def reclaim_orphaned_jobs(conn: sqlite3.Connection, *,
     """
     held = {str(one) for one in keep}
     reclaimed = 0
-    for stuck, target in (
-        (JobStatus.PREPARING, JobStatus.QUEUED), (JobStatus.RUNNING, JobStatus.QUEUED),
-        (JobStatus.RESUMING, JobStatus.QUEUED),
-        (JobStatus.PAUSING, JobStatus.PAUSED),          # the owner asked to stop
-        (JobStatus.CANCELLING, JobStatus.CANCELLED),    # ...and to give up entirely
-    ):
+    for stuck, target in SETTLED_WITHOUT_ITS_WORKER.items():
         # READ BEFORE WRITING, so each row can be named and each decision logged. The
         # blanket `UPDATE ... WHERE status = ?` this replaces could not tell anybody
         # WHICH job it had moved, which is how a reclaim of a live job left a duplicated

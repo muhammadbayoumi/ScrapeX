@@ -1179,8 +1179,8 @@ def backup_now(conn: sqlite3.Connection, db_path: Path | str, tag: str = "manual
 #: program ScrapeX cannot see into. One sentence for restore, start fresh and the
 #: command line, which all switch the file through `_switch`.
 _HELD_ELSEWHERE = ("ScrapeX cannot tell which program; DB Browser for SQLite and a "
-                   "ScrapeX engine that is still running are the usual ones. Close it "
-                   "and try again. Nothing was changed.")
+                   "ScrapeX engine that is still running are the usual ones. Close the "
+                   "one that has it open and try again. Nothing was changed.")
 
 
 def _replace_patiently(src: Path, dst: Path) -> None:
@@ -1249,9 +1249,19 @@ def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
         for was, went in moved:
             if not was.exists():
                 _replace_patiently(went, was)
+        # WHICH FILE WAS HELD DECIDES THE SENTENCE. A refused rename names its source, and
+        # when that is the prepared copy, the database was never the problem: something
+        # is reading the file just written -- a virus scanner or the search indexer, the
+        # handles `RENAME_PATIENCE_S` is for -- and it lets go by itself.
+        copy_held = os.path.normcase(os.fspath(getattr(exc, "filename", None) or ""))             == os.path.normcase(os.fspath(incoming))
         left = "" if _discard(incoming) else (
-            f" The file it prepared is still at {incoming.name}, because something "
-            "holds it; the next attempt replaces it.")
+            f" The prepared copy is still at {incoming.name}, because something holds it.")
+        if copy_held:
+            raise StorageRefused(
+                "Something is still reading the copy ScrapeX prepared, so it could not be "
+                f"put in place ({exc}). A virus scanner or the search indexer often opens "
+                "a file just written; try again in a minute. Nothing was changed."
+                + left) from exc
         raise StorageRefused(
             f"Another program on this computer has the database open, so it could not "
             f"be replaced ({exc}). " + _HELD_ELSEWHERE + left) from exc
@@ -1362,8 +1372,8 @@ def put_in_place(path: Path, source: Path, *,
     if not copied_verdict["ok"] or not _same_contents(source, incoming):
         incoming.unlink(missing_ok=True)
         raise StorageRefused(
-            "The copied backup did not pass verification, so the live database "
-            "was not changed. Try an older backup or another storage device."
+            "The copied backup did not pass verification. Try an older backup or "
+            "another storage device. Nothing was changed."
         )
 
     displaced = path.with_name(f"{path.stem}.replaced-{settings.file_stamp()}{path.suffix}")

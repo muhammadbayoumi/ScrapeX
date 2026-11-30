@@ -537,13 +537,18 @@ WORKER_HELD_STATUSES = frozenset({
     JobStatus.PREPARING.value, JobStatus.RUNNING.value, JobStatus.RESUMING.value,
 })
 
-# A worker is still IN the job: the three it holds, and the two it is bringing to a stop
-# at its next safe boundary. A job in one of these has a worker with the warehouse open
-# -- they are the five `reclaim_orphaned_jobs` settles when that worker is gone -- so a
-# switch of the file refuses over them (`jobs.held_job_refs`, #2035).
-LIVE_WORKER_STATUSES = WORKER_HELD_STATUSES | frozenset({
-    JobStatus.PAUSING.value, JobStatus.CANCELLING.value,
-})
+# WHAT A JOB A WORKER IS STILL IN BECOMES WHEN THAT WORKER IS GONE: the three it holds go
+# back to the queue, and the two it was bringing to a stop finish stopping. ONE TABLE,
+# because three places ask it: `reclaim_orphaned_jobs` settles these, a switch of the
+# file refuses over them (`jobs.held_job_refs`, #2035), and the panel's `HELD` is its keys
+# (`tests/test_the_panel_and_the_engine_agree_on_routes.py`).
+SETTLED_WITHOUT_ITS_WORKER = {
+    JobStatus.PREPARING: JobStatus.QUEUED, JobStatus.RUNNING: JobStatus.QUEUED,
+    JobStatus.RESUMING: JobStatus.QUEUED,
+    JobStatus.PAUSING: JobStatus.PAUSED,          # the owner asked to stop
+    JobStatus.CANCELLING: JobStatus.CANCELLED,    # ...and to give up entirely
+}
+LIVE_WORKER_STATUSES = frozenset(status.value for status in SETTLED_WITHOUT_ITS_WORKER)
 
 # "Occupying the worker, or waiting for it." Deliberately NOT every non-terminal
 # status: `paused` and `requires_review` wait on the OWNER and never advance on
