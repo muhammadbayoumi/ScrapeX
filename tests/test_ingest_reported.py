@@ -293,6 +293,32 @@ def test_an_edition_row_keeps_its_own_rule(conn):
     assert _reported(conn) == [("2026-07-01", 20.5), ("2026-07-01", 20.5)]
 
 
+def test_a_claim_on_a_date_an_edition_already_priced_says_nothing_new(conn):
+    """The price in force on a date includes the rows stored ON that date. An edition
+    joins the record hash and a plain claim does not, so the dedupe key cannot stop a
+    plain claim repeating an edition's price for the same month: only this rule does."""
+    month = dict(price="20.50", provenance="reported", as_of_date="2026-07-01")
+    ingest_payloads(conn, _entry(), [_payload([dict(month, edition="2026M09")])])
+    result = ingest_payloads(conn, _entry(), [_payload([month])])
+
+    assert _reported(conn) == [("2026-07-01", 20.5)]
+    assert result.duplicates == 1
+
+
+def test_on_one_date_the_row_written_last_is_the_price_in_force(conn):
+    """A source that corrects a date it already stated leaves both rows on that date,
+    and the correction, written last, is the price that holds after it: the reading
+    #1993 gave a revised month."""
+    for price in ("20.50", "21.00"):
+        ingest_payloads(conn, _entry(), [_payload([
+            dict(price=price, provenance="reported", as_of_date="2026-06-01")])])
+    result = ingest_payloads(conn, _entry(), [_payload([
+        dict(price="21.00", provenance="reported", as_of_date="2026-06-08")])])
+
+    assert _reported(conn) == [("2026-06-01", 20.5), ("2026-06-01", 21.0)]
+    assert result.duplicates == 1
+
+
 def test_an_anchor_alone_does_not_mark_the_offer_as_seen(conn):
     """`seen` drives absence bookkeeping: it asserts the offer is on the site
     TODAY. A ten-year-old anchor asserts no such thing."""

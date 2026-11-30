@@ -996,11 +996,13 @@ def _older_claims_first(view: RowView, rows: list) -> list[tuple[int, list]]:
     """A payload's rows as (index, row): every non-reported row in its own order,
     then the reported rows, oldest date first.
 
-    A reported row is written only when its price differs from the price in force
-    on its date (#2066), so a claim has to meet the claims dated before it. GPP
-    lists a page's figures newest first, "last update" before "a month ago": a new
-    price stated by both lands once, at the older date, only in this order. The
-    index stays the row's own, so an error still names the row the source sent.
+    A reported row without an edition is written only when its price differs from
+    the price in force on its date (#2066), so within a payload a claim has to meet
+    the claims dated before it. GPP lists a page's figures newest first, "last
+    update" before "a month ago": a new price stated by both lands once, at the
+    older date, only in this order. Across payloads and runs no order can do this
+    (#2078). The index stays the row's own, so an error still names the row the
+    source sent.
     """
     def order(pair: tuple[int, list]) -> tuple[int, str, int]:
         index, raw = pair
@@ -1469,7 +1471,8 @@ def _commodity_to_product_row(c: dict) -> dict:
 
 
 def _same_price_key(held, v: dict) -> bool:
-    """The one answer to "is this the same price?", for a stored period or row.
+    """Ingest's one answer to "is this the same price?", for a stored period or row:
+    both of its gates ask it here (pricehistory._same_price asks it again, #2068).
 
     The same key, built from the same fields. A missing key on either side is no
     claim, and two keys built from different field sets are never the same price:
@@ -1652,12 +1655,17 @@ def _persist_row(conn, source_id, run_id, r, observed_at, result: IngestResult,
             # A dated claim with no date is no claim at all.
             result.rejected_out_of_scope += 1
             return
-        # WRITTEN ONCE, WHEN THE PRICE CHANGES (his rule, 2026-11-30, #2066). An
-        # unchanged price only moves its last-seen date, which is what the current
-        # price has always done (_still_the_same_price below). A dated claim did
-        # not: GPP re-dates the page's past figures on every crawl, so each one
-        # landed again, and Egypt diesel held 40 rows of 20.50 since 2026-03-09.
-        # A claim equal to the price in force on its date says nothing new.
+        # WRITTEN ONCE, WHEN THE PRICE CHANGES (his rule, 2026-11-30, #2066). The
+        # current price has always followed it: an unchanged observation appends
+        # nothing and moves its period's last-seen date (_still_the_same_price
+        # below). A dated claim did not: GPP re-dates the page's past figures on
+        # every crawl, so each one landed again, and Egypt diesel held 40 rows of
+        # 20.50 since 2026-03-09. A claim equal to the price in force on its date
+        # says nothing new; it is counted as a duplicate, and no date moves for it.
+        # "In force" is what is stored when the claim arrives, and a skipped claim
+        # leaves no trace: an older claim arriving in a later payload or run can
+        # split the price it confirmed, or turn a row written earlier into a
+        # repeat (#2078).
         # An EDITION row is left as it was: which edition restated a month is
         # what it records, by his answer on #1993.
         if not r.get("edition") and _same_price_in_force(conn, offer_id, v,
