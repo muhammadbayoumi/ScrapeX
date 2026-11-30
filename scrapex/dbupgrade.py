@@ -260,10 +260,33 @@ def upgrade_what_is_only_behind(registry, report: dict) -> tuple[dict, Outcome]:
             "wrong, and migrating a damaged file is how a small corruption becomes an "
             "unrecoverable one: " + "; ".join(other)))
 
+    from . import storage
+
     backups: list[tuple[str, str]] = []
     pruned: list[str] = []
     for state in behind:
         path = Path(state["path"])
+        # ROOM FOR THE COPY, ASKED BEFORE IT STARTS (#2039). The backup is a whole copy
+        # beside the file -- 2.5 GB of his -- and a disk that fills half-way through it
+        # failed only after minutes of copying, in SQLite's words. The margin is the
+        # one a restore, a compaction and a manual backup already ask for. A missing
+        # file counts as nothing to copy (`storage._size` answers 0 only when `stat`
+        # fails), so the copy below says it is not there rather than this saying
+        # something about space.
+        need = int(storage._size(path) * storage.FREE_SPACE_MARGIN)
+        free = storage.free_space(path.parent)
+        if free < need:
+            # IN THE DATABASE PAGE'S UNIT, AND NEVER READING AS ENOUGH: megabytes of
+            # 1,048,576 bytes to one decimal, as `fmtMegabytes` prints the size rows
+            # beside this sentence; free rounded down and need rounded up, so the two
+            # can never print as the same figure ("3.0 GB free ... needs about 3.0 GB").
+            free_tenths = free * 10 // 1048576
+            need_tenths = -(-need * 10 // 1048576)
+            return report, Outcome(refused=(
+                f"the {state['kind']} database is behind, but {path.parent} has "
+                f"{free_tenths / 10:.1f} MB free and the copy taken before an upgrade "
+                f"needs about {need_tenths / 10:.1f} MB, so it was not upgraded. Free "
+                "some space on that drive, then upgrade again"), backups=tuple(backups))
         try:
             made = backup_database(path, tag="pre-upgrade")
         except Exception as exc:
