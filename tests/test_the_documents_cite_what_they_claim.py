@@ -115,6 +115,14 @@ DOCUMENTS = (
     # repository by path only, and Supabase as `path@86c813ec:line`, which this guard
     # does not read as a citation here.
     ".claude/skills/design-the-experience/SKILL.md",
+    # THE RECORD PROFILE JOINS BESIDE ITS SKILL, NOT IN ITS PLACE. It is ScrapeX's half of
+    # the shared `record-it` skill from muhammadbayoumi/mbi-skills, which reads it before
+    # its first command, so it is a governed rule a session acts on, like the skills above.
+    # `_read` asserts the file is there, which makes this row the guard that the profile
+    # cannot be deleted out from under the skill that reads it. Measured before adding it,
+    # so it goes green rather than arriving red: no citation and no table -- the profile is
+    # written without `file:line` on purpose.
+    ".claude/record-it-profile.md",
     # THE DESIGN DOCUMENTS JOIN (#409), and at first they change no verdict: measured before
     # adding them, all three hold 0 `path:line` citations into this repository. They join so
     # the first one written is checked the day it lands. What this guard cannot see in them
