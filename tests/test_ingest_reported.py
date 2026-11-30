@@ -88,8 +88,9 @@ def test_a_reported_row_lands_under_the_date_the_source_names(conn):
     rows = _observations(conn)
     assert [(r["provenance"], r["business_date"]) for r in rows] == [
         ("observed", rows[0]["business_date"]),   # ours, dated by the crawl
-        ("reported", "2026-06-21"),
+        # Older claims are written first (#2066): the page lists a year ago last.
         ("reported", "2025-07-21"),
+        ("reported", "2026-06-21"),
     ]
     # And the crawl date is NOT the anchor's date — the whole point.
     assert rows[0]["business_date"] not in ("2026-06-21", "2025-07-21")
@@ -193,16 +194,103 @@ def test_an_observed_row_never_takes_an_edition_into_its_hash():
     assert _hash(edition="2026M09", **reported) != _hash(edition="2026M10", **reported)
 
 
-def test_two_anchors_same_price_different_dates_both_persist(conn):
-    """20.50 a month ago and 20.50 today-per-the-source are two claims, not one.
-    A dedupe that ignored the date would silently drop half the history."""
-    ingest_payloads(conn, _entry(), [_payload([
-        ANCHOR_1M, dict(price="20.50", provenance="reported",
-                        as_of_date="2026-07-13"),
+def _reported(conn):
+    return [(r["business_date"], r["price"]) for r in _observations(conn)
+            if r["provenance"] == "reported"]
+
+
+def test_the_same_price_at_a_later_date_is_not_written_again(conn):
+    """His rule (2026-11-30, #2066): a price is written once, when it changes. 20.50
+    a month ago and 20.50 again later say one thing: the price held from the first
+    date on. This test used to pin the opposite, two rows, and every crawl re-dating
+    the page's past figures is how Egypt diesel came to hold 40 rows of 20.50."""
+    result = ingest_payloads(conn, _entry(), [_payload([
+        ANCHOR_1M, dict(price="20.50", provenance="reported", as_of_date="2026-07-13"),
     ])])
 
-    dates = [r["business_date"] for r in _observations(conn)]
-    assert sorted(dates) == ["2026-06-21", "2026-07-13"]
+    assert _reported(conn) == [("2026-06-21", 20.5)]
+    assert result.duplicates == 1, "a skipped repeat must still be counted"
+
+
+def test_a_weekly_last_update_at_an_unchanged_price_writes_nothing(conn):
+    """GPP stamps every page each Monday. Week 2 states the same 20.50 under a new
+    date: under his rule nothing is written, and the current price is confirmed."""
+    # Mondays far from the day the suite runs: a claim dated today would collide with
+    # today's own observation on the dedupe key and prove nothing about the rule.
+    ingest_payloads(conn, _entry(), [_payload([
+        CURRENT, dict(price="20.50", provenance="reported", as_of_date="2026-06-01")])])
+    week2 = ingest_payloads(conn, _entry(), [_payload([
+        CURRENT, dict(price="20.50", provenance="reported", as_of_date="2026-06-08")])])
+
+    assert _reported(conn) == [("2026-06-01", 20.5)]
+    assert week2.observations == 0
+    assert (week2.duplicates, week2.confirmed) == (1, 1)
+
+
+def test_a_changed_price_at_a_later_date_is_written(conn):
+    ingest_payloads(conn, _entry(), [_payload([
+        ANCHOR_1M, dict(price="21.00", provenance="reported", as_of_date="2026-07-13"),
+    ])])
+
+    assert _reported(conn) == [("2026-06-21", 20.5), ("2026-07-13", 21.0)]
+
+
+def test_a_claim_older_than_anything_stored_is_written(conn):
+    """Nothing is in force before the first row, so an older claim at the same price
+    is the earlier start of that price, not a repeat."""
+    ingest_payloads(conn, _entry(), [_payload([ANCHOR_1M])])
+    ingest_payloads(conn, _entry(), [_payload([
+        dict(price="20.50", provenance="reported", as_of_date="2025-07-21")])])
+
+    assert sorted(_reported(conn)) == [("2025-07-21", 20.5), ("2026-06-21", 20.5)]
+
+
+def test_the_same_number_in_another_currency_is_a_change(conn):
+    """The currency is part of the price key, so 20.50 EGP then 20.50 USD is never
+    'the same price' (the currency-flip guard)."""
+    ingest_payloads(conn, _entry(), [_payload([
+        ANCHOR_1M,
+        dict(price="20.50", currency="USD", provenance="reported", as_of_date="2026-07-13"),
+    ])])
+
+    assert len(_reported(conn)) == 2
+
+
+def test_a_new_price_stated_today_and_a_month_ago_lands_once_at_the_older_date(conn):
+    """GPP lists a page newest first: "last update" 21.00, then "a month ago" 21.00.
+    Written in that order the new price would land twice; older claims go first, so
+    it lands once, at the date it already held."""
+    ingest_payloads(conn, _entry(), [_payload([
+        dict(price="20.50", provenance="reported", as_of_date="2026-03-09")])])
+    ingest_payloads(conn, _entry(), [_payload([
+        dict(price="21.00", provenance="reported", as_of_date="2026-11-23"),
+        dict(price="21.00", provenance="reported", as_of_date="2026-10-30"),
+    ])])
+
+    assert _reported(conn) == [("2026-03-09", 20.5), ("2026-10-30", 21.0)]
+
+
+def test_our_own_observation_is_a_price_in_force_too(conn):
+    """A claim dated after a day we observed the same price says nothing new."""
+    observed = _payload([CURRENT]).model_copy(update={"scraped_at": "2026-06-01T09:00:00Z"})
+    ingest_payloads(conn, _entry(), [observed])
+    result = ingest_payloads(conn, _entry(), [_payload([
+        dict(price="20.50", provenance="reported", as_of_date="2026-06-15")])])
+
+    assert [r["business_date"] for r in _observations(conn)] == ["2026-06-01"]
+    assert _reported(conn) == []
+    assert result.duplicates == 1
+
+
+def test_an_edition_row_keeps_its_own_rule(conn):
+    """Which edition restated a month is what the Pink Sheet's rows record (his answer
+    on #1993), so an edition restating the same value is still its own row. Whether
+    editions follow #2066 too is his question, asked on the PR."""
+    month = dict(price="20.50", provenance="reported", as_of_date="2026-07-01")
+    for edition in ("2026M09", "2026M10"):
+        ingest_payloads(conn, _entry(), [_payload([dict(month, edition=edition)])])
+
+    assert _reported(conn) == [("2026-07-01", 20.5), ("2026-07-01", 20.5)]
 
 
 def test_an_anchor_alone_does_not_mark_the_offer_as_seen(conn):

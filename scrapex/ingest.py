@@ -992,6 +992,28 @@ def _observation_values(r: dict, observed_at: str) -> dict:
 
 # ---- the pipeline ------------------------------------------------------------
 
+def _older_claims_first(view: RowView, rows: list) -> list[tuple[int, list]]:
+    """A payload's rows as (index, row): every non-reported row in its own order,
+    then the reported rows, oldest date first.
+
+    A reported row is written only when its price differs from the price in force
+    on its date (#2066), so a claim has to meet the claims dated before it. GPP
+    lists a page's figures newest first, "last update" before "a month ago": a new
+    price stated by both lands once, at the older date, only in this order. The
+    index stays the row's own, so an error still names the row the source sent.
+    """
+    def order(pair: tuple[int, list]) -> tuple[int, str, int]:
+        index, raw = pair
+        try:
+            row = view.as_dict(raw)
+        except (KeyError, TypeError):   # it fails again, by name, where it is ingested
+            return (0, "", index)
+        if row.get("provenance") != "reported":
+            return (0, "", index)
+        return (1, row.get("as_of_date") or "", index)
+    return sorted(enumerate(rows), key=order)
+
+
 def ingest_payloads(conn: sqlite3.Connection, entry: SourceEntry,
                     payloads: list[FunnelPayload], job_id: int | None = None,
                     fetch_defects: Sequence[str] = (),
@@ -1075,7 +1097,7 @@ def ingest_payloads(conn: sqlite3.Connection, entry: SourceEntry,
                   else partial(_ingest_enrichment_row, stated=stated_details)
                   if payload.kind == ExtractKind.ENRICHMENT
                   else _ingest_product_row)
-        for i, raw in enumerate(payload.rows):
+        for i, raw in _older_claims_first(view, payload.rows):
             try:
                 row_fn(conn, entry, source_id, run_id,
                        view.as_dict(raw), payload.scraped_at, result, job_id)
@@ -1446,6 +1468,37 @@ def _commodity_to_product_row(c: dict) -> dict:
     return row
 
 
+def _same_price_key(held, v: dict) -> bool:
+    """The one answer to "is this the same price?", for a stored period or row.
+
+    The same key, built from the same fields. A missing key on either side is no
+    claim, and two keys built from different field sets are never the same price:
+    the source is publishing more (or less), which is a change with its own reason.
+    """
+    if held is None or not held["price_hash"] or not v.get("price_hash"):
+        return False
+    return (held["price_hash"] == v["price_hash"]
+            and pricekey.comparable(pricekey.parse_fields(held["price_fields"]),
+                                    pricekey.parse_fields(v["price_fields"])))
+
+
+def _same_price_in_force(conn: sqlite3.Connection, offer_id: int, v: dict,
+                         as_of: str) -> bool:
+    """Does the offer already hold this price on that date?
+
+    The row in force is the newest one stored on or before the date, of either
+    kind: our own observation and a source's dated claim say the same thing about
+    what the price was. On one date the row written last wins, which is how a
+    revised month reads its newest value (#1993).
+    """
+    held = conn.execute(
+        "SELECT price_hash, price_fields FROM price_observation "
+        "WHERE offer_id = ? AND business_date <= ? "
+        "ORDER BY business_date DESC, price_observation_id DESC LIMIT 1",
+        (offer_id, as_of)).fetchone()
+    return _same_price_key(held, v)
+
+
 def _still_the_same_price(conn: sqlite3.Connection, offer_id: int, v: dict) -> bool:
     """Does the open period already hold this exact price key?
 
@@ -1460,12 +1513,7 @@ def _still_the_same_price(conn: sqlite3.Connection, offer_id: int, v: dict) -> b
     open_period = conn.execute(
         "SELECT price_hash, price_fields FROM price_period "
         "WHERE offer_id = ? AND closed_at IS NULL LIMIT 1", (offer_id,)).fetchone()
-    if open_period is None or not open_period["price_hash"]:
-        return False
-    if open_period["price_hash"] != v["price_hash"]:
-        return False
-    if not pricekey.comparable(pricekey.parse_fields(open_period["price_fields"]),
-                               pricekey.parse_fields(v["price_fields"])):
+    if not _same_price_key(open_period, v):
         return False
 
     # SAME PRICE PERIOD, BUT IS THERE ANYTHING NEW TO RECORD? Two questions were
@@ -1603,6 +1651,18 @@ def _persist_row(conn, source_id, run_id, r, observed_at, result: IngestResult,
         if not r.get("as_of_date"):
             # A dated claim with no date is no claim at all.
             result.rejected_out_of_scope += 1
+            return
+        # WRITTEN ONCE, WHEN THE PRICE CHANGES (his rule, 2026-11-30, #2066). An
+        # unchanged price only moves its last-seen date, which is what the current
+        # price has always done (_still_the_same_price below). A dated claim did
+        # not: GPP re-dates the page's past figures on every crawl, so each one
+        # landed again, and Egypt diesel held 40 rows of 20.50 since 2026-03-09.
+        # A claim equal to the price in force on its date says nothing new.
+        # An EDITION row is left as it was: which edition restated a month is
+        # what it records, by his answer on #1993.
+        if not r.get("edition") and _same_price_in_force(conn, offer_id, v,
+                                                          r["as_of_date"]):
+            result.duplicates += 1
             return
         cur = conn.execute(
             "INSERT OR IGNORE INTO price_observation "
