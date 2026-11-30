@@ -340,6 +340,11 @@ def test_an_absent_token_callback_cannot_hold_engine_or_profile(open_starting_pa
     assert page.locator("#checking-help-text").inner_text() == (
         "Taking longer than expected? Sign in with Google to continue.")
     assert page.locator("#checking-help #signin").is_visible()
+    # Once the way on shows, the stage is not busy any more, so its role=status line is
+    # read (#1544, the reference table's row 12; #2015's merge gate).
+    page.wait_for_function(
+        "() => document.getElementById('profile-stage').getAttribute('aria-busy') === 'false'",
+        timeout=2_000)
     assert page.locator("#view-profile").is_visible()
     assert not page.js_errors
 

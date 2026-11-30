@@ -118,6 +118,9 @@ def test_the_initial_state_is_checking_then_resolves_to_signed_out(open_panel):
     assert not page.is_visible("#welcome-checking")
     assert page.text_content("#signin-problem").strip() == "", (
         "the silent check reported its own ordinary result as a problem")
+    # An unpressed problem is drawn in the Admonition (#1544), so that is where the
+    # silent check's ordinary result must not appear either (#2015's merge gate).
+    assert page.is_hidden("#signin-blocked"), page.text_content("#signin-blocked")
 
 
 def test_a_returning_owner_is_already_signed_in_and_never_sees_the_button(open_panel):
@@ -212,6 +215,12 @@ def test_closing_the_consent_window_changes_nothing_and_says_so(open_panel):
     assert page.is_visible("#signin-problem-box")
     assert page.is_hidden("#signin-blocked")
     assert page.is_visible("#welcome-signed-out")
+    # The press is over, so "Signing in with Google…" goes, and its line with it
+    # (#2015's merge gate): the error must not stand beside a press still in flight.
+    page.wait_for_function(
+        "() => document.getElementById('signin-status').textContent === ''"
+        " && document.getElementById('signin-status').classList.contains('hidden')",
+        timeout=2000)
 
 
 def test_a_mismatched_oauth_client_is_not_reported_as_a_closed_window(open_panel):
@@ -273,6 +282,9 @@ def test_a_chrome_with_no_account_is_not_greeted_with_chromes_own_error(open_pan
     assert page.text_content("#signin-problem").strip() == "", (
         "the silent check reported a browser with no account as a problem")
     assert page.is_hidden("#signin-problem")
+    # Where an unpressed problem would be drawn (#1544): visibleProblem's list keeps
+    # `no-chrome-account` out of it (#2015's merge gate).
+    assert page.is_hidden("#signin-blocked"), page.text_content("#signin-blocked")
 
 
 def test_pressing_sign_in_with_no_chrome_account_says_what_to_do(open_panel):
@@ -1005,3 +1017,105 @@ def test_our_own_error_on_a_late_answer_is_said_and_keeps_focus(open_panel):
     assert page.text_content("#signin-blocked-title") == "Could not check your account"
     assert page.text_content("#signin-blocked-description") == "ScrapeX failed: injected fault"
     assert page.evaluate("() => document.activeElement && document.activeElement.id") == "signin"
+
+
+#: The opening check is held until the test answers it; a press is answered at once.
+HOLD_THE_OPENING_CHECK = (
+    "(() => { let held; Object.defineProperty(window, 'chrome', {configurable: true,"
+    " get() { return held; }, set(v) { held = v; if (v && v.identity) {"
+    " v.identity.getAuthToken = (opts, cb) => {"
+    " if (opts && opts.interactive) { cb('stub-token'); return; }"
+    " window.__opening = cb; }; } } }); })();")
+
+
+def test_a_late_answer_his_press_overtook_does_not_undo_the_press(open_panel):
+    """#2015's merge gate. accountGeneration still drops a late answer that a newer
+    press has overtaken, as the PR claims: the opening check's failure, arriving after
+    his press from the help signed him in, does not sign him out."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    page = open_panel(signed_in=ACCOUNT, init_script=HOLD_THE_OPENING_CHECK,
+                      ready="interactive")
+    page.wait_for_selector("#checking-help #signin:visible", timeout=4_000)
+    page.click("#signin")
+    page.wait_for_selector("#welcome-signed-in:visible", timeout=6_000)
+
+    page.evaluate("""(m) => { chrome.runtime.lastError = {message: m};
+      window.__opening(undefined); chrome.runtime.lastError = null; }""", OFFLINE)
+    try:  # what must not happen, given time to happen
+        page.wait_for_selector("#welcome-signed-out:visible", timeout=1_500)
+        undone = True
+    except PlaywrightTimeout:
+        undone = False
+    assert not undone, "the opening check's late failure signed him out after his press"
+    assert page.is_visible("#welcome-signed-in")
+
+
+def test_the_buttons_image_follows_the_scheme_under_the_loader(open_panel):
+    """#2015's merge gate. The one Google button moves under the loader while the help
+    shows, and its official image still follows the colour scheme there: the scheme
+    switch reads the button wherever it is, not the card it left."""
+    page = open_panel(signin_never_returns=True, ready="interactive")
+    page.wait_for_selector("#checking-help #signin:visible", timeout=4_000)
+    page.evaluate("() => window.ScrapeXAppearance.set({mode: 'manual', scheme: 'dark'})")
+    page.wait_for_function("""() => {
+      const img = (s) => document.querySelector(`#signin img[data-scheme="${s}"]`);
+      return img('dark') && !img('dark').classList.contains('hidden')
+        && img('light').classList.contains('hidden'); }""", timeout=2_000)
+
+
+def test_a_late_sign_in_takes_focus_from_the_helps_button_to_the_summary(open_panel):
+    """#2015's merge gate, the PR's B4. Focus on the help's button when Chrome's late
+    token signs him in goes to the account summary, not to <body>."""
+    page = open_panel(signed_in=ACCOUNT, signin_delay_ms=3500, ready="interactive")
+    page.wait_for_selector("#checking-help #signin:visible", timeout=4_000)
+    page.focus("#signin")
+    page.wait_for_selector("#welcome-signed-in:visible", timeout=4_000)
+    page.wait_for_function(
+        "() => document.activeElement && document.activeElement.id === 'welcome-summary'",
+        timeout=2_000)
+
+
+def test_a_late_401_keeps_focus_on_the_cards_button(open_panel):
+    """#2015's merge gate, the PR's B4. Focus on the help's button when Chrome's late
+    token meets a 401 goes to the card's own button, which is still there."""
+    page = open_panel(signed_in=ACCOUNT, signin_delay_ms=3500, ready="interactive")
+    page.evaluate("""() => { const original = window.fetch;
+      window.fetch = async (url, options) => String(url).includes('oauth2/v3/userinfo')
+        ? {ok: false, status: 401, json: async () => ({})} : original(url, options); }""")
+    page.wait_for_selector("#checking-help #signin:visible", timeout=4_000)
+    page.focus("#signin")
+    page.wait_for_selector("#signin-blocked:visible", timeout=4_000)
+    page.wait_for_function(
+        "() => document.activeElement && document.activeElement.id === 'signin'",
+        timeout=2_000)
+
+
+def test_a_retry_hides_the_last_error_while_it_runs(open_panel):
+    """#2015's merge gate. The error from the last press is cleared when he presses
+    again, as the PR says (connect-interstitials.mdx): it does not stand beside the new
+    press while that one runs."""
+    page = open_panel()
+    page.click("#signin")
+    page.wait_for_selector("#signin-problem-box:visible", timeout=8_000)
+    page.evaluate("() => { chrome.identity.getAuthToken = (o, cb) => { window.__release = cb; }; }")
+    page.click("#signin")
+    page.wait_for_function(
+        "() => document.getElementById('signin').getAttribute('aria-busy') === 'true'",
+        timeout=2_000)
+    assert page.is_hidden("#signin-problem-box")
+
+
+def test_a_second_press_while_one_runs_asks_chrome_once(open_panel):
+    """#2015's merge gate. While a press runs the button is aria-disabled, so it keeps
+    focus and Enter still reaches it; the handler's own guard makes the second press do
+    nothing, not a second consent window."""
+    page = open_panel()
+    page.evaluate("() => { window.__asks = 0; chrome.identity.getAuthToken = (o, cb) => {"
+                  " window.__asks += 1; window.__release = cb; }; }")
+    page.focus("#signin")
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => window.__asks === 1", timeout=2_000)
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)  # a second ask, had there been one, would have come by now
+    assert page.evaluate("() => window.__asks") == 1

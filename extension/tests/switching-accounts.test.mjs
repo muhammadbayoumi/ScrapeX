@@ -122,6 +122,18 @@ test("a wrong OAuth client is named as the thing trying again cannot fix", () =>
   }
 });
 
+test("a refusal reads the same here as it does through getAuthToken", () => {
+  // One vocabulary for both readers (#1544), for a refusal as for a partial grant:
+  // Chrome's "The user did not approve access." covers a closed window and a refusal
+  // alike, whichever reader meets it (#2015's merge gate).
+  const refusal = { message: "The user did not approve access." };
+  const here = readRedirect(undefined, refusal);
+  const throughChrome = readTokenResult(undefined, refusal);
+  assert.equal(here.state, "declined");
+  assert.equal(here.title, throughChrome.title);
+  assert.equal(here.detail, throughChrome.detail);
+});
+
 test("a partial grant reads the same here as it does through getAuthToken", () => {
   // The unticked Drive checkbox is ONE behaviour. Two names for it, depending
   // on which flow happened to meet it, is how a product ends up explaining the

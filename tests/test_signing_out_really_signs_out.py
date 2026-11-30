@@ -256,6 +256,30 @@ def test_a_revoke_google_refuses_is_reported_rather_than_swallowed(panel):
     assert "permissions page" in said, f"nothing says where to end it: {said!r}"
 
 
+def test_signing_out_another_account_revokes_a_grant_without_drive_too(panel):
+    """#2015's merge gate. Signing another account out asks whether there is a grant to
+    END (`minted.token`), not whether it signs him in (`signsIn()`): a grant without
+    Drive is still a grant at Google, so it is revoked, not left standing behind
+    "is signed out". Here Google's silent answer for the account leaves out drive.file."""
+    page = panel()
+    page.evaluate("""() => {
+      chrome.identity.launchWebAuthFlow = (opts, cb) => {
+        const url = new URL(opts.url);
+        const hint = url.searchParams.get('login_hint') || 'default';
+        const scope = (url.searchParams.get('scope') || '').split(' ')
+          .filter((s) => !s.endsWith('/auth/drive.file')).join(' ');
+        cb('https://harness.chromiumapp.org/#access_token=minted-for-'
+           + encodeURIComponent(hint) + '&token_type=Bearer&expires_in=3599&scope='
+           + encodeURIComponent(scope));
+      };
+    }""")
+    open_row_menu(page, "second@example.com").get_by_text("Sign out").click()
+    page.wait_for_function("(window.__sx_revoked || []).length > 0", timeout=8000)
+    assert page.evaluate("() => window.__sx_revoked") == ["minted-for-second@example.com"]
+    said = page.locator("#accounts-status").inner_text()
+    assert said.endswith("is signed out.") and "still has access" not in said, said
+
+
 def test_the_silent_mint_names_the_account_it_is_for(panel):
     """`login_hint` is the whole reason this can speak for an account that is
     not the Chrome profile's primary one. Without it Google answers for whoever
