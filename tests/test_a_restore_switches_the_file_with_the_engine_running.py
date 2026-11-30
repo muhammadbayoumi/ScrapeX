@@ -776,6 +776,12 @@ def test_a_copy_held_past_the_patience_still_puts_the_original_back(
              "kept_aside": [(p.name, _holds_the_original(p)) for p in _replaced(live)],
              "incoming_left_behind": incoming.exists()}
     assert _holds_the_original(live), state
+    # A refusal the dialog can read, never a raw error from removing the held copy --
+    # and it names that copy. The sentence itself: the bare name is also inside the
+    # quoted WinError text, so a check for the name alone would pass without it.
+    assert isinstance(raised, storage.StorageRefused), state
+    assert f"is still at {incoming.name}" in str(raised), state
+    assert str(raised).count("Nothing was changed") == 1, state
 
 
 def test_after_that_failure_the_running_engine_still_has_its_warehouse(
@@ -796,6 +802,7 @@ def test_after_that_failure_the_running_engine_still_has_its_warehouse(
              "kept_aside": [p.name for p in _replaced(engine.path)],
              "incoming_left_behind": incoming.exists()}
     assert "scrapex_meta" in _tables_at(engine.path), state
+    assert answer.status_code == 400, state
 
 
 def _header_gone(path: Path) -> None:
@@ -1094,6 +1101,9 @@ def test_a_file_another_program_has_locked(tmp_path, windows_renames):
         locker.close()
     state["original_in_place"] = _holds_the_original(live)
     assert state["_fold_log"][0] == "busy", state
+    assert state["restore"].startswith("StorageRefused"), state
+    assert "is reading the database right now" in state["restore"], state
+    assert state["original_in_place"], state
 
 
 def test_a_held_fresh_copy_is_not_called_a_copy_of_a_backup(
@@ -1116,6 +1126,7 @@ def test_a_held_fresh_copy_is_not_called_a_copy_of_a_backup(
             held["handle"].close()
     message = str(raised)
     assert _holds_the_original(live)
+    assert f"The file it prepared is still at {live.name}.fresh-incoming" in message, message
     assert "backup" not in message and "next restore" not in message, message
 
 
@@ -1233,3 +1244,116 @@ def test_a_real_log_sqlite_could_not_fold_goes_aside_with_its_file(
              "new_copy_ok": storage.health(live)["ok"]}
     assert state["kept_wal_is_the_log"] and not state["log_beside_new_copy"], state
     assert state["new_copy_ok"], state
+
+
+# ---- what the gate's tests pass found (#2041), kept as guards ------------------------
+# The copy's own rename is patient, nothing new starts while a hold waits, a dead loop
+# is not waited for, and three small branches: no live file, a missing file asked for
+# its jobs, a finished thread.
+
+def test_a_scanner_on_the_new_copy_for_a_moment_does_not_fail_the_restore(
+        tmp_path, windows_renames, monkeypatch):
+    """The copy's own rename is patient too: a scanner opens the file it just saw written,
+    held 0.3 s, well inside RENAME_PATIENCE_S. replace`."""
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    incoming = live.with_name(live.name + ".restore-incoming")
+    held = _a_scanner_opens_the_copy_once_verified(monkeypatch, incoming, 0.3)
+    try:
+        result = storage.restore(live, backup)
+    finally:
+        if "timer" in held:
+            held["timer"].join()
+    assert result.ok and _replaced(live) and not _holds_the_original(live)
+
+
+def test_while_a_hold_waits_for_a_wave_nothing_new_starts(tmp_path, monkeypatch):
+    """`database_held`: "NOTHING NEW STARTS WHILE THIS IS ASKED", and no schedule takes the
+    lock the switch holds -- the loop's `continue` while a hold waits for a wave, and
+    `_dispatch`'s own hold guard behind it."""
+    from scrapex import jobs
+    from scrapex.jobs import DatabaseStillHeld
+
+    path = tmp_path / "scrapex-engine.db"
+    EngineDatabase(path).initialize()
+    monkeypatch.setattr(jobs, "job_capacity", lambda conn: 2)        # a slot is free
+    asked: list = []
+    stop = threading.Event()
+    wave = threading.Thread(target=stop.wait, args=(30,), daemon=True)
+    wave.start()
+
+    def start_job(self, ref, admission):
+        asked.append(("start", self._hold.is_set()))
+        self._running[ref] = wave
+
+    monkeypatch.setattr(JobRunner, "_fire_schedules",
+                        lambda self, conn: asked.append(("schedules", self._hold.is_set())))
+    monkeypatch.setattr(JobRunner, "_start_job", start_job)
+    runner = JobRunner(str(path), lambda: None, path_provider=lambda: str(path))
+    runner._running["job-crawling-now"] = wave
+    runner.start()
+    outcome: dict = {}
+
+    def hold():
+        try:
+            with runner.database_held(timeout_s=8 * POLL_S):
+                outcome["granted"] = True
+        except DatabaseStillHeld as exc:
+            outcome["refused"] = exc
+
+    holder = threading.Thread(target=hold)
+    try:
+        holder.start()
+        deadline = time.monotonic() + 5
+        while not runner._hold.is_set() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        _a_job_the_warehouse_holds(path, "queued")      # queued while the hold waits
+        holder.join(30)
+    finally:
+        stop.set()
+        runner.stop()
+    assert "refused" in outcome, outcome
+    assert not [what for what in asked if what[1]], asked
+
+
+def test_a_worker_that_died_holds_nothing_and_does_not_delay_a_restore(
+        engine, windows_renames, monkeypatch):
+    """A loop that is not running is not waited for. """
+    from scrapex import jobs
+
+    _wait_for_a_heartbeat_after(engine.path, "")
+    backup = _backup(engine)
+    monkeypatch.setattr(jobs, "HOLD_WAIT_S", 2.0)
+    engine.app.state.runner.stop()          # the loop is gone; the runner object stays
+    assert not engine.app.state.runner.is_alive
+    answer = engine.client.post("/api/storage/restore", json={"backup_path": backup})
+    assert answer.status_code == 200, answer.json()
+
+
+def test_a_restore_with_no_live_file_does_not_claim_one_was_kept(
+        tmp_path, windows_renames):
+    """"""
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(live) + suffix).unlink(missing_ok=True)
+    result = storage.restore(live, backup)
+    assert result.ok and storage.health(live)["ok"]
+    assert "still on disk" not in result.detail, result.detail
+    assert not _replaced(live)
+
+
+def test_asking_a_missing_file_for_its_jobs_creates_nothing(tmp_path):
+    from scrapex import jobs
+
+    missing = tmp_path / "engine" / "scrapex-engine.db"
+    missing.parent.mkdir()
+    assert jobs.held_job_refs(missing) == []
+    assert not missing.exists(), "the question created a file at the live path"
+
+
+def test_a_finished_job_thread_is_not_a_running_job(tmp_path):
+    runner = JobRunner(str(tmp_path / "x.db"), lambda: None)
+    finished = threading.Thread(target=lambda: None)
+    finished.start()
+    finished.join()
+    runner._running["job-that-finished"] = finished
+    assert runner.running_jobs() == []
