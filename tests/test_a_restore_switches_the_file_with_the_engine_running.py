@@ -785,7 +785,7 @@ def test_a_copy_held_past_the_patience_still_puts_the_original_back(
     # THE COPY WAS HELD, NOT THE DATABASE, and the sentence says which: a scanner on the
     # file just written lets go by itself, where a program holding the database must be
     # closed.
-    assert "Something is still reading the copy ScrapeX prepared" in str(raised), state
+    assert "Something is still reading the file ScrapeX prepared" in str(raised), state
     assert "has the database open" not in str(raised), state
 
 
@@ -1131,7 +1131,8 @@ def test_a_held_fresh_copy_is_not_called_a_copy_of_a_backup(
             held["handle"].close()
     message = str(raised)
     assert _holds_the_original(live)
-    assert f"The prepared copy is still at {live.name}.fresh-incoming" in message, message
+    assert f"The prepared file is still at {live.name}.fresh-incoming" in message, message
+    assert "copy" not in message.split("(")[0], "start fresh builds its file; it copies nothing"
     assert "backup" not in message and "next restore" not in message, message
 
 

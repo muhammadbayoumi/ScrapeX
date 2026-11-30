@@ -319,5 +319,7 @@ def test_held_is_the_engines_idea_of_held():
     assert held == set(vocab.LIVE_WORKER_STATUSES), (
         f"the panel thinks {sorted(held)} hold a worker and the engine says "
         f"{sorted(vocab.LIVE_WORKER_STATUSES)}")
-    assert vocab.LIVE_WORKER_STATUSES - vocab.WORKER_HELD_STATUSES == {
+    # BOTH WAYS: a status added to `WORKER_HELD_STATUSES` alone would be one
+    # `set_control` holds and `reclaim_orphaned_jobs` never settles.
+    assert vocab.LIVE_WORKER_STATUSES ^ vocab.WORKER_HELD_STATUSES == {
         "pausing", "cancelling"}

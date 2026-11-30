@@ -1250,15 +1250,18 @@ def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
             if not was.exists():
                 _replace_patiently(went, was)
         # WHICH FILE WAS HELD DECIDES THE SENTENCE. A refused rename names its source, and
-        # when that is the prepared copy, the database was never the problem: something
-        # is reading the file just written -- a virus scanner or the search indexer, the
-        # handles `RENAME_PATIENCE_S` is for -- and it lets go by itself.
-        copy_held = os.path.normcase(os.fspath(getattr(exc, "filename", None) or ""))             == os.path.normcase(os.fspath(incoming))
+        # when that is the prepared file, something is almost always reading the file
+        # just written -- a virus scanner or the search indexer, the handles
+        # `RENAME_PATIENCE_S` is for -- and it lets go by itself. (Windows also names the
+        # source when the live path it was to take is held, which only #2053's race
+        # reaches.) "File", not "copy": start fresh builds its file, it copies nothing.
+        copy_held = (os.path.normcase(os.fspath(getattr(exc, "filename", None) or ""))
+                     == os.path.normcase(os.fspath(incoming)))
         left = "" if _discard(incoming) else (
-            f" The prepared copy is still at {incoming.name}, because something holds it.")
+            f" The prepared file is still at {incoming.name}, because something holds it.")
         if copy_held:
             raise StorageRefused(
-                "Something is still reading the copy ScrapeX prepared, so it could not be "
+                "Something is still reading the file ScrapeX prepared, so it could not be "
                 f"put in place ({exc}). A virus scanner or the search indexer often opens "
                 "a file just written; try again in a minute. Nothing was changed."
                 + left) from exc
