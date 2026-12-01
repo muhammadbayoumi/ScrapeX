@@ -6394,12 +6394,14 @@ function renderActivity(job) {
     // SAID ONCE, IN THE JOBS PAGE'S WORDS. Its own announcer sits in a view that is hidden
     // while Run is shown, so the end of a job was drawn here and spoken nowhere (WCAG 2.2
     // SC 4.1.3). Once because this draws once: `pollJobOnce` clears the ref right after.
+    $("act-announce").dataset.said = "end";
     announceIn($("act-announce"), statusChangeLine(job, state.sources));
   } else {
     // A NEW LIVE JOB DOES NOT CARRY THE LAST ONE'S END: the announcer is visually hidden,
     // not `display: none`, so a screen reader would still read "…: failed" in this card.
+    // ONLY AN END: the stop suggestion said there (#1995) stays until another sentence.
     const spoken = $("act-announce");
-    if (spoken.textContent) spoken.textContent = "";
+    if (spoken.textContent && spoken.dataset.said === "end") spoken.textContent = "";
     // BEFORE THE ESTIMATE READS IT. `finishEstimate` divides by the window this fills,
     // so a draw that skipped it would offer no estimate at all.
     observeRate(job);
@@ -6439,9 +6441,12 @@ function stopCrawl(job) {
   return { crawl, key, domain: (source && sourceDomain(source.base_url)) || key };
 }
 
-function sayStopOnce(crawl, node, words) {
-  if (stopSaid.has(crawl.job_ref)) return;
+/** Said where he is, once per crawl: a hidden view speaks nowhere, so a crawl first seen
+ *  while he is on Data is said when he opens Run or Jobs, and never again after that. */
+function sayStopOnce(crawl, view, node, words) {
+  if (stopSaid.has(crawl.job_ref) || currentViewName() !== view) return;
   stopSaid.add(crawl.job_ref);
+  node.dataset.said = "stop";
   announceIn(node, `${STOP_TITLE}. ${words}`);
 }
 
@@ -6452,6 +6457,7 @@ function drawStopSuggestion(job) {
   const open = $("act-stop-open");
   const found = stopCrawl(job);
   const ref = found ? found.crawl.job_ref : "";
+  if (found) sayStopOnce(found.crawl, "run", $("act-announce"), stopWords(found.domain, "activity"));
   if ((open.dataset.job || "") === ref) return;
   const held = document.activeElement === open;
   open.dataset.job = ref;
@@ -6459,7 +6465,6 @@ function drawStopSuggestion(job) {
   $("act-stop-title").textContent = found ? STOP_TITLE : "";
   $("act-stop-words").textContent = found ? stopWords(found.domain, "activity") : "";
   stop.classList.toggle("hidden", !found);
-  if (found) sayStopOnce(found.crawl, $("act-announce"), stopWords(found.domain, "activity"));
   if (held && !found) $("act-heading").focus({ preventScroll: true });
 }
 
@@ -8829,6 +8834,11 @@ function renderJobs() {
     const expected = before ? before.nextElementSibling : list.firstElementChild;
     if (expected !== row) list.insertBefore(row, expected);
     before = row;
+    // THE STOP SUGGESTION ON A ROW SHOWN, said here once per crawl (#1995).
+    if (suggestsStopping(job) && !down) {
+      const found = stopCrawl(job);
+      sayStopOnce(job, "jobs", $("jobs-announce"), stopWords(found.domain, "row"));
+    }
   }
 }
 
@@ -9183,9 +9193,6 @@ function fillJobRow(row, job, { down = false } = {}) {
     jobsText(jobsPart(row, "stoptitle"), suggest ? STOP_TITLE : "");
     jobsText(jobsPart(row, "stopwords"), suggest ? stopWords(found.domain, "row") : "");
     stop.classList.toggle("hidden", !suggest);
-    if (suggest && currentViewName() === "jobs") {
-      sayStopOnce(job, $("jobs-announce"), stopWords(found.domain, "row"));
-    }
   }
 
   // THE FAILURE: two lines, then View log (his choice B). Its toggle opens the log here.
