@@ -157,9 +157,10 @@ def _cmd_backup_databases(args: argparse.Namespace) -> int:
 def _cmd_restore_database(args: argparse.Namespace) -> int:
     registry = DatabaseRegistry.read(Path(args.registry) if args.registry else REGISTRY_FILE)
     displaced = registry.engine.restore(Path(args.backup))
+    kept = f" The replaced database remains at {displaced}." if displaced else ""
     print(
-        f"Restored the engine database from {args.backup}. The replaced database "
-        f"remains at {displaced}. Restart ScrapeX, then run database-status."
+        f"Restored the engine database from {args.backup}.{kept} Restart ScrapeX, "
+        "then run database-status."
     )
     return 0
 

@@ -96,13 +96,20 @@ DOCUMENTS = (
     # one thing `LESSONS` 21 says must never be repointed.
     "CLAUDE.md",
     "README.md",
-    # WIDENED when the Review section and the tools table moved out of CLAUDE.md into
-    # skills. They are governed rules a session acts on, exactly like the lines they
-    # replaced, and moving them here would otherwise have carried them out of the only
-    # set whose citations are verified -- `skip` below excludes `.claude` from the file
-    # index, so nothing else in this test would ever have looked at them.
-    ".claude/skills/review/SKILL.md",
-    ".claude/skills/record-it/SKILL.md",
+    # THE THREE SHARED SKILLS' PROFILES. `review`, `record-it` and `design-the-experience`
+    # once lived here as `.claude/skills/<name>/SKILL.md`, and were rows of this tuple
+    # because they are governed rules a session acts on -- `skip` below excludes `.claude`
+    # from the file index, so nothing else here would ever have looked at them. They moved
+    # to muhammadbayoumi/mbi-skills (its #8, #10 and #12), which every session loads through
+    # `~/.claude/skills`, and their copies here were deleted (mbi-skills#3). What this
+    # repository keeps of each is its profile, which the shared skill reads before anything
+    # else, so the profile is the governed rule here now. `_read` asserts each file is
+    # there, which makes these rows the guard that a profile cannot be deleted out from
+    # under the skill that reads it. Each was measured before it joined: no citation and no
+    # table -- a profile is written without `file:line` on purpose.
+    ".claude/review-profile.md",
+    ".claude/record-it-profile.md",
+    ".claude/design-the-experience-profile.md",
     # `study-a-source` JOINED THE MAP IN `CLAUDE.md` AND SO JOINS THIS TUPLE, in the same
     # commit -- `docs/ORCHESTRATION.md` is the precedent above for what happens when the
     # two are separated. It is a governed rule a session acts on: it tells a session which
@@ -110,11 +117,6 @@ DOCUMENTS = (
     # sends the field to the wrong one. Measured before adding it, so it goes green rather
     # than arriving red: 30 citations, all resolving, none on a blank line.
     ".claude/skills/study-a-source/SKILL.md",
-    # `design-the-experience` JOINS FOR THE SAME REASON, in the commit that puts it in
-    # `CLAUDE.md`'s map: a session builds a screen from what it says. It cites this
-    # repository by path only, and Supabase as `path@86c813ec:line`, which this guard
-    # does not read as a citation here.
-    ".claude/skills/design-the-experience/SKILL.md",
     # THE DESIGN DOCUMENTS JOIN (#409), and at first they change no verdict: measured before
     # adding them, all three hold 0 `path:line` citations into this repository. They join so
     # the first one written is checked the day it lands. What this guard cannot see in them
