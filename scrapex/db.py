@@ -65,8 +65,15 @@ class DbLockedError(RuntimeError):
     """Another scrapex command holds the write lock (A10)."""
 
 
-def connect(db_path: Path | str | None = DEFAULT_DB_PATH) -> sqlite3.Connection:
+def connect(db_path: Path | str | None = DEFAULT_DB_PATH, *,
+            create: bool = True) -> sqlite3.Connection:
     """Open the engine database with the mandated pragmas.
+
+    `create=False` OPENS A FILE THAT IS THERE OR REFUSES, and never makes one: SQLite's
+    own `mode=rw`, so no gap between a check and the open. For a caller that comes back
+    to a warehouse that already existed -- the job worker after a switch of the file
+    (#2041) -- where a missing file means his data is one name away, and an empty one
+    made in its place is what the next start would have trusted.
 
     A compatibility facade for price-domain modules while they move behind
     repositories.
@@ -85,9 +92,12 @@ def connect(db_path: Path | str | None = DEFAULT_DB_PATH) -> sqlite3.Connection:
             "was not the warehouse (~/.scrapex/engine/scrapex-engine.db) and a "
             "forgotten path silently opened the wrong, empty file.")
     path = Path(db_path)
-    if str(path) != ":memory:":
-        path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
+    if not create and str(path) != ":memory:":
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)
+    else:
+        if str(path) != ":memory:":
+            path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")

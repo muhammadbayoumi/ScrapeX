@@ -129,8 +129,14 @@ class DatabaseRegistry:
         forward only, never over damage, and said out loud. Nothing else in the
         codebase may migrate an existing file.
         """
+        from .. import storage  # lazily: storage imports this package
+
         created: list[str] = []
-        if not self.engine.path.is_file():
+        # NOT BESIDE HIS DATA (#2041). A switch killed between its renames leaves the
+        # file missing and the warehouse one name away; an empty one made here is what
+        # the engine would then have served. The report says Missing, naming the file.
+        if (not self.engine.path.is_file()
+                and not storage.left_by_a_switch(self.engine.path)):
             self.engine.initialize()
             created.append(self.engine.kind)
         # `integrity=False` is the engine's start (`cli._cmd_ui`), which asks

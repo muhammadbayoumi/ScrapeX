@@ -1763,7 +1763,10 @@ class JobRunner:
                         # Retrying here is the whole recovery: the fault that broke
                         # the reopen (an unplugged drive, a locked file) is usually
                         # over by the next poll.
-                        conn = dbmod.connect(self._db_path)
+                        # NEVER CREATES (#2041): a switch refused twice leaves the
+                        # live path empty with his data one name away, and a file
+                        # made here is what the next start would have trusted.
+                        conn = dbmod.connect(self._db_path, create=False)
                         # `keep` IS THE DIFFERENCE BETWEEN A CRASH AND A RECONNECT.
                         # `reclaim_orphaned_jobs` justifies itself with "at startup any
                         # in-flight job is ours and nobody else's" -- true there, and
@@ -1818,7 +1821,8 @@ class JobRunner:
             # anywhere, so it is recorded before the thread unwinds.
             traceback.print_exc(file=sys.stderr)
             try:
-                record_worker_failure(dbmod.connect(self._db_path), exc, fatal=True)
+                record_worker_failure(dbmod.connect(self._db_path, create=False), exc,
+                                      fatal=True)
             except Exception:
                 traceback.print_exc(file=sys.stderr)
             raise
@@ -1940,7 +1944,7 @@ class JobRunner:
             record_worker_failure(conn, exc, fatal=False)
             return
         try:
-            spare = dbmod.connect(self._db_path)
+            spare = dbmod.connect(self._db_path, create=False)
         except Exception:
             traceback.print_exc(file=sys.stderr)
             return

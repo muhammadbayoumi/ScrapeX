@@ -1379,3 +1379,179 @@ def test_a_copy_that_fails_verification_says_nothing_changed_in_the_dialogs_word
     assert str(refused.value).endswith("Nothing was changed."), str(refused.value)
     assert "not changed" not in str(refused.value), str(refused.value)
     assert _holds_the_original(live) and not _replaced(live)
+
+
+# ---- the coordinator's last read: three ways a switch could leave his data behind ----
+
+def _a_log_without_its_file(folder: Path) -> tuple[Path, Path]:
+    """A hard kill's `-wal`, frames and all, and its `-shm` -- with NO main file beside
+    them: the file was moved away after the kill, or a carry of its sidecars was
+    interrupted. And a listed backup taken before the log's rows existed."""
+    live, backup = _a_warehouse_killed_mid_write(folder)
+    live.with_name(live.name + "-shm").write_bytes(b"\0" * 32768)
+    live.unlink()
+    return live, backup
+
+
+@pytest.mark.parametrize("switch", ["restore", "start fresh"])
+def test_a_log_left_without_its_file_is_not_replayed_into_what_takes_the_name(
+        tmp_path, windows_renames, switch):
+    """SQLite replays whatever `-wal` sits beside a file into it on the first open. With
+    no live main file there was nothing to fold, and the old log stayed where the new
+    file landed: the restored copy then opened malformed, or held 400 rows its backup
+    never had (coordinator's read of a4594d20, finding 1)."""
+    live, backup = _a_log_without_its_file(tmp_path)
+    log = live.with_name(live.name + "-wal")
+    frames = log.read_bytes()
+
+    if switch == "restore":
+        storage.restore(live, backup)
+    else:
+        storage.start_fresh(live, lambda p: EngineDatabase(p).initialize())
+
+    beside = [p.name for p in (log, live.with_name(live.name + "-shm")) if p.exists()]
+    assert not beside, f"the old sidecars stayed beside the new file: {beside}"
+    assert _sound(live) and _markers_in(live) == 0
+    (aside,) = live.parent.glob(f"{live.stem}.log-without-its-file-*{live.suffix}-wal")
+    assert aside.read_bytes() == frames, "the log was not kept aside whole"
+
+
+@pytest.mark.parametrize("held_s, lands", [(0.15, True), (1.0, False)])
+def test_the_live_path_is_never_empty_while_a_held_copy_is_waited_for(
+        tmp_path, windows_renames, monkeypatch, held_s, lands):
+    """The original was moved aside FIRST, and then the copy was waited for: the live path
+    stood empty for up to `RENAME_PATIENCE_S`, and a kill there started him on an empty
+    warehouse (finding 2). The copy now proves it can move before the original does."""
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    incoming = live.with_name(live.name + ".restore-incoming")
+    monkeypatch.setattr(storage, "RENAME_PATIENCE_S", 0.5)
+    held = _a_scanner_opens_the_copy_once_verified(monkeypatch, incoming, held_s)
+    seen: list[bool] = []
+    real_sleep = time.sleep
+
+    def every_wait_looks_at_the_live_path(seconds):
+        seen.append(live.exists())
+        real_sleep(seconds)
+
+    monkeypatch.setattr(storage.time, "sleep", every_wait_looks_at_the_live_path)
+    try:
+        if lands:
+            storage.restore(live, backup)
+        else:
+            with pytest.raises(storage.StorageRefused):
+                storage.restore(live, backup)
+    finally:
+        held["timer"].join()
+        monkeypatch.setattr(storage.time, "sleep", real_sleep)
+
+    assert seen, "the scanner's handle was never waited for"
+    assert all(seen), f"the live path was empty during {seen.count(False)} waits"
+    assert _holds_the_original(live) is not lands
+    assert _holds_the_original(_replaced(live)[0]) if lands else not _replaced(live)
+
+
+def _what_a_kill_mid_switch_leaves(live: Path, leftover: str) -> Path:
+    names = {"the original, set aside": f"{live.stem}.replaced-20261201T090000000000Z"
+                                        f"{live.suffix}",
+             "the prepared copy": live.name + ".restore-incoming",
+             "the copy that proved it could move": live.name + ".switching"}
+    left = live.with_name(names[leftover])
+    os.replace(live, left)
+    return left
+
+
+@pytest.mark.parametrize("leftover", ["the original, set aside", "the prepared copy",
+                                      "the copy that proved it could move"])
+def test_a_start_creates_no_warehouse_beside_one_a_switch_left(tmp_path, leftover):
+    """A start creates the warehouse when its file is missing -- and a switch killed
+    between its renames leaves it missing with his data one name away, which the Restore
+    picker does not list. That start began him on an empty warehouse (finding 2). It now
+    refuses, and names the file to put back."""
+    live, _ = _a_warehouse_with_a_listed_backup(tmp_path)
+    left = _what_a_kill_mid_switch_leaves(live, leftover)
+    registry = DatabaseRegistry(EngineDatabase(live),
+                                pointer_file=tmp_path / "databases.json")
+
+    report = registry.ensure_ready(integrity=False)
+
+    assert not live.exists(), "an empty warehouse was created beside his data"
+    assert report["ok"] is False and report["created"] == [], report
+    (state,) = report["databases"].values()
+    assert f"rename {left.name} to {live.name}" in state["action"], state
+
+
+def test_a_start_still_creates_the_first_warehouse(tmp_path):
+    live = tmp_path / "engine" / "scrapex-engine.db"
+    live.parent.mkdir()
+    (live.parent / f"{live.stem}.reset-backup-20261201T090000000000Z{live.suffix}").write_bytes(
+        b"start fresh's sealed original is listed under Restore, so it blocks nothing")
+    registry = DatabaseRegistry(EngineDatabase(live),
+                                pointer_file=tmp_path / "databases.json")
+    report = registry.ensure_ready(integrity=False)
+    assert report["ok"] and report["created"] == ["engine"], report
+
+
+def test_the_worker_never_creates_a_warehouse_where_a_switch_left_none(
+        tmp_path, windows_renames):
+    """A refused switch whose put-back is refused too (#2053) leaves the live path empty
+    with the engine running. The worker's next pass reconnected, `sqlite3.connect`
+    created a 4 KB file there, and the next start refused it without naming the file that
+    held his data (finding 3). The worker now waits for a file instead of making one."""
+    path = tmp_path / "scrapex-engine.db"
+    EngineDatabase(path).initialize()
+    runner = JobRunner(str(path), lambda: None, path_provider=lambda: str(path))
+    runner.start()
+    try:
+        _wait_for_a_heartbeat_after(path, "")
+        with runner.database_held(timeout_s=5):
+            os.replace(path, path.with_name(f"{path.stem}.replaced-x{path.suffix}"))
+        time.sleep(10 * POLL_S)                 # several passes that each reconnect
+        assert not path.exists(), "the worker created a file at the live path"
+    finally:
+        runner.stop()
+
+
+def test_of_several_originals_set_aside_the_newest_is_named(tmp_path):
+    """Every restore keeps an original at `.replaced-<stamp>`, so several can sit beside
+    a missing file -- and the newest is the one that was live."""
+    live, _ = _a_warehouse_with_a_listed_backup(tmp_path)
+    older = live.with_name(f"{live.stem}.replaced-20261101T090000000000Z{live.suffix}")
+    shutil.copyfile(live, older)
+    newer = _what_a_kill_mid_switch_leaves(live, "the original, set aside")
+    assert newer.name > older.name
+
+    action = EngineDatabase(live).health(integrity=False).action
+
+    assert f"rename {newer.name} to {live.name}" in action, action
+
+
+def test_when_a_log_cannot_go_back_its_file_already_has(tmp_path, monkeypatch):
+    """A put-back refused part-way must not be the main file's: it goes back FIRST,
+    because its absence is what a start would fill with an empty warehouse."""
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    _header_gone(live)
+    for suffix in ("-wal", "-shm"):
+        live.with_name(live.name + suffix).write_bytes(b"\1" * 4096)
+    original = live.read_bytes()
+    switching = live.with_name(live.name + ".switching")
+    real, moves = os.replace, []
+
+    def replace(src, dst, *args, **kwargs):
+        moves.append((Path(src).name, Path(dst).name))
+        if Path(src) == switching or Path(dst) == live.with_name(live.name + "-wal"):
+            raise PermissionError(13, SHARING_VIOLATION, os.fspath(src))
+        return real(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(storage, "RENAME_PATIENCE_S", 0.1)
+    # SQLite deletes a log it cannot read when it closes, so "a log nothing could fold"
+    # is stated rather than hoped for: it is the case that carries the log aside.
+    monkeypatch.setattr(storage, "_fold_log", lambda path: "unreadable")
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(Exception):              # whichever refusal is raised last
+        storage.restore(live, backup)
+    monkeypatch.setattr(os, "replace", real)
+
+    assert any(dst.endswith(".db-wal") and ".replaced-" in dst for _src, dst in moves), \
+        f"the premise: the log was carried aside with its file -- {moves}"
+    assert live.exists() and live.read_bytes() == original, \
+        "the main file waited behind a log that could not go back"

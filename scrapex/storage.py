@@ -1183,6 +1183,31 @@ _HELD_ELSEWHERE = ("ScrapeX cannot tell which program; DB Browser for SQLite and
                    "one that has it open and try again. Nothing was changed.")
 
 
+#: Suffixes of the files a switch makes beside the live one: the backup's copy while it
+#: is verified, and any prepared file once it has shown it can move (`_switch`). With the
+#: `.replaced-` name the original is kept under, they are what `left_by_a_switch` reads.
+_RESTORE_INCOMING = ".restore-incoming"
+_SWITCHING = ".switching"
+
+
+def left_by_a_switch(path: Path) -> list[Path]:
+    """His data one name away from a MISSING live file, the original first.
+
+    A switch killed between its renames, or refused twice (#2053), leaves the live name
+    empty, the original at `.replaced-*` and perhaps the copy at `.switching` or
+    `.restore-incoming` -- names the Restore picker does not list. A start that created
+    a warehouse there began him on an empty one, so it reads this first and names what
+    to put back instead (`EngineDatabase.health`). Empty while the live file is there.
+    """
+    if path.exists():
+        return []
+    originals = sorted(path.parent.glob(f"{path.stem}.replaced-*{path.suffix}"),
+                       reverse=True)                       # the stamp sorts: newest first
+    copies = [path.with_name(path.name + suffix) for suffix in (_SWITCHING,
+                                                              _RESTORE_INCOMING)]
+    return originals + [copy for copy in copies if copy.is_file()]
+
+
 def _replace_patiently(src: Path, dst: Path) -> None:
     """`os.replace`, retried for `RENAME_PATIENCE_S` while the file is refused as in use."""
     deadline = time.monotonic() + RENAME_PATIENCE_S
@@ -1216,7 +1241,17 @@ def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
     Nothing can fold its log, so the log and its index go aside WITH it, under the kept
     file's name, and the copy takes a name with no log beside it.
 
-    THE RENAMES ARE PATIENT, briefly: see `RENAME_PATIENCE_S`.
+    A LOG WITH NO FILE IS SET ASIDE TOO. With the main file gone -- moved after a hard
+    kill, or a carry of its sidecars interrupted -- nothing folds its `-wal`, and SQLite
+    replayed it into the copy that took the name: malformed, or holding rows its backup
+    never had. It goes aside whole, under a name that says what it is.
+
+    THE LIVE NAME IS NEVER EMPTY WHILE ANYTHING IS WAITED FOR. The copy moves first, to
+    `.switching`, patiently -- the handles `RENAME_PATIENCE_S` is for are on the file just
+    written -- while the original still holds the live name. Only then does the original
+    move, and the copy takes its name at once, with nothing left to wait for. Moving the
+    original first and then waiting on the copy left the live path empty for up to the
+    patience, and a kill there started him on an empty warehouse.
 
     The caller keeps everything of its own off the file meanwhile; what still holds it
     after that is another program, and the refusal says so. On a failure THE ORIGINAL GOES
@@ -1224,16 +1259,18 @@ def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
     removed, and removing it first left the original at `displaced` and nothing at
     `path`, where the job worker's next connection created an empty warehouse.
     """
-    moved: list[tuple[Path, Path]] = []        # (where it was, where it went), in order
+    switching = path.with_name(path.name + _SWITCHING)
+    kept: list[tuple[Path, Path]] = []         # his files: (where it was, where it went)
     try:
+        _replace_patiently(incoming, switching)
         if path.exists():
             folded = _fold_log(path)
             if folded == "busy":
                 raise StorageRefused(
                     "Another program is reading the database right now, so it could not "
                     "be set aside safely. " + _HELD_ELSEWHERE)
-            _replace_patiently(path, displaced)
-            moved.append((path, displaced))
+            # The sidecars before the main file, so the main file is never away from
+            # the live name while one of them is waited for.
             for suffix in ("-wal", "-shm"):
                 sidecar = path.with_name(path.name + suffix)
                 if folded == "folded":
@@ -1243,10 +1280,21 @@ def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
                 elif sidecar.exists():
                     kept_beside = displaced.with_name(displaced.name + suffix)
                     _replace_patiently(sidecar, kept_beside)
-                    moved.append((sidecar, kept_beside))
-        _replace_patiently(incoming, path)
+                    kept.append((sidecar, kept_beside))
+            _replace_patiently(path, displaced)
+            kept.append((path, displaced))
+        else:
+            orphan = path.with_name(
+                f"{path.stem}.log-without-its-file-{settings.file_stamp()}{path.suffix}")
+            for suffix in ("-wal", "-shm"):
+                sidecar = path.with_name(path.name + suffix)
+                if sidecar.exists():
+                    _replace_patiently(sidecar, orphan.with_name(orphan.name + suffix))
+                    kept.append((sidecar, orphan.with_name(orphan.name + suffix)))
+        os.replace(switching, path)            # once: it has just shown it can move
     except OSError as exc:
-        for was, went in moved:
+        # The main file first: it is the one whose absence a start would fill.
+        for was, went in sorted(kept, key=lambda move: move[0] != path):
             if not was.exists():
                 _replace_patiently(went, was)
         # WHICH FILE WAS HELD DECIDES THE SENTENCE. A refused rename names its source, and
@@ -1256,9 +1304,10 @@ def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
         # source when the live path it was to take is held, which only #2053's race
         # reaches.) "File", not "copy": start fresh builds its file, it copies nothing.
         copy_held = (os.path.normcase(os.fspath(getattr(exc, "filename", None) or ""))
-                     == os.path.normcase(os.fspath(incoming)))
-        left = "" if _discard(incoming) else (
-            f" The prepared file is still at {incoming.name}, because something holds it.")
+                     in {os.path.normcase(os.fspath(p)) for p in (incoming, switching)})
+        still = [p.name for p in (incoming, switching) if not _discard(p)]
+        left = "".join(f" The prepared file is still at {name}, because something "
+                       "holds it." for name in still)
         if copy_held:
             raise StorageRefused(
                 "Something is still reading the file ScrapeX prepared, so it could not be "
@@ -1270,8 +1319,9 @@ def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
             f"be replaced ({exc}). " + _HELD_ELSEWHERE + left) from exc
     except StorageRefused:
         _discard(incoming)
+        _discard(switching)
         raise
-    return bool(moved)
+    return any(was == path for was, _went in kept)
 
 
 def _discard(copy: Path) -> bool:
@@ -1364,7 +1414,7 @@ def put_in_place(path: Path, source: Path, *,
 
     # Copy and validate while the current warehouse remains authoritative. Only
     # a fully copied, re-checked file is allowed to reach the switch below.
-    incoming = path.with_name(path.name + ".restore-incoming")
+    incoming = path.with_name(path.name + _RESTORE_INCOMING)
     incoming.unlink(missing_ok=True)
     try:
         shutil.copy2(source, incoming)
