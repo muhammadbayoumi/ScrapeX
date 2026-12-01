@@ -32,7 +32,9 @@ import re
 import shutil
 import sqlite3
 import sys
+import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
@@ -51,6 +53,12 @@ POINTER_FILE = Path(
 
 # A move needs room for the copy plus headroom for the WAL and normal growth.
 FREE_SPACE_MARGIN = 1.2
+
+# HOW LONG A REFUSED RENAME IS RETRIED (#2035). A virus scanner or the search indexer
+# opens a file for a moment after it changes, and Windows refuses to rename a file
+# anyone holds. A handle that stays longer than this belongs to a program that has the
+# database open, and that is said rather than waited out.
+RENAME_PATIENCE_S = 3.0
 
 # Windows drive types (winbase.h). Used only to warn, never to refuse.
 _DRIVE_REMOVABLE, _DRIVE_REMOTE = 2, 4
@@ -1167,12 +1175,218 @@ def backup_now(conn: sqlite3.Connection, db_path: Path | str, tag: str = "manual
     return result
 
 
-def restore(db_path: Path | str, backup_path: Path | str) -> RunResult:
+#: Said whenever the file stays held after this process let go of it: the holder is a
+#: program ScrapeX cannot see into. One sentence for restore, start fresh and the
+#: command line, which all switch the file through `_switch`.
+_HELD_ELSEWHERE = ("ScrapeX cannot tell which program; DB Browser for SQLite and a "
+                   "ScrapeX engine that is still running are the usual ones. Close the "
+                   "one that has it open and try again. Nothing was changed.")
+
+
+#: The backup's copy while it is made and verified (`put_in_place`).
+_RESTORE_INCOMING = ".restore-incoming"
+#: The prepared file, once it has shown it can move, waits under the name the original is
+#: about to be kept under plus this (`_switch`): a switch that never finished says, in one
+#: file name, both what it was putting in place and where the original went.
+_SWITCHING = ".switching"
+
+
+def unfinished_switch(path: Path) -> Path | None:
+    """The file to put back at a MISSING live `path`, when a switch of it did not finish.
+
+    Only the switch's last rename removes its `.switching` file, so one beside a missing
+    live file is proof a switch stopped part-way -- killed between its renames, or refused
+    twice (#2053) -- and its name says where the original went. That file, if it is there,
+    is his warehouse; if not, the live file was already missing and the prepared file is
+    what was to be put in place. Anything else beside a missing file -- an old
+    `.replaced-*` from a restore that finished -- proves nothing about now.
+    """
+    if path.exists():
+        return None
+    # Newest by the stamp in the name: `.replaced-` and `.reset-backup-` do not sort
+    # together by name, and a file's times do not change when it is renamed. Both are
+    # written by `settings.file_stamp()`, one spelling, so the stamps compare as text.
+    parked = sorted(path.parent.glob(f"{path.stem}.*{path.suffix}{_SWITCHING}"),
+                    key=lambda p: re.findall(_STAMP, p.name)[-1:], reverse=True)
+    if not parked:
+        return None
+    original = parked[0].with_name(parked[0].name[:-len(_SWITCHING)])
+    return original if original.is_file() else parked[0]
+
+
+def put_back_sentence(path: Path) -> str:
+    """What to tell him when `unfinished_switch` finds something, and "" when it does not.
+
+    Every place that would otherwise make or fill the live file says this instead: a
+    start (`EngineDatabase.health`), a connection that would create it (`db.connect`),
+    and a second restore or start fresh (`put_in_place`, `start_fresh`). Making an empty
+    warehouse there began him on one, with his data under a name nothing lists.
+    """
+    found = unfinished_switch(path)
+    if found is None:
+        return ""
+    if found.name.endswith(_SWITCHING):
+        return (f"The database is not at {path.name}: a restore or start fresh stopped "
+                f"before it finished, and the file it was putting in place is {found.name}. "
+                f"In {path.parent}, rename {found.name} to {path.name}, then start again.")
+    return (f"The database is not at {path.name}: a restore or start fresh stopped before "
+            f"it finished, and your database is {found.name}. ScrapeX will not put an "
+            f"empty or another database in its place. In {path.parent}, rename "
+            f"{found.name} to {path.name}, then start again.")
+
+
+def _replace_patiently(src: Path, dst: Path) -> None:
+    """`os.replace`, retried for `RENAME_PATIENCE_S` while the file is refused as in use."""
+    deadline = time.monotonic() + RENAME_PATIENCE_S
+    pause = 0.05
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if time.monotonic() + pause > deadline:
+                raise
+            time.sleep(pause)
+            pause = min(pause * 2, 0.5)
+
+
+def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
+    """Put `incoming` where `path` is, keeping what was there at `displaced`.
+
+    Returns whether there was a live file to keep. The one place a restore, a start
+    fresh and `scrapex restore-database` replace the warehouse, so all three treat its
+    log the same way (#2035).
+
+    THE LOG IS FOLDED FIRST. SQLite folds the `-wal` into the main file only when the
+    last connection closes, and a rename carries the main file alone. The route used to
+    delete the old log after the switch, so the database it promised to keep "still on
+    disk" lost every transaction the log had not folded; the command line left the log
+    where it was, beside the copy that took the name, and SQLite replays a log into
+    whatever file has its name. `_fold_log` folds it, or says that a reader stopped it.
+
+    A FILE SQLITE CANNOT READ IS NOT REFUSED: it is what a restore exists to replace.
+    Nothing can fold its log, so the log and its index go aside WITH it, under the kept
+    file's name, and the copy takes a name with no log beside it.
+
+    A LOG WITH NO FILE IS SET ASIDE TOO. With the main file gone -- moved after a hard
+    kill, or a carry of its sidecars interrupted -- nothing folds its `-wal`, and SQLite
+    replayed it into the copy that took the name: malformed, or holding rows its backup
+    never had. It goes aside whole, under a name that says what it is.
+
+    THE LIVE NAME IS NEVER EMPTY WHILE ANYTHING IS WAITED FOR. The copy moves first, to
+    `<displaced>.switching`, patiently -- the handles `RENAME_PATIENCE_S` is for are on
+    the file just written -- while the original still holds the live name. Only then does
+    the original move, and the copy takes its name at once, with nothing left to wait
+    for. Moving the original first and then waiting on the copy left the live path empty
+    for up to the patience, and a kill there started him on an empty warehouse. A kill
+    between those last two renames leaves the `.switching` name, which is how a start
+    knows where the original went (`unfinished_switch`).
+
+    The caller keeps everything of its own off the file meanwhile; what still holds it
+    after that is another program, and the refusal says so. On a failure THE ORIGINAL GOES
+    BACK FIRST, and only then is the copy removed: a copy something still holds cannot be
+    removed, and removing it first left the original at `displaced` and nothing at
+    `path`, where the job worker's next connection created an empty warehouse. If the
+    put-back is refused too (#2053), the `.switching` file is kept as that record, and the
+    refusal names where his file is.
+    """
+    switching = displaced.with_name(displaced.name + _SWITCHING)
+    kept: list[tuple[Path, Path]] = []         # his files: (where it was, where it went)
+    try:
+        _replace_patiently(incoming, switching)
+        if path.exists():
+            folded = _fold_log(path)
+            if folded == "busy":
+                raise StorageRefused(
+                    "Another program is reading the database right now, so it could not "
+                    "be set aside safely. " + _HELD_ELSEWHERE)
+            # The sidecars before the main file, so the main file is never away from
+            # the live name while one of them is waited for.
+            for suffix in ("-wal", "-shm"):
+                sidecar = path.with_name(path.name + suffix)
+                if folded == "folded":
+                    # Empty after the fold, so it describes nothing now -- and a log
+                    # beside the copy about to take this name is replayed into it.
+                    sidecar.unlink(missing_ok=True)
+                elif sidecar.exists():
+                    kept_beside = displaced.with_name(displaced.name + suffix)
+                    _replace_patiently(sidecar, kept_beside)
+                    kept.append((sidecar, kept_beside))
+            _replace_patiently(path, displaced)
+            kept.append((path, displaced))
+        else:
+            orphan = path.with_name(
+                f"{path.stem}.log-without-its-file-{settings.file_stamp()}{path.suffix}")
+            for suffix in ("-wal", "-shm"):
+                sidecar = path.with_name(path.name + suffix)
+                if sidecar.exists():
+                    _replace_patiently(sidecar, orphan.with_name(orphan.name + suffix))
+                    kept.append((sidecar, orphan.with_name(orphan.name + suffix)))
+        os.replace(switching, path)            # once: it has just shown it can move
+    except OSError as exc:
+        # The main file first: it is the one whose absence a start would fill.
+        for was, went in sorted(kept, key=lambda move: move[0] != path):
+            if was.exists():
+                continue
+            try:
+                _replace_patiently(went, was)
+            except OSError as stuck:
+                raise StorageRefused(
+                    f"ScrapeX could not put the new file in place ({exc}), and then could "
+                    f"not move {went.name} back to {was.name} either ({stuck}). Nothing is "
+                    f"lost: it is still at {went.name}. Close the program that has it open, "
+                    f"then in {path.parent} rename {went.name} to {was.name}.") from stuck
+        # WHICH FILE WAS HELD DECIDES THE SENTENCE. A refused rename names its source, and
+        # when that is the prepared file, something is almost always reading the file
+        # just written -- a virus scanner or the search indexer, the handles
+        # `RENAME_PATIENCE_S` is for -- and it lets go by itself. (Windows also names the
+        # source when the live path it was to take is held, which only #2053's race
+        # reaches.) "File", not "copy": start fresh builds its file, it copies nothing.
+        copy_held = (os.path.normcase(os.fspath(getattr(exc, "filename", None) or ""))
+                     in {os.path.normcase(os.fspath(p)) for p in (incoming, switching)})
+        still = [p.name for p in (incoming, switching) if not _discard(p)]
+        left = "".join(f" The prepared file is still at {name}, because something "
+                       "holds it." for name in still)
+        if copy_held:
+            raise StorageRefused(
+                "Something is still reading the file ScrapeX prepared, so it could not be "
+                f"put in place ({exc}). A virus scanner or the search indexer often opens "
+                "a file just written; try again in a minute. Nothing was changed."
+                + left) from exc
+        raise StorageRefused(
+            f"Another program on this computer has the database open, so it could not "
+            f"be replaced ({exc}). " + _HELD_ELSEWHERE + left) from exc
+    except StorageRefused:
+        _discard(incoming)
+        _discard(switching)
+        raise
+    return any(was == path for was, _went in kept)
+
+
+def _discard(copy: Path) -> bool:
+    """Remove a copy that will not be used. False when something still holds it.
+
+    Never raises: it runs on the way out of a failure, and an error raised here would
+    replace the refusal that says why, as it did when a scanner held the copy.
+    """
+    try:
+        copy.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
+def restore(db_path: Path | str, backup_path: Path | str, *,
+            quiet: Callable[[], AbstractContextManager] = nullcontext) -> RunResult:
     """Make a backup live again WITHOUT overwriting the current database.
 
     The current file is moved aside under a name that says what it is; only then
     does the backup take its place. Nothing is destroyed, so a restore chosen by
     mistake is undone by moving one file back.
+
+    `quiet` keeps the rest of the process off the file while it is switched -- the
+    engine's own requests and job worker (`webui.app`) -- and is entered only for the
+    switch, never for the copy before it.
     """
     path = Path(db_path)
 
@@ -1198,11 +1412,38 @@ def restore(db_path: Path | str, backup_path: Path | str) -> RunResult:
         raise StorageRefused(
             "ScrapeX restores only a backup it listed for this database. Reopen "
             "the Storage page to refresh the list, then pick the backup again.")
+    displaced = put_in_place(path, source, quiet=quiet)
+    detail = f"Restored from {source.name}."
+    if displaced:
+        detail += (f" The database that was here is still on disk as "
+                   f"{displaced.name} — delete it yourself once you have "
+                   "confirmed the restore.")
+    return RunResult(ok=True, location=str(path), detail=detail)
+
+
+def put_in_place(path: Path, source: Path, *,
+                 quiet: Callable[[], AbstractContextManager] = nullcontext) -> Path | None:
+    """Make `source` the live database at `path`. Returns where the old one was kept.
+
+    The restore itself, for the panel's route and for `scrapex restore-database` alike,
+    so both accept the same backups (#2035): the command line opened the copy with
+    `EngineDatabase.connect()`, which demands this build's exact schema, and refused
+    his 26 October bundle that the route restored. A backup only behind this build is
+    restorable, and the engine's next start upgrades it.
+
+    WHO MAY NAME `source` IS THE CALLER'S QUESTION. The route accepts only a backup it
+    listed, because a path posted to it can come from any page in the browser; the
+    command line is a person naming a file on their own machine.
+    """
     try:
-        if source == path.resolve():
+        if Path(source).resolve() == path.resolve():
             raise StorageRefused("The selected backup is already the live database.")
     except OSError:
         pass
+    # NOT OVER A SWITCH THAT NEVER FINISHED. Its live name is empty, so this would fill it
+    # and leave his database under a name nothing lists, with nothing said (#2041).
+    if said := put_back_sentence(path):
+        raise StorageRefused(said)
     # health() now answers BOTH questions — can SQLite read this file, and may
     # ScrapeX interpret it — so one refusal covers a corrupt backup, a foreign
     # database, and one written by a newer engine.
@@ -1216,7 +1457,7 @@ def restore(db_path: Path | str, backup_path: Path | str) -> RunResult:
 
     # Copy and validate while the current warehouse remains authoritative. Only
     # a fully copied, re-checked file is allowed to reach the switch below.
-    incoming = path.with_name(path.name + ".restore-incoming")
+    incoming = path.with_name(path.name + _RESTORE_INCOMING)
     incoming.unlink(missing_ok=True)
     try:
         shutil.copy2(source, incoming)
@@ -1227,47 +1468,26 @@ def restore(db_path: Path | str, backup_path: Path | str) -> RunResult:
     if not copied_verdict["ok"] or not _same_contents(source, incoming):
         incoming.unlink(missing_ok=True)
         raise StorageRefused(
-            "The copied backup did not pass verification, so the live database "
-            "was not changed. Try an older backup or another storage device."
+            "The copied backup did not pass verification. Try an older backup or "
+            "another storage device. Nothing was changed."
         )
 
-    displaced = ""
+    displaced = path.with_name(f"{path.stem}.replaced-{settings.file_stamp()}{path.suffix}")
+    # Unguarded, a refused switch escaped as a bare 500 and stranded a full-size copy
+    # of the warehouse at .restore-incoming that nothing ever counted: whatever
+    # stops it -- the switch, or `quiet` refusing to clear the way -- removes the copy.
     try:
-        if path.exists():
-            displaced = str(path.with_name(
-                f"{path.stem}.replaced-{settings.file_stamp()}{path.suffix}"))
-            # On Windows this fails outright if ANY connection still holds the
-            # live database — the job worker keeps one open for its whole life.
-            # Unguarded, it escaped as a bare 500 and stranded a full-size copy
-            # of the warehouse at .restore-incoming that nothing ever counted.
-            os.replace(path, displaced)
-        os.replace(incoming, path)
-    except OSError as exc:
-        if displaced and not path.exists():   # put the original back
-            os.replace(displaced, path)
-        incoming.unlink(missing_ok=True)
-        raise StorageRefused(
-            f"The database could not be replaced ({exc}). Another part of ScrapeX "
-            "still has it open — stop any running crawl and try again. Nothing "
-            "was changed.") from exc
-    # The WAL of the replaced database describes a file that is no longer there.
-    for suffix in ("-wal", "-shm"):
-        try:
-            path.with_name(path.name + suffix).unlink(missing_ok=True)
-        except OSError:
-            # Cosmetic, and AFTER the commit point: the restore succeeded and
-            # must not be reported as a failure because a stale journal lingered.
-            pass
-    detail = f"Restored from {source.name}."
-    if displaced:
-        detail += (f" The database that was here is still on disk as "
-                   f"{Path(displaced).name} — delete it yourself once you have "
-                   "confirmed the restore.")
-    return RunResult(ok=True, location=str(path), detail=detail)
+        with quiet():
+            kept = _switch(path, incoming, displaced)
+    except BaseException:
+        _discard(incoming)        # never raises, so the refusal is what he is told
+        raise
+    return displaced if kept else None
 
 
 def start_fresh(db_path: Path | str,
-                initialize: Callable[[Path], None]) -> RunResult:
+                initialize: Callable[[Path], None], *,
+                quiet: Callable[[], AbstractContextManager] = nullcontext) -> RunResult:
     """Put an EMPTY warehouse in place. The full one is sealed aside, not erased.
 
     Restore's shape exactly, with the incoming file built by `initialize`
@@ -1276,11 +1496,13 @@ def start_fresh(db_path: Path | str,
     every row and is named like a backup on purpose: it appears in the Restore
     picker, so undoing a reset is the same one click as any other restore.
 
-    Same commit discipline as restore: the switch is the only destructive-
-    LOOKING step and it is a rename; on failure the original is put back and
-    nothing has changed.
+    Same commit discipline as restore, through the same `_switch` and the same
+    `quiet`: the switch is the only destructive-LOOKING step and it is a rename; on
+    failure the original is put back and nothing has changed.
     """
     path = Path(db_path)
+    if said := put_back_sentence(path):        # as `put_in_place`: not over one unfinished
+        raise StorageRefused(said)
     incoming = path.with_name(path.name + ".fresh-incoming")
     incoming.unlink(missing_ok=True)
     try:
@@ -1295,33 +1517,18 @@ def start_fresh(db_path: Path | str,
             f"The fresh database did not pass a health check ({verdict['status']}): "
             f"{verdict['detail']} The current database was not touched.")
 
-    displaced = ""
+    displaced = path.with_name(
+        f"{path.stem}.reset-backup-{settings.file_stamp()}{path.suffix}")
     try:
-        if path.exists():
-            displaced = str(path.with_name(
-                f"{path.stem}.reset-backup-{settings.file_stamp()}{path.suffix}"))
-            # Windows refuses this while ANY connection holds the live file —
-            # the caller must have released the worker's connection first, and
-            # must hold no connection of its own (restore's hard lesson).
-            os.replace(path, displaced)
-        os.replace(incoming, path)
-    except OSError as exc:
-        if displaced and not path.exists():   # put the original back
-            os.replace(displaced, path)
-        incoming.unlink(missing_ok=True)
-        raise StorageRefused(
-            f"The database could not be replaced ({exc}). Another part of ScrapeX "
-            "still has it open — stop any running crawl and try again. Nothing "
-            "was changed.") from exc
-    for suffix in ("-wal", "-shm"):
-        try:
-            path.with_name(path.name + suffix).unlink(missing_ok=True)
-        except OSError:
-            pass                                   # cosmetic, after the commit
+        with quiet():
+            kept = _switch(path, incoming, displaced)
+    except BaseException:
+        _discard(incoming)        # never raises, so the refusal is what he is told
+        raise
     detail = "Started fresh with an empty database."
-    if displaced:
+    if kept:
         detail += (f" Everything that was here is intact in "
-                   f"{Path(displaced).name}, listed under Restore — restoring "
+                   f"{displaced.name}, listed under Restore — restoring "
                    "it undoes this completely.")
     return RunResult(ok=True, location=str(path), detail=detail)
 
@@ -1600,19 +1807,36 @@ def drain_wal(db_path: Path | str) -> bool:
 
     Returns True when the log is drained and the file stands alone. False when
     SQLite reported the checkpoint BUSY — another connection is mid-read, the
-    log still holds rows, and the file must not be renamed away from it.
+    log still holds rows, and the file must not be renamed away from it — and
+    False when SQLite cannot read the file at all (`_fold_log` tells the two
+    apart, for the callers that must).
+    """
+    return _fold_log(Path(db_path)) == "folded"
+
+
+def _fold_log(path: Path) -> str:
+    """`drain_wal`, saying which of its answers it is: "folded", "busy" or "unreadable".
+
+    A restore cannot treat the last two alike (#2035): a reader in the way is a
+    refusal, but a file SQLite cannot read is exactly what a restore replaces, and
+    its log goes aside WITH it rather than being folded.
     """
     try:
-        conn = sqlite3.connect(str(db_path))
-    except sqlite3.DatabaseError:
-        return False
+        conn = sqlite3.connect(str(path))
+    except sqlite3.DatabaseError as exc:
+        return "busy" if dbmod.another_app_holds_it(exc) else "unreadable"
     try:
         row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         # (busy, log_pages, checkpointed_pages). `busy` is 1 when the checkpoint
         # could not run to completion — the one answer that must stop a rename.
-        return bool(row) and row[0] == 0
-    except sqlite3.DatabaseError:
-        return False
+        if not row:
+            return "unreadable"
+        return "busy" if row[0] != 0 else "folded"
+    except sqlite3.DatabaseError as exc:
+        # A FILE ANOTHER PROGRAM HAS LOCKED IS BUSY, NOT UNREADABLE: "database is
+        # locked" is the SQLITE_BUSY family, asked by its code. Called unreadable, its
+        # log would be carried aside under a program that is writing to it.
+        return "busy" if dbmod.another_app_holds_it(exc) else "unreadable"
     finally:
         conn.close()
 

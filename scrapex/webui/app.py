@@ -9,6 +9,7 @@ Bound to 127.0.0.1 by the CLI — a local, single-machine surface.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
@@ -18,11 +19,12 @@ import sqlite3
 import threading
 import time
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
+import anyio
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -547,6 +549,125 @@ class RefuseForeignOrigins(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+#: HOW LONG A SWITCH OF THE FILE WAITS FOR THE REQUESTS ALREADY INSIDE (#2035). A panel
+#: request takes milliseconds; one that waits on the write lock the switch holds gives
+#: up within `write_lock`'s ten seconds. One still inside after this holds the file,
+#: and the refusal names it.
+QUIET_WAIT_S = 15.0
+
+#: How long a request that arrives while the door is shut waits outside before it is
+#: answered as busy: past the longest a switch takes -- the wait above, the worker's
+#: (`jobs.HOLD_WAIT_S`), SQLite's five seconds to fold the log, and the switch's patient
+#: renames (`storage.RENAME_PATIENCE_S` each; seven at most, with a carried log and a
+#: put-back), about 56 s in all.
+HELD_REQUEST_WAIT_S = 60.0
+
+#: The routes that shut the door themselves, so they never queue in front of it.
+SWITCH_PATHS = frozenset({"/api/storage/restore", "/api/storage/start-fresh"})
+
+#: Said when a job holds the file: before a restore copies anything, and when one starts
+#: while the copy is made. "A JOB", not "a crawl": an interpretation or an enrichment
+#: holds the file the same way, and Jobs is where each of them is stopped.
+A_JOB_HOLDS_THE_FILE = ("A job is running, and it has the database open. Let it finish, "
+                        "or cancel it on Jobs, then try again. Nothing was changed.")
+
+
+class WarehouseDoor:
+    """The requests inside the engine, and a door it shuts while it switches the file.
+
+    Every handler opens the warehouse its own way -- `read_conn`, the registry's
+    routers, `storage.health`'s own `sqlite3.connect` -- so the one place that sees all
+    of them is the request itself. On Windows one open handle anywhere refuses the
+    rename a restore makes (#2035), so a switch shuts the door, waits for the requests
+    already inside, and opens it again once the copy is in place. A request that
+    arrives meanwhile waits outside (`HoldAtTheDoor`) and is answered after.
+    """
+
+    def __init__(self) -> None:
+        self._state = threading.Condition()
+        self._inside: dict[int, tuple[str, float]] = {}
+        self._tickets = itertools.count(1)
+        self._shut = False
+
+    def enter(self, what: str) -> int | None:
+        """A ticket for a request to go in, or None while the door is shut."""
+        with self._state:
+            if self._shut:
+                return None
+            ticket = next(self._tickets)
+            self._inside[ticket] = (what, time.monotonic())
+            return ticket
+
+    def leave(self, ticket: int) -> None:
+        with self._state:
+            self._inside.pop(ticket, None)
+            self._state.notify_all()
+
+    @contextmanager
+    def shut(self, wait_s: float):
+        """Keep new requests out, wait for those inside, and open again afterwards.
+
+        A request still inside after `wait_s` holds the file: the door opens again at
+        once and the refusal names it, because a door left shut is an engine that
+        answers nothing.
+        """
+        with self._state:
+            if self._shut:
+                raise RuntimeError("the door is already shut; switches of the file are "
+                                   "serialised by the write lock, so this is a defect")
+            self._shut = True
+            deadline = time.monotonic() + wait_s
+            while self._inside:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    self._shut = False
+                    what, since = min(self._inside.values(), key=lambda one: one[1])
+                    raise HTTPException(status_code=409, detail=(
+                        "The database could not be set aside: the engine is still "
+                        f"answering {what}, which started "
+                        f"{time.monotonic() - since:.0f} s ago and may have it open. "
+                        "Try again in a moment. Nothing was changed."))
+                self._state.wait(left)
+        try:
+            yield
+        finally:
+            with self._state:
+                self._shut = False
+
+
+class HoldAtTheDoor:
+    """Requests wait outside while the door is shut, then go in (`WarehouseDoor`).
+
+    PURE ASGI, NOT `BaseHTTPMiddleware`: a request counts as inside until its last
+    byte is sent, so a response that streams after its handler has returned is still
+    a request holding what it reads.
+    """
+
+    def __init__(self, app, door: WarehouseDoor) -> None:
+        self.app = app
+        self.door = door
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or scope["path"] in SWITCH_PATHS:
+            await self.app(scope, receive, send)
+            return
+        what = f"{scope['method']} {scope['path']}"
+        deadline = time.monotonic() + HELD_REQUEST_WAIT_S
+        while (ticket := self.door.enter(what)) is None:
+            if time.monotonic() >= deadline:
+                busy = JSONResponse(status_code=409, content={
+                    "ok": False, "error": "database_busy",
+                    "detail": "The engine is putting a database in place. Try again "
+                              "in a moment."})
+                await busy(scope, receive, send)
+                return
+            await anyio.sleep(0.02)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            self.door.leave(ticket)
+
+
 def create_app(
     db_path: Path | str | None = None,
     # None, not MANIFEST_FILE: a default evaluated at import time cannot see
@@ -656,6 +777,10 @@ def create_app(
     # already decides which extension may drive this machine, so there is one
     # allowlist rather than a second one to keep in step.
     origin_pattern = extension_origin_regex()
+    # THE DOOR, added FIRST so it runs LAST, right in front of the handlers: a request
+    # the origin or host checks refuse never waits at it (#2035, `WarehouseDoor`).
+    app.state.door = WarehouseDoor()
+    app.add_middleware(HoldAtTheDoor, door=app.state.door)
     # CORS answers any extension origin so the re-link route's reply is readable
     # by the panel that needs it; which origins may actually DO anything is
     # decided below, before a handler runs.
@@ -4244,27 +4369,69 @@ def create_app(
         return FileResponse(
             parts, media_type="application/gzip", filename=parts.name)
 
+    @contextmanager
+    def _quiet_warehouse():
+        """Nothing in this engine has the warehouse open while the file is switched.
+
+        The door keeps requests out and waits for those inside; the worker lets go and
+        stays away (#982). `storage` enters this for the switch alone, so neither is
+        held while two and a half gigabytes are copied and checked.
+        """
+        with app.state.door.shut(QUIET_WAIT_S):
+            runner = app.state.runner
+            if runner is None:
+                yield
+                return
+            try:
+                with runner.database_held():
+                    yield
+            except jobs_module.DatabaseStillHeld as exc:
+                raise HTTPException(status_code=409, detail=(
+                    A_JOB_HOLDS_THE_FILE if exc.jobs else
+                    "The engine's job worker did not let go of the database within "
+                    f"{exc.waited_s:g} s. Try again in a moment. Nothing was changed."
+                )) from exc
+
+    def _refuse_under_a_crawl() -> None:
+        """No switch of the file while a crawl holds it: ONE rule for both switches.
+
+        A crawl holds it when one of this runtime's job threads is running, or when the
+        warehouse itself says a worker holds a job -- another process's crawl, which
+        this runtime cannot see (`jobs.held_job_refs`). A queued or paused job holds
+        nothing and goes aside with the file it is in (#2042).
+
+        ASKED UNDER THE WRITE LOCK, by both switches. A switch holds that lock from its
+        copy to its last rename, so this can never open the file in the middle of the
+        other's switch -- start fresh's own check did, from outside the door (#2041's
+        gate) -- and it reads without verifying, so a damaged or behind file, the very
+        thing a restore replaces, is not refused by the question.
+        """
+        busy = (app.state.runner is not None and app.state.runner.running_jobs()) \
+            or jobs_module.held_job_refs(app.state.db_path)
+        if busy:
+            raise HTTPException(status_code=409, detail=A_JOB_HOLDS_THE_FILE)
+
     @app.post("/api/storage/restore")
     def api_storage_restore(body: dict):
         """Put a backup in place.
 
         Deliberately NOT run through _storage_action: that holds a connection to
         the very file restore has to move aside. On Windows an open handle makes
-        the rename fail outright — so every restore returned a 500 — and it also
-        risks letting the old WAL describe the new file. The writer lock is held,
-        but no database connection is opened during the switch.
+        the rename fail outright. Giving up this route's own connection, and then
+        the worker's for one poll, was not enough (#982, #2035): every request the
+        panel sends opens the file too, and the worker reopened it long before a
+        2.5 GB copy was ready to switch. `_quiet_warehouse` clears all of them for
+        the switch.
         """
         backup_path = (body or {}).get("backup_path", "")
         if not backup_path:
             raise HTTPException(status_code=400, detail="backup_path is required")
-        # The worker holds its own connection for its whole life, and Windows
-        # will not rename a file anyone has open. Giving up only THIS route's
-        # connection was not enough.
-        if app.state.runner is not None:
-            app.state.runner.release_database()
         with dbmod.write_lock(app.state.db_path):
+            # A crawl really does hold the file, and restoring under it would tear it.
+            # Said before the copy rather than after two minutes of it.
+            _refuse_under_a_crawl()
             try:
-                result = restore(app.state.db_path, backup_path)
+                result = restore(app.state.db_path, backup_path, quiet=_quiet_warehouse)
             except StorageRefused as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
         return result.as_state()
@@ -4276,29 +4443,20 @@ def create_app(
         The most destructive-LOOKING action here, so the guards are explicit:
         the exact phrase must be typed (a checkbox is one habitual click; typing
         is a decision), and a running crawl refuses it — resetting mid-ingest
-        would tear the run. Like restore, no connection of ours may be open
-        during the switch, or Windows fails the rename outright.
+        would tear the run, by restore's own rule (`_refuse_under_a_crawl`). Like
+        restore, no connection of ours may be open during the switch, or Windows
+        fails the rename outright: the same `_quiet_warehouse` clears them.
         """
         if (body or {}).get("confirm", "") != "start fresh":
             raise HTTPException(status_code=400,
                                 detail='Type "start fresh" to confirm.')
-        conn = read_conn()
-        try:
-            running = list_jobs(conn, active_only=True)
-        finally:
-            conn.close()
-        if running:
-            raise HTTPException(
-                status_code=409,
-                detail="A crawl is running. Let it finish or cancel it first — "
-                       "resetting under a live run would tear it in half.")
-        if app.state.runner is not None:
-            app.state.runner.release_database()
         with dbmod.write_lock(app.state.db_path):
+            _refuse_under_a_crawl()
             try:
                 result = start_fresh(
                     app.state.db_path,
-                    lambda path: EngineDatabase(path).initialize())
+                    lambda path: EngineDatabase(path).initialize(),
+                    quiet=_quiet_warehouse)
             except StorageRefused as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
         return result.as_state()
