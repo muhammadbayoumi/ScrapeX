@@ -73,6 +73,13 @@ JOB_KIND = "profile_crawl"
 BEAT_EVERY_PAGES = 5
 
 
+#: What every stored profile URL contains, so a scan of the snapshots can skip the rest
+#: before matching exact URLs from `MuqawilPageSource.profile_urls`. A narrowing, never
+#: the match: `still_to_fetch` and `profile_pages_to_read` test each URL against the
+#: builder's own.
+_PROFILE_PATH = "/contractors/"
+
+
 class NothingToFetch(LookupError):
     """Every contractor this build knows about already has a profile page stored.
 
@@ -175,11 +182,66 @@ def still_to_fetch(conn: sqlite3.Connection, directory: directories.Directory,
     source = MuqawilPageSource(last_page=1)
     stored = {row[0] for row in conn.execute(
         "SELECT DISTINCT source_url FROM generic_page_snapshot "
-        " WHERE instr(source_url, ?) > 0", ("/contractors/",))}
+        " WHERE instr(source_url, ?) > 0", (_PROFILE_PATH,))}
     return tuple(
         one for one in ids
         if not all(url in stored
                    for url in source.profile_urls(directory.base_url, one)))
+
+
+def profile_pages_to_read(conn: sqlite3.Connection,
+                          directory: directories.Directory) -> dict[str, tuple[str, ...]]:
+    """Every contractor with no profile row whose pages are all on disk, grouped under
+    the run each one is read from.
+
+    THE CARD COUNTS THESE AS OWED A READING, AND NO PRESS COULD READ SOME OF THEM. They are
+    `missing_profile_ids` less `still_to_fetch`: the same two calls the card's "Interpret
+    stored pages · N contractors have a profile page on disk and no row yet" is drawn from
+    (`webui/app.py`, `_work_waiting`), so the line and the press count one set. But the
+    press reads RUNS, and `datasetjob.runs_holding_pages` knows only a job's `job-` ref.
+    Measured on his warehouse 2026-12-01: 20033514 and 20056814 have both halves stored
+    only under `gap-2026-08-23`, a command-line run from before jobs existed. His two
+    presses on 2026-10-25 each read one unrelated page pair and finished green, the line
+    stayed, and Fetch skipped them because their pages are on disk.
+
+    THE NEWEST RUN HOLDING EVERY LOCALE, because `contractors._pairs` reads one run's
+    snapshots and a pair is its two halves. Newest by `page_snapshot_id`, the order `_pairs`
+    keeps within a run. A contractor no single run holds both halves of is read from the
+    newest run holding either, so `approve` says a half is missing instead of nothing
+    being said at all.
+
+    A PAGE UNDER NO RUN IS NOT PLACED, because `_pairs` matches a ref and none matches
+    NULL. 0 of his 76,532 stored profile pages have none.
+    """
+    rowless = missing_profile_ids(conn, directory)
+    fetch = set(still_to_fetch(conn, directory, rowless))
+    on_disk = [one for one in rowless if one not in fetch]
+    if not on_disk:
+        return {}
+    source = MuqawilPageSource(last_page=1)
+    urls_of = {one: set(source.profile_urls(directory.base_url, one)) for one in on_disk}
+    owner = {url: one for one, urls in urls_of.items() for url in urls}
+    # contractor -> run -> [its URLs that run holds, the run's newest snapshot of them]
+    held: dict[str, dict[str, list]] = {}
+    for url, ref, snapshot in conn.execute(
+            "SELECT source_url, crawl_run_ref, page_snapshot_id FROM generic_page_snapshot "
+            " WHERE instr(source_url, ?) > 0 AND crawl_run_ref IS NOT NULL",
+            (_PROFILE_PATH,)):
+        one = owner.get(url)
+        if one is None:
+            continue
+        seen = held.setdefault(one, {}).setdefault(ref, [set(), 0])
+        seen[0].add(url)
+        seen[1] = max(seen[1], int(snapshot))
+    placed: dict[str, list[str]] = {}
+    for one in on_disk:
+        runs = held.get(one)
+        if not runs:
+            continue
+        complete = [ref for ref, (urls, _newest) in runs.items() if urls >= urls_of[one]]
+        pick = max(complete or runs, key=lambda ref: runs[ref][1])
+        placed.setdefault(pick, []).append(one)
+    return {ref: tuple(ids) for ref, ids in placed.items()}
 
 
 def run_profile_crawl_job_once(conn: sqlite3.Connection, job_ref: str,
