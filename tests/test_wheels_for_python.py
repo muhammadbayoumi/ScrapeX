@@ -31,6 +31,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import wheels_for_python as tool  # noqa: E402
 
+from tests.test_one_python_version import CITED  # noqa: E402
+
 SCRIPT = ROOT / "tools" / "wheels_for_python.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "python-is-current.yml"
 RELEASE = ROOT / ".github" / "workflows" / "release-engine.yml"
@@ -840,13 +842,16 @@ def test_the_issue_number_is_taken_whether_the_issue_is_found_or_opened():
 
 
 def _run_the_comparison(tmp_path: Path, pinned: str, newest: str, existing: str = "",
-                        created: str = f"https://github.com/{REPO}/issues/1706"):
+                        created: str = f"https://github.com/{REPO}/issues/1706",
+                        search_fails: bool = False):
     """RUN, NOT READ: the comparison step's own script, as GitHub runs `shell: bash`.
 
-    `python` answers `newest`, and `gh` answers `existing` to the issue search and
-    `created` to opening one, logging each call's first four words. Both are shell
-    functions, not files on PATH: Git's bin\\bash.exe launcher puts the real tools first
-    (tests/test_the_tag_follows_the_version.py). Any other `gh` call fails the step.
+    `python` answers `newest`, and `gh` answers `existing` to the issue search (or fails
+    it, with `search_fails`) and `created` to opening one. Every call is logged whole, one
+    argument at a time, so the search and the body are what the step really passed. Both
+    are shell functions, not files on PATH: Git's bin\\bash.exe launcher puts the real
+    tools first (tests/test_the_tag_follows_the_version.py). Any other `gh` call fails
+    the step.
     """
     bash = shutil.which("bash")
     if not bash:
@@ -856,9 +861,13 @@ def _run_the_comparison(tmp_path: Path, pinned: str, newest: str, existing: str 
     (tmp_path / ".python-version").write_text(f"{pinned}\r\n", encoding="utf-8")
     log, output = tmp_path / "gh.log", tmp_path / "output"
     output.write_text("", encoding="utf-8")
-    stubs = (f'gh() {{ printf "%s\\n" "$1 $2 $3 $4" >> "{log.as_posix()}"\n'
+    listing = ('echo "HTTP 502: Bad Gateway" >&2; return 1' if search_fails
+               else f'printf "%s" "{existing}"')
+    # Each argument ends in \037 and each call in \036, since the body holds newlines.
+    stubs = (f'gh() {{ printf "%s\\037" "$@" >> "{log.as_posix()}"\n'
+             f'  printf "\\036" >> "{log.as_posix()}"\n'
              f'  case "$1 $2" in\n'
-             f'    "issue list") printf "%s" "{existing}" ;;\n'
+             f'    "issue list") {listing} ;;\n'
              f'    "issue create") printf "%s\\n" "{created}" ;;\n'
              f"    *) return 99 ;;\n"
              f"  esac; }}\n"
@@ -868,7 +877,8 @@ def _run_the_comparison(tmp_path: Path, pinned: str, newest: str, existing: str 
     done = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", step.as_posix()],
                           cwd=tmp_path, capture_output=True, text=True, encoding="utf-8",
                           timeout=60, env={**os.environ, "GITHUB_OUTPUT": output.as_posix()})
-    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    logged = log.read_bytes().decode("utf-8") if log.exists() else ""
+    calls = [call.split("\x1f")[:-1] for call in logged.split("\x1e")[:-1]]
     return done, output.read_text(encoding="utf-8").splitlines(), calls
 
 
@@ -889,7 +899,7 @@ def test_an_issue_already_open_is_handed_to_the_wheel_check_and_not_opened_again
     assert "Already recorded: Python 3.15 is out and the engine is on 3.14 (#1705)" \
         in done.stdout
     assert output == ["newest=3.15", "issue=1705"]
-    assert calls == ["issue list --state open"]
+    assert [call[:4] for call in calls] == [["issue", "list", "--state", "open"]]
 
 
 def test_an_issue_opened_this_run_is_handed_to_the_wheel_check(tmp_path):
@@ -897,8 +907,41 @@ def test_an_issue_opened_this_run_is_handed_to_the_wheel_check(tmp_path):
 
     assert done.returncode == 0, (done.stdout, done.stderr)
     assert output == ["newest=3.15", "issue=1706"]
-    assert calls == ["issue list --state open",
-                     "issue create --title Python 3.15 is out and the engine is on 3.14"]
+    assert [call[:4] for call in calls] == [
+        ["issue", "list", "--state", "open"],
+        ["issue", "create", "--title", "Python 3.15 is out and the engine is on 3.14"]]
+
+
+#: The upgrade issue's paragraphs, in order, each by its first words.
+PARAGRAPHS = ("Opened by `.github/workflows/python-is-current.yml`: ",
+              "The rule is that the engine is always upgraded. ",
+              "Before it merges: ",
+              "The pin does not move the engine he runs. ")
+
+
+def test_the_issue_is_opened_with_every_paragraph_and_every_name_it_cites(tmp_path):
+    """Read from the body `gh issue create` received, not from the step's text: a
+    paragraph moved into a `#` comment is still in the text, and in no issue."""
+    done, _, calls = _run_the_comparison(tmp_path, "3.14", "3.15")
+
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    [create] = [call for call in calls if call[:2] == ["issue", "create"]]
+    assert create[2:5] == ["--title", "Python 3.15 is out and the engine is on 3.14",
+                           "--body"] and len(create) == 6, create
+    paragraphs = create[5].split("\n\n")
+    assert len(paragraphs) == len(PARAGRAPHS), paragraphs
+    assert [p[:len(first)] for p, first in zip(paragraphs, PARAGRAPHS)] == list(PARAGRAPHS)
+    assert "resolves `3.x` to **3.15**, and `.python-version` says **3.14**." in paragraphs[0]
+    assert [name for name in CITED if name not in create[5]] == []
+
+
+def test_a_search_that_fails_stops_the_step_before_it_opens_an_issue(tmp_path):
+    """No answer is not "no issue yet": opening one then would be a duplicate."""
+    done, output, calls = _run_the_comparison(tmp_path, "3.14", "3.15", search_fails=True)
+
+    assert done.returncode != 0, (done.stdout, done.stderr)
+    assert [call[:2] for call in calls] == [["issue", "list"]]
+    assert output == []
 
 
 def test_an_issue_opened_with_no_number_stops_the_step(tmp_path):

@@ -45,6 +45,10 @@ NEWEST_LITERAL = "3.x"
 #: The workflow that builds the engine.exe he downloads. Only it, and the probe, check
 #: for the newest patch; ci.yml keeps the runner's cached one because it is faster.
 RELEASE_BUILD = "release-engine.yml"
+#: Every name the upgrade issue cites. The test below holds each to the code;
+#: tests/test_wheels_for_python.py holds each to the body `gh issue create` receives.
+CITED = ("scrapex/nativehost.py", "write_launcher", "install-native-host", "[ui]",
+         "tools/wheels_for_python.py")
 
 
 def _pinned() -> tuple[int, int]:
@@ -136,8 +140,7 @@ def test_the_upgrade_issue_reaches_the_engine_he_runs():
     issue must name that step, and each name it cites must still be real — a renamed
     command would leave a checklist that sends the next upgrade to nothing."""
     body = _issue_body()
-    for cited in ("scrapex/nativehost.py", "write_launcher", "install-native-host", "[ui]",
-                  "tools/wheels_for_python.py"):
+    for cited in CITED:
         assert cited in body, f"the upgrade issue no longer names {cited!r}"
     assert (ROOT / "tools" / "wheels_for_python.py").is_file()
     assert callable(getattr(nativehost, "write_launcher", None))
