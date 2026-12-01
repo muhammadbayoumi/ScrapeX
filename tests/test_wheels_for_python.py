@@ -425,7 +425,8 @@ def test_the_block_in_an_answer_for_one_name_alone_is_not_read():
     pip = RecordedPip({("3.15", ("framework>=1",), False): (1, CORE_IN_A_CONFLICT, None),
                        ("3.14", ("core",), True): (1, CORE_AGAINST_A_CONSTRAINT, None)})
 
-    with pytest.raises(tool.CouldNotCheck, match="without naming a requirement"):
+    with pytest.raises(tool.CouldNotCheck, match="without naming a requirement it could not "
+                                                 "meet:\n"):
         tool.resolve(["framework>=1"], (3, 15), pip, pin=(3, 14))
     assert pip.calls == [("3.15", ("framework>=1",), False), ("3.14", ("core",), True)]
 
@@ -571,6 +572,24 @@ def test_a_conflict_in_which_every_package_has_a_wheel_is_not_a_verdict():
                          ("3.15", ("x>=2.0",), True)]
 
 
+def test_the_target_failing_at_the_pinned_release_without_naming_anything_is_not_a_verdict():
+    """x has a wheel for 3.15, and the one question that would show it, x at the release the
+    pinned Python takes, ends as pip does when the index breaks mid-run. That answer clears
+    nothing and names nothing: counted, x would be posted as missing; dropped, the refusal
+    would say pip found a wheel it was never shown."""
+    pip = RecordedPip({("3.15", ("q>=1",), False): (1, X_IN_A_CONFLICT, None),
+                       ("3.14", ("x",), True): _would_install("x-2.0-py3-none-any.whl"),
+                       ("3.15", ("x>=2.0",), True): (
+                           1, ("WARNING: Retrying (Retry(total=4)) after connection broken\n"
+                               "ERROR: Exception:\n"), None)})
+
+    with pytest.raises(tool.CouldNotCheck, match="pip exited 1 without naming a requirement "
+                                                 "it could not meet:\n"):
+        tool.missing_wheels(["q>=1"], (3, 15), (3, 14), pip)
+    assert pip.calls == [("3.15", ("q>=1",), False), ("3.14", ("x",), True),
+                         ("3.15", ("x>=2.0",), True)]
+
+
 def test_a_listed_package_whose_one_wheel_for_the_target_is_an_older_release_is_named():
     """pydantic-core 0.0.1 is a pure wheel, so pip installs it alone for any Python, while
     every pydantic pins a 2.x. Asked for alone, pydantic-core was dropped, and the run stopped
@@ -681,13 +700,38 @@ def test_pip_failing_for_the_pinned_python_without_naming_anything_is_not_a_verd
 
     hub = FakeGitHub()
 
-    with pytest.raises(tool.CouldNotCheck, match="pip exited 1 without naming a requirement"):
+    with pytest.raises(tool.CouldNotCheck, match="pip exited 1 without naming a requirement "
+                                                 "it could not meet:\n"):
         tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)
     code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"], pip, hub)
 
     assert code == 2
     assert hub.repos == [] and hub.posted == []
-    assert "COULD NOT CHECK: pip exited 1 without naming a requirement" in out
+    assert ("COULD NOT CHECK: pip exited 1 without naming a requirement it could not meet:\n"
+            in out)
+
+
+def test_the_target_failing_at_the_pinned_release_posts_nothing(capsys):
+    """Through main(), over the whole set: greenlet under playwright, and only the question
+    whether 3.15 has greenlet at the release the pinned Python takes ends as pip does when the
+    index breaks mid-run. Read as "no such wheel", greenlet would be posted as missing under
+    the sentence that the index answered."""
+    fake = FakePip(unmet={("3.15", "greenlet"): "greenlet<4.0,>=3.1.1"},
+                   needs={"playwright": ["greenlet<4.0,>=3.1.1"]})
+
+    def pip(args):
+        if args[args.index("--python-version") + 1] == "3.15" and "greenlet>=1.0" in args:
+            return 1, ("WARNING: Retrying (Retry(total=4)) after connection broken\n"
+                       "ERROR: Exception:\n"), None
+        return fake(args)
+
+    hub = FakeGitHub()
+    code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"], pip, hub)
+
+    assert code == 2
+    assert hub.repos == [] and hub.posted == []
+    assert ("COULD NOT CHECK: pip exited 1 without naming a requirement it could not meet:\n"
+            in out)
 
 
 def test_a_set_with_no_answer_only_as_a_whole_is_not_a_verdict():
