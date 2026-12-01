@@ -6481,7 +6481,9 @@ function drawStopSuggestion(job) {
   $("act-stop-title").textContent = found ? STOP_TITLE : "";
   $("act-stop-words").textContent = words;
   stop.classList.toggle("hidden", !found);
-  if (held && !found) $("act-heading").focus({ preventScroll: true });
+  // ONLY ON RUN: with Jobs shown, the heading is in a hidden view and focus would fall to the
+  // page, from under whatever he is doing there.
+  if (held && !found && currentViewName() === "run") $("act-heading").focus({ preventScroll: true });
 }
 
 // Every row states what it measures. The politeness rows (304s, pace) are the
@@ -12906,13 +12908,21 @@ function wireDeferredControls() {
   $("act-stop-open").addEventListener("click", async () => {
     const { job: ref, source: key } = $("act-stop-open").dataset;
     showView("jobs");
-    // WHERE FOCUS IS ONCE THE BUTTON HAS GONE WITH ITS VIEW: if he moves it, types, or leaves
-    // Jobs while the list is read, the answer changes nothing he did.
-    const mark = document.activeElement;
+    // IF HE PRESSES, TYPES OR CLICKS while the list is read, or leaves Jobs, the answer changes
+    // nothing he did. What he does, not where focus drifts: a hidden button loses focus on its own.
+    let moved = false;
+    const acted = () => { moved = true; };
+    for (const kind of ["keydown", "pointerdown", "input"]) document.addEventListener(kind, acted, true);
     let reading;
     let drew = false;
-    do { reading = jobsPage.reading; drew = await reading; } while (reading !== jobsPage.reading);
-    if (currentViewName() !== "jobs" || document.activeElement !== mark) return;
+    try {
+      do { reading = jobsPage.reading; drew = await reading; } while (reading !== jobsPage.reading);
+    } finally {
+      for (const kind of ["keydown", "pointerdown", "input"]) {
+        document.removeEventListener(kind, acted, true);
+      }
+    }
+    if (moved || currentViewName() !== "jobs") return;
     if (!drew) {
       // NO LIST, NO COUNT: what Jobs says about the read stands, and focus goes to its Try again.
       const retry = $("jobs-state").querySelector("button");
