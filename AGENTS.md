@@ -132,6 +132,10 @@ categories; price is one of them, not the whole tool.**
   inactive, until it is studied and built.
 - **Never start a run you cannot watch to the end.** A crawl outlasts a session and holds
   the write lock while it runs.
+- **At 90% of the weekly limit, hand over before the limit stops you.** Read the limit
+  (`get_usage`) before a fan-out and at the end of each turn. At 90%, commit and push all
+  unsaved work and file a `HANDOVER` issue (branch, head SHA, where it stopped, the next
+  step), so another machine can continue. The merge session tells every live session.
 - **`README.md` carries only the basics, and each line of it stays true.** A change that
   makes one false corrects it in the same PR.
 
