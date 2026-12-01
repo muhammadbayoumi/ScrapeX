@@ -808,17 +808,24 @@ def test_the_check_runs_on_windows_under_the_newest_python_itself():
     pin, the set it checked would not be the set his PC installs."""
     steps = _steps()
     pythons = [i for i, s in enumerate(steps) if "setup-python" in str(s.get("uses") or "")]
+    compare = next(s for s in steps if s.get("id") == "compare")
 
     assert _workflow()["jobs"]["newest"]["runs-on"] == "windows-latest"
     assert [steps[i].get("id") for i in pythons] == ["newest-python"]
     assert all(steps.index(step) > pythons[0] for step in _running_the_tool())
-    assert all(step.get("shell") == "bash" for step in _running_the_tool())
+    # On windows-latest a step with no shell runs under pwsh, which cannot run the
+    # comparison's `set -euo pipefail`: every scheduled run would go red.
+    assert all(step.get("shell") == "bash" for step in [compare, *_running_the_tool()])
 
 
 def test_the_recording_step_takes_the_newest_and_its_issue_from_the_comparison():
-    compare = next(s for s in _steps() if s.get("id") == "compare")
+    """After it, too: above it, the step's `if` reads an output not yet written, so it is
+    skipped and the run stays green with nothing posted."""
+    steps = _steps()
+    compare = next(s for s in steps if s.get("id") == "compare")
     recording = next(s for s in _running_the_tool() if "--issue" in s["run"])
 
+    assert steps.index(recording) > steps.index(compare)
     assert 'echo "newest=$newest" >> "$GITHUB_OUTPUT"' in compare["run"]
     assert 'echo "issue=$issue" >> "$GITHUB_OUTPUT"' in compare["run"]
     assert recording["if"] == "steps.compare.outputs.issue != ''"
