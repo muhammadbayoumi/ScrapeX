@@ -1688,3 +1688,22 @@ def test_starts_preflight_still_passes_a_first_start(tmp_path, monkeypatch):
     monkeypatch.setattr(DatabaseRegistry, "defaults", classmethod(lambda cls, **kw: registry))
 
     assert native.startup_check(port=None)["ok"] is True
+
+
+def test_init_db_makes_no_warehouse_beside_a_switch_that_never_finished(
+        tmp_path, monkeypatch, capsys):
+    """`init-db` -- the creator the command line's own messages point to -- opened
+    through `EngineDatabase`'s connection, not `db.connect`, and made the empty
+    warehouse every other door refuses to. Once that file existed nothing read the
+    record again, and the next start was Healthy on 0 rows (data-safety re-check of
+    340e0a93)."""
+    live, _ = _a_warehouse_with_a_listed_backup(tmp_path)
+    put_back = _a_switch_that_never_finished(live, "restore")
+    registry = DatabaseRegistry(EngineDatabase(live),
+                                pointer_file=tmp_path / "databases.json")
+    monkeypatch.setattr(DatabaseRegistry, "defaults", classmethod(lambda cls, **kw: registry))
+
+    code = cli.main(["init-db"])
+
+    assert code == 1 and not live.exists(), "init-db created a warehouse beside his data"
+    assert f"rename {put_back.name} to {live.name}" in capsys.readouterr().err

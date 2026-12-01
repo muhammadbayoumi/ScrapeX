@@ -1189,8 +1189,6 @@ _RESTORE_INCOMING = ".restore-incoming"
 #: about to be kept under plus this (`_switch`): a switch that never finished says, in one
 #: file name, both what it was putting in place and where the original went.
 _SWITCHING = ".switching"
-#: `settings.file_stamp()` as it appears inside those names.
-_STAMP = re.compile(r"\d{8}T\d+Z")
 
 
 def unfinished_switch(path: Path) -> Path | None:
@@ -1206,9 +1204,10 @@ def unfinished_switch(path: Path) -> Path | None:
     if path.exists():
         return None
     # Newest by the stamp in the name: `.replaced-` and `.reset-backup-` do not sort
-    # together by name, and a file's times do not change when it is renamed.
+    # together by name, and a file's times do not change when it is renamed. Both are
+    # written by `settings.file_stamp()`, one spelling, so the stamps compare as text.
     parked = sorted(path.parent.glob(f"{path.stem}.*{path.suffix}{_SWITCHING}"),
-                    key=lambda p: _STAMP.findall(p.name)[-1:], reverse=True)
+                    key=lambda p: re.findall(_STAMP, p.name)[-1:], reverse=True)
     if not parked:
         return None
     original = parked[0].with_name(parked[0].name[:-len(_SWITCHING)])

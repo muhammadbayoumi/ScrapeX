@@ -266,10 +266,16 @@ def _utc_stamp() -> str:
 
 
 def _sqlite_connect(path: Path, *, create: bool) -> sqlite3.Connection:
-    if not create and not path.is_file():
-        raise DatabaseUnavailableError(
-            f"database not found at {path}; reconnect its storage and try again"
-        )
+    if not path.is_file():
+        from .. import storage  # lazily: storage imports this package
+
+        # NOT BESIDE A SWITCH THAT NEVER FINISHED (#2041), as `db.connect`: this is the
+        # creator `initialize` reaches -- `init-db` made the empty warehouse here that
+        # every other door refuses to, and once it existed nothing read the record.
+        said = storage.put_back_sentence(path)
+        if said or not create:
+            raise DatabaseUnavailableError(said or (
+                f"database not found at {path}; reconnect its storage and try again"))
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
