@@ -69,11 +69,13 @@ def connect(db_path: Path | str | None = DEFAULT_DB_PATH, *,
             create: bool = True) -> sqlite3.Connection:
     """Open the engine database with the mandated pragmas.
 
-    `create=False` OPENS A FILE THAT IS THERE OR REFUSES, and never makes one: SQLite's
-    own `mode=rw`, so no gap between a check and the open. For a caller that comes back
-    to a warehouse that already existed -- the job worker after a switch of the file
-    (#2041) -- where a missing file means his data is one name away, and an empty one
-    made in its place is what the next start would have trusted.
+    A MISSING FILE IS MADE ONLY WHEN THAT IS SAFE (#2041). `create=False` opens a file
+    that is there or refuses: the job worker coming back after a switch of the file, where
+    a missing one means his data is a name away. And nothing creates one beside a switch
+    that never finished (`storage.put_back_sentence`), whoever asks -- a panel request
+    reached this with the live name empty and made a 4 KB file the next start refused
+    without naming his. By the path, never a `file:` URI: SQLite refuses a URI with a
+    host, which is every network-share path.
 
     A compatibility facade for price-domain modules while they move behind
     repositories.
@@ -92,12 +94,15 @@ def connect(db_path: Path | str | None = DEFAULT_DB_PATH, *,
             "was not the warehouse (~/.scrapex/engine/scrapex-engine.db) and a "
             "forgotten path silently opened the wrong, empty file.")
     path = Path(db_path)
-    if not create and str(path) != ":memory:":
-        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)
-    else:
-        if str(path) != ":memory:":
-            path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(path))
+    if str(path) != ":memory:" and not path.is_file():
+        from .storage import put_back_sentence  # lazily: storage imports this module
+
+        said = put_back_sentence(path)
+        if said or not create:
+            raise sqlite3.OperationalError(
+                said or f"unable to open database file: there is no database at {path}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")

@@ -1183,29 +1183,57 @@ _HELD_ELSEWHERE = ("ScrapeX cannot tell which program; DB Browser for SQLite and
                    "one that has it open and try again. Nothing was changed.")
 
 
-#: Suffixes of the files a switch makes beside the live one: the backup's copy while it
-#: is verified, and any prepared file once it has shown it can move (`_switch`). With the
-#: `.replaced-` name the original is kept under, they are what `left_by_a_switch` reads.
+#: The backup's copy while it is made and verified (`put_in_place`).
 _RESTORE_INCOMING = ".restore-incoming"
+#: The prepared file, once it has shown it can move, waits under the name the original is
+#: about to be kept under plus this (`_switch`): a switch that never finished says, in one
+#: file name, both what it was putting in place and where the original went.
 _SWITCHING = ".switching"
+#: `settings.file_stamp()` as it appears inside those names.
+_STAMP = re.compile(r"\d{8}T\d+Z")
 
 
-def left_by_a_switch(path: Path) -> list[Path]:
-    """His data one name away from a MISSING live file, the original first.
+def unfinished_switch(path: Path) -> Path | None:
+    """The file to put back at a MISSING live `path`, when a switch of it did not finish.
 
-    A switch killed between its renames, or refused twice (#2053), leaves the live name
-    empty, the original at `.replaced-*` and perhaps the copy at `.switching` or
-    `.restore-incoming` -- names the Restore picker does not list. A start that created
-    a warehouse there began him on an empty one, so it reads this first and names what
-    to put back instead (`EngineDatabase.health`). Empty while the live file is there.
+    Only the switch's last rename removes its `.switching` file, so one beside a missing
+    live file is proof a switch stopped part-way -- killed between its renames, or refused
+    twice (#2053) -- and its name says where the original went. That file, if it is there,
+    is his warehouse; if not, the live file was already missing and the prepared file is
+    what was to be put in place. Anything else beside a missing file -- an old
+    `.replaced-*` from a restore that finished -- proves nothing about now.
     """
     if path.exists():
-        return []
-    originals = sorted(path.parent.glob(f"{path.stem}.replaced-*{path.suffix}"),
-                       reverse=True)                       # the stamp sorts: newest first
-    copies = [path.with_name(path.name + suffix) for suffix in (_SWITCHING,
-                                                              _RESTORE_INCOMING)]
-    return originals + [copy for copy in copies if copy.is_file()]
+        return None
+    # Newest by the stamp in the name: `.replaced-` and `.reset-backup-` do not sort
+    # together by name, and a file's times do not change when it is renamed.
+    parked = sorted(path.parent.glob(f"{path.stem}.*{path.suffix}{_SWITCHING}"),
+                    key=lambda p: _STAMP.findall(p.name)[-1:], reverse=True)
+    if not parked:
+        return None
+    original = parked[0].with_name(parked[0].name[:-len(_SWITCHING)])
+    return original if original.is_file() else parked[0]
+
+
+def put_back_sentence(path: Path) -> str:
+    """What to tell him when `unfinished_switch` finds something, and "" when it does not.
+
+    Every place that would otherwise make or fill the live file says this instead: a
+    start (`EngineDatabase.health`), a connection that would create it (`db.connect`),
+    and a second restore or start fresh (`put_in_place`, `start_fresh`). Making an empty
+    warehouse there began him on one, with his data under a name nothing lists.
+    """
+    found = unfinished_switch(path)
+    if found is None:
+        return ""
+    if found.name.endswith(_SWITCHING):
+        return (f"The database is not at {path.name}: a restore or start fresh stopped "
+                f"before it finished, and the file it was putting in place is {found.name}. "
+                f"In {path.parent}, rename {found.name} to {path.name}, then start again.")
+    return (f"The database is not at {path.name}: a restore or start fresh stopped before "
+            f"it finished, and your database is {found.name}. ScrapeX will not put an "
+            f"empty or another database in its place. In {path.parent}, rename "
+            f"{found.name} to {path.name}, then start again.")
 
 
 def _replace_patiently(src: Path, dst: Path) -> None:
@@ -1247,19 +1275,23 @@ def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
     never had. It goes aside whole, under a name that says what it is.
 
     THE LIVE NAME IS NEVER EMPTY WHILE ANYTHING IS WAITED FOR. The copy moves first, to
-    `.switching`, patiently -- the handles `RENAME_PATIENCE_S` is for are on the file just
-    written -- while the original still holds the live name. Only then does the original
-    move, and the copy takes its name at once, with nothing left to wait for. Moving the
-    original first and then waiting on the copy left the live path empty for up to the
-    patience, and a kill there started him on an empty warehouse.
+    `<displaced>.switching`, patiently -- the handles `RENAME_PATIENCE_S` is for are on
+    the file just written -- while the original still holds the live name. Only then does
+    the original move, and the copy takes its name at once, with nothing left to wait
+    for. Moving the original first and then waiting on the copy left the live path empty
+    for up to the patience, and a kill there started him on an empty warehouse. A kill
+    between those last two renames leaves the `.switching` name, which is how a start
+    knows where the original went (`unfinished_switch`).
 
     The caller keeps everything of its own off the file meanwhile; what still holds it
     after that is another program, and the refusal says so. On a failure THE ORIGINAL GOES
     BACK FIRST, and only then is the copy removed: a copy something still holds cannot be
     removed, and removing it first left the original at `displaced` and nothing at
-    `path`, where the job worker's next connection created an empty warehouse.
+    `path`, where the job worker's next connection created an empty warehouse. If the
+    put-back is refused too (#2053), the `.switching` file is kept as that record, and the
+    refusal names where his file is.
     """
-    switching = path.with_name(path.name + _SWITCHING)
+    switching = displaced.with_name(displaced.name + _SWITCHING)
     kept: list[tuple[Path, Path]] = []         # his files: (where it was, where it went)
     try:
         _replace_patiently(incoming, switching)
@@ -1295,8 +1327,16 @@ def _switch(path: Path, incoming: Path, displaced: Path) -> bool:
     except OSError as exc:
         # The main file first: it is the one whose absence a start would fill.
         for was, went in sorted(kept, key=lambda move: move[0] != path):
-            if not was.exists():
+            if was.exists():
+                continue
+            try:
                 _replace_patiently(went, was)
+            except OSError as stuck:
+                raise StorageRefused(
+                    f"ScrapeX could not put the new file in place ({exc}), and then could "
+                    f"not move {went.name} back to {was.name} either ({stuck}). Nothing is "
+                    f"lost: it is still at {went.name}. Close the program that has it open, "
+                    f"then in {path.parent} rename {went.name} to {was.name}.") from stuck
         # WHICH FILE WAS HELD DECIDES THE SENTENCE. A refused rename names its source, and
         # when that is the prepared file, something is almost always reading the file
         # just written -- a virus scanner or the search indexer, the handles
@@ -1401,6 +1441,10 @@ def put_in_place(path: Path, source: Path, *,
             raise StorageRefused("The selected backup is already the live database.")
     except OSError:
         pass
+    # NOT OVER A SWITCH THAT NEVER FINISHED. Its live name is empty, so this would fill it
+    # and leave his database under a name nothing lists, with nothing said (#2041).
+    if said := put_back_sentence(path):
+        raise StorageRefused(said)
     # health() now answers BOTH questions — can SQLite read this file, and may
     # ScrapeX interpret it — so one refusal covers a corrupt backup, a foreign
     # database, and one written by a newer engine.
@@ -1458,6 +1502,8 @@ def start_fresh(db_path: Path | str,
     failure the original is put back and nothing has changed.
     """
     path = Path(db_path)
+    if said := put_back_sentence(path):        # as `put_in_place`: not over one unfinished
+        raise StorageRefused(said)
     incoming = path.with_name(path.name + ".fresh-incoming")
     incoming.unlink(missing_ok=True)
     try:

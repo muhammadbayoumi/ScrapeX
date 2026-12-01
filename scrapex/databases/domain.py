@@ -388,14 +388,8 @@ class DomainDatabase(Generic[T]):
         """The action for a missing file: the file a switch left beside it, by name."""
         from .. import storage  # lazily: storage imports this package
 
-        left = storage.left_by_a_switch(self.path)
-        if not left:
-            return "Reconnect the storage containing this database, then retry."
-        what = ("the one a restore set aside" if ".replaced-" in left[0].name
-                else "the copy a restore was putting in place")
-        return (f"{left[0].name} beside it is {what}, and ScrapeX will not start an "
-                f"empty database in its place. In {self.path.parent}, rename "
-                f"{left[0].name} to {self.path.name}, then start again.")
+        return (storage.put_back_sentence(self.path)
+                or "Reconnect the storage containing this database, then retry.")
 
     def health(self, *, integrity: bool = True) -> DatabaseHealth:
         """What is wrong with this database, if anything.

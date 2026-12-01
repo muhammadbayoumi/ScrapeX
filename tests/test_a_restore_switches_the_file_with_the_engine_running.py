@@ -1133,7 +1133,10 @@ def test_a_held_fresh_copy_is_not_called_a_copy_of_a_backup(
     assert _holds_the_original(live)
     assert f"The prepared file is still at {live.name}.fresh-incoming" in message, message
     assert "copy" not in message.split("(")[0], "start fresh builds its file; it copies nothing"
-    assert "backup" not in message and "next restore" not in message, message
+    # The sentence's own words, not the operating system's: its quoted paths include
+    # the name the original was to be kept under, `.reset-backup-*`.
+    said = message.split("(")[0] + message.rsplit(")", 1)[-1]
+    assert "backup" not in said and "next restore" not in said, message
 
 
 def _old_drain_wal(db_path) -> bool:
@@ -1450,25 +1453,33 @@ def test_the_live_path_is_never_empty_while_a_held_copy_is_waited_for(
     assert _holds_the_original(_replaced(live)[0]) if lands else not _replaced(live)
 
 
-def _what_a_kill_mid_switch_leaves(live: Path, leftover: str) -> Path:
-    names = {"the original, set aside": f"{live.stem}.replaced-20261201T090000000000Z"
-                                        f"{live.suffix}",
-             "the prepared copy": live.name + ".restore-incoming",
-             "the copy that proved it could move": live.name + ".switching"}
-    left = live.with_name(names[leftover])
-    os.replace(live, left)
-    return left
+def _a_switch_that_never_finished(live: Path, kind: str) -> Path:
+    """What a switch killed between its last two renames leaves, or one refused twice
+    (#2053): the live name empty, the original under its kept name, and the prepared file
+    parked as `<that kept name>.switching`. Returns the file to put back."""
+    kept = {"restore": f"{live.stem}.replaced-20261201T090000Z{live.suffix}",
+            "start fresh": f"{live.stem}.reset-backup-20261201T090000Z{live.suffix}"}
+    original = live.with_name(kept["restore" if kind == "nothing was live" else kind])
+    parked = original.with_name(original.name + ".switching")
+    shutil.copyfile(live, parked)               # stands in for the prepared file
+    if kind == "nothing was live":
+        live.unlink()
+        return parked
+    os.replace(live, original)
+    return original
 
 
-@pytest.mark.parametrize("leftover", ["the original, set aside", "the prepared copy",
-                                      "the copy that proved it could move"])
-def test_a_start_creates_no_warehouse_beside_one_a_switch_left(tmp_path, leftover):
-    """A start creates the warehouse when its file is missing -- and a switch killed
-    between its renames leaves it missing with his data one name away, which the Restore
-    picker does not list. That start began him on an empty warehouse (finding 2). It now
-    refuses, and names the file to put back."""
+KINDS = ["restore", "start fresh", "nothing was live"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_start_creates_no_warehouse_beside_a_switch_that_never_finished(tmp_path, kind):
+    """A start creates the warehouse when its file is missing -- and a switch stopped
+    between its renames leaves it missing with his data a name away the Restore picker
+    does not list. That start began him on an empty warehouse (finding 2). It now refuses
+    and names the file to put back: the original, or with none the prepared file."""
     live, _ = _a_warehouse_with_a_listed_backup(tmp_path)
-    left = _what_a_kill_mid_switch_leaves(live, leftover)
+    put_back = _a_switch_that_never_finished(live, kind)
     registry = DatabaseRegistry(EngineDatabase(live),
                                 pointer_file=tmp_path / "databases.json")
 
@@ -1477,18 +1488,86 @@ def test_a_start_creates_no_warehouse_beside_one_a_switch_left(tmp_path, leftove
     assert not live.exists(), "an empty warehouse was created beside his data"
     assert report["ok"] is False and report["created"] == [], report
     (state,) = report["databases"].values()
-    assert f"rename {left.name} to {live.name}" in state["action"], state
+    assert f"rename {put_back.name} to {live.name}" in state["action"], state
 
 
-def test_a_start_still_creates_the_first_warehouse(tmp_path):
+def test_an_old_original_does_not_outrank_the_switch_that_stopped(tmp_path):
+    """A restore that FINISHED months ago left its `.replaced-*`; a start fresh stopped
+    today left his warehouse at `.reset-backup-*`. Naming the newest `.replaced-*` told
+    him to put months-old data live (data-safety re-read of a7771218)."""
+    live, _ = _a_warehouse_with_a_listed_backup(tmp_path)
+    stale = live.with_name(f"{live.stem}.replaced-20260601T090000Z{live.suffix}")
+    shutil.copyfile(live, stale)
+    put_back = _a_switch_that_never_finished(live, "start fresh")
+
+    action = EngineDatabase(live).health(integrity=False).action
+
+    assert f"rename {put_back.name} to {live.name}" in action, action
+    assert stale.name not in action, action
+
+
+def test_an_original_from_a_restore_that_finished_proves_nothing(tmp_path):
+    """Kept originals stay after every restore. Beside a file missing for any other
+    reason they say nothing about now, so the first start still creates the warehouse."""
     live = tmp_path / "engine" / "scrapex-engine.db"
     live.parent.mkdir()
-    (live.parent / f"{live.stem}.reset-backup-20261201T090000000000Z{live.suffix}").write_bytes(
-        b"start fresh's sealed original is listed under Restore, so it blocks nothing")
+    for kept in ("replaced", "reset-backup"):
+        (live.parent / f"{live.stem}.{kept}-20261101T090000Z{live.suffix}").write_bytes(
+            b"an original a finished switch kept")
     registry = DatabaseRegistry(EngineDatabase(live),
                                 pointer_file=tmp_path / "databases.json")
     report = registry.ensure_ready(integrity=False)
     assert report["ok"] and report["created"] == ["engine"], report
+
+
+@pytest.mark.parametrize("switch", ["restore", "start fresh"])
+def test_a_second_switch_does_not_fill_the_name_a_stopped_one_emptied(
+        tmp_path, windows_renames, switch):
+    """After a double refusal the picker is still on screen. Pressing Restore again filled
+    the empty live name, said only "Restored from X.", and his warehouse stayed at
+    `.replaced-*`, unlisted and never named again (data-safety re-read of a7771218)."""
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    put_back = _a_switch_that_never_finished(live, "restore")
+
+    with pytest.raises(storage.StorageRefused) as refused:
+        if switch == "restore":
+            storage.restore(live, backup)
+        else:
+            storage.start_fresh(live, lambda p: EngineDatabase(p).initialize())
+
+    assert f"rename {put_back.name} to {live.name}" in str(refused.value)
+    assert not live.exists() and _holds_the_original(put_back)
+
+
+def test_no_connection_makes_a_file_beside_a_switch_that_never_finished(tmp_path):
+    """The worker waits now -- and a panel request (Capture, Run) still reached
+    `db.connect` with create=True and made a 4 KB file the next start refused without
+    naming his (data-safety re-read of a7771218). Nothing creates one there."""
+    live, _ = _a_warehouse_with_a_listed_backup(tmp_path)
+    put_back = _a_switch_that_never_finished(live, "restore")
+
+    with pytest.raises(sqlite3.OperationalError, match=f"rename {put_back.name}"):
+        dbmod.connect(live)
+
+    assert not live.exists()
+
+
+def test_without_create_a_file_is_opened_by_its_path_not_a_uri(tmp_path, monkeypatch):
+    """A `file:` URI built from a network-share path carries a host, and SQLite refuses
+    every URI with one -- so the worker's reconnect failed on every pass for a warehouse
+    on a share (data-safety re-read of a7771218)."""
+    path = tmp_path / "scrapex-engine.db"
+    EngineDatabase(path).initialize()
+    real, asked = sqlite3.connect, []
+
+    def connect(database, *args, **kwargs):
+        asked.append((str(database), kwargs.get("uri", False)))
+        return real(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    dbmod.connect(path, create=False).close()
+
+    assert asked == [(str(path), False)], asked
 
 
 def test_the_worker_never_creates_a_warehouse_where_a_switch_left_none(
@@ -1511,18 +1590,30 @@ def test_the_worker_never_creates_a_warehouse_where_a_switch_left_none(
         runner.stop()
 
 
-def test_of_several_originals_set_aside_the_newest_is_named(tmp_path):
-    """Every restore keeps an original at `.replaced-<stamp>`, so several can sit beside
-    a missing file -- and the newest is the one that was live."""
-    live, _ = _a_warehouse_with_a_listed_backup(tmp_path)
-    older = live.with_name(f"{live.stem}.replaced-20261101T090000000000Z{live.suffix}")
-    shutil.copyfile(live, older)
-    newer = _what_a_kill_mid_switch_leaves(live, "the original, set aside")
-    assert newer.name > older.name
+def test_a_put_back_refused_too_says_where_his_file_is_and_keeps_the_record(
+        tmp_path, monkeypatch):
+    """#2053's double refusal answered a bare 500 and named nothing. It now says where
+    the original is, and keeps the parked file whose name a start reads."""
+    live, backup = _a_warehouse_with_a_listed_backup(tmp_path)
+    real = os.replace
 
-    action = EngineDatabase(live).health(integrity=False).action
+    def replace(src, dst, *args, **kwargs):
+        if Path(src).name.endswith(".switching") or (
+                Path(dst) == live and ".replaced-" in Path(src).name):
+            raise PermissionError(13, SHARING_VIOLATION, os.fspath(src))
+        return real(src, dst, *args, **kwargs)
 
-    assert f"rename {newer.name} to {live.name}" in action, action
+    monkeypatch.setattr(storage, "RENAME_PATIENCE_S", 0.1)
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(storage.StorageRefused) as refused:
+        storage.restore(live, backup)
+    monkeypatch.setattr(os, "replace", real)
+
+    (kept,) = _replaced(live)
+    assert f"it is still at {kept.name}" in str(refused.value), str(refused.value)
+    assert f"rename {kept.name} to {live.name}" in str(refused.value), str(refused.value)
+    assert storage.unfinished_switch(live) == kept, "the record a start reads is gone"
+    assert _holds_the_original(kept)
 
 
 def test_when_a_log_cannot_go_back_its_file_already_has(tmp_path, monkeypatch):
@@ -1533,12 +1624,12 @@ def test_when_a_log_cannot_go_back_its_file_already_has(tmp_path, monkeypatch):
     for suffix in ("-wal", "-shm"):
         live.with_name(live.name + suffix).write_bytes(b"\1" * 4096)
     original = live.read_bytes()
-    switching = live.with_name(live.name + ".switching")
     real, moves = os.replace, []
 
     def replace(src, dst, *args, **kwargs):
         moves.append((Path(src).name, Path(dst).name))
-        if Path(src) == switching or Path(dst) == live.with_name(live.name + "-wal"):
+        if (Path(src).name.endswith(".switching")
+                or Path(dst) == live.with_name(live.name + "-wal")):
             raise PermissionError(13, SHARING_VIOLATION, os.fspath(src))
         return real(src, dst, *args, **kwargs)
 
@@ -1547,7 +1638,7 @@ def test_when_a_log_cannot_go_back_its_file_already_has(tmp_path, monkeypatch):
     # is stated rather than hoped for: it is the case that carries the log aside.
     monkeypatch.setattr(storage, "_fold_log", lambda path: "unreadable")
     monkeypatch.setattr(os, "replace", replace)
-    with pytest.raises(Exception):              # whichever refusal is raised last
+    with pytest.raises(storage.StorageRefused):
         storage.restore(live, backup)
     monkeypatch.setattr(os, "replace", real)
 
@@ -1555,3 +1646,45 @@ def test_when_a_log_cannot_go_back_its_file_already_has(tmp_path, monkeypatch):
         f"the premise: the log was carried aside with its file -- {moves}"
     assert live.exists() and live.read_bytes() == original, \
         "the main file waited behind a log that could not go back"
+
+
+def test_of_two_stopped_switches_the_newest_is_named(tmp_path):
+    """A `.switching` something held long ago can outlive its switch. The newest stamp
+    decides, not the name: `.replaced-` sorts before `.reset-backup-` whatever its date."""
+    live, _ = _a_warehouse_with_a_listed_backup(tmp_path)
+    old = live.with_name(f"{live.stem}.reset-backup-20260601T090000Z{live.suffix}.switching")
+    shutil.copyfile(live, old)
+    put_back = _a_switch_that_never_finished(live, "restore")
+
+    assert storage.unfinished_switch(live) == put_back
+
+
+def test_starts_preflight_names_a_switch_that_never_finished(tmp_path, monkeypatch):
+    """The panel's preflight passed a Missing database as "the engine creates it", so
+    Start spawned an engine that refused and exited, and the sentence naming his file
+    reached only engine.log -- never the setup card built for it (data-safety re-read of
+    a7771218). It blocks now, with the engine's own sentence."""
+    from scrapex import native
+
+    live, _ = _a_warehouse_with_a_listed_backup(tmp_path)
+    put_back = _a_switch_that_never_finished(live, "restore")
+    registry = DatabaseRegistry(EngineDatabase(live),
+                                pointer_file=tmp_path / "databases.json")
+    monkeypatch.setattr(DatabaseRegistry, "defaults", classmethod(lambda cls, **kw: registry))
+
+    answer = native.startup_check(port=None)
+
+    assert answer["ok"] is False and answer["error"] == "startup_blocked", answer
+    assert answer["action"] == "check_storage", answer
+    assert f"rename {put_back.name} to {live.name}" in answer["detail"], answer
+
+
+def test_starts_preflight_still_passes_a_first_start(tmp_path, monkeypatch):
+    from scrapex import native
+
+    live = tmp_path / "engine" / "scrapex-engine.db"
+    registry = DatabaseRegistry(EngineDatabase(live),
+                                pointer_file=tmp_path / "databases.json")
+    monkeypatch.setattr(DatabaseRegistry, "defaults", classmethod(lambda cls, **kw: registry))
+
+    assert native.startup_check(port=None)["ok"] is True

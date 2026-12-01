@@ -136,7 +136,7 @@ class DatabaseRegistry:
         # file missing and the warehouse one name away; an empty one made here is what
         # the engine would then have served. The report says Missing, naming the file.
         if (not self.engine.path.is_file()
-                and not storage.left_by_a_switch(self.engine.path)):
+                and storage.unfinished_switch(self.engine.path) is None):
             self.engine.initialize()
             created.append(self.engine.kind)
         # `integrity=False` is the engine's start (`cli._cmd_ui`), which asks
