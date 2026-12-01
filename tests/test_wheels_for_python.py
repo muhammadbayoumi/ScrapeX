@@ -70,6 +70,80 @@ CORE_IN_A_CONFLICT = (
     "https://pip.pypa.io/en/latest/topics/dependency-resolution/"
     "#dealing-with-dependency-conflicts\n")
 
+#: What pip 26.2.1 printed, offline, for `top>=1` for 3.15, its `Processing` lines left out.
+#: top needs fw>=1 and helper>=2; fw 2.0 needs core>=2, whose one wheel is cp314; fw 1.0
+#: needs helper<2; helper 1.0 and 2.0 are pure wheels. The block lists every package in the
+#: conflict, so helper, which has a wheel, is listed beside core, which has none.
+CORE_AND_HELPER_IN_A_CONFLICT = (
+    "INFO: pip is looking at multiple versions of fw to determine which version is "
+    "compatible with other requirements. This could take a while.\n"
+    "\n"
+    "The conflict is caused by:\n"
+    "    fw 2.0 depends on core>=2\n"
+    "    top 1.0 depends on helper>=2\n"
+    "    fw 1.0 depends on helper<2\n"
+    "\n"
+    "Additionally, some packages in these conflicts have no matching distributions "
+    "available for your environment:\n"
+    "    core\n"
+    "    helper\n"
+    "\n"
+    "To fix this you could try to:\n"
+    "1. loosen the range of package versions you've specified\n"
+    "2. remove package versions to allow pip to attempt to solve the dependency conflict\n"
+    "\n"
+    "ERROR: Cannot install top and top==1.0 because these package versions have "
+    "conflicting dependencies.\n"
+    "ERROR: ResolutionImpossible: for help visit "
+    "https://pip.pypa.io/en/latest/topics/dependency-resolution/"
+    "#dealing-with-dependency-conflicts\n")
+
+#: The same for `q>=1`, where q 1.0 needs x>=2 and y, and y 1.0 needs x<2. Every package has
+#: a pure wheel, so no wheel is missing at all, and the block lists x.
+X_IN_A_CONFLICT = (
+    "INFO: pip is looking at multiple versions of y to determine which version is "
+    "compatible with other requirements. This could take a while.\n"
+    "\n"
+    "The conflict is caused by:\n"
+    "    q 1.0 depends on x>=2\n"
+    "    y 1.0 depends on x<2\n"
+    "\n"
+    "Additionally, some packages in these conflicts have no matching distributions "
+    "available for your environment:\n"
+    "    x\n"
+    "\n"
+    "To fix this you could try to:\n"
+    "1. loosen the range of package versions you've specified\n"
+    "2. remove package versions to allow pip to attempt to solve the dependency conflict\n"
+    "\n"
+    "ERROR: Cannot install q and q==1.0 because these package versions have conflicting "
+    "dependencies.\n"
+    "ERROR: ResolutionImpossible: for help visit "
+    "https://pip.pypa.io/en/latest/topics/dependency-resolution/"
+    "#dealing-with-dependency-conflicts\n")
+
+#: What pip 26.2.1 printed, offline, asked for `core` alone with --no-deps while a
+#: PIP_CONSTRAINT file pinned core==3.0: one name alone, and still a block that lists it.
+CORE_AGAINST_A_CONSTRAINT = (
+    "\n"
+    "The conflict is caused by:\n"
+    "    The user requested core\n"
+    "    The user requested (constraint) core==3.0\n"
+    "\n"
+    "Additionally, some packages in these conflicts have no matching distributions "
+    "available for your environment:\n"
+    "    core\n"
+    "\n"
+    "To fix this you could try to:\n"
+    "1. loosen the range of package versions you've specified\n"
+    "2. remove package versions to allow pip to attempt to solve the dependency conflict\n"
+    "\n"
+    "ERROR: Cannot install core because these package versions have conflicting "
+    "dependencies.\n"
+    "ERROR: ResolutionImpossible: for help visit "
+    "https://pip.pypa.io/en/latest/topics/dependency-resolution/"
+    "#dealing-with-dependency-conflicts\n")
+
 #: pip's options that take a value, so the fake can tell a requirement from an argument.
 VALUED = {"--platform", "--implementation", "--python-version", "--abi"}
 
@@ -128,6 +202,37 @@ class FakePip:
             {"metadata": {"name": tool.project_name(r), "version": "1.0"},
              "download_info": {"url": f"https://files.example/{tool.project_name(r)}-1.0-"
                                       "py3-none-any.whl"}} for r in asked]}
+
+
+class RecordedPip:
+    """pip as recorded: `answers[(python, requirements, --no-deps)]` is what it gave for that
+    question. A question with no recorded answer fails the test."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.calls: list[tuple[str, tuple[str, ...], bool]] = []
+
+    def __call__(self, args):
+        # The requirements come last, after the target's --abi and its value.
+        asked = (args[args.index("--python-version") + 1],
+                 tuple(args[args.index("--abi") + 2:]), "--no-deps" in args)
+        self.calls.append(asked)
+        assert asked in self.answers, f"pip was asked {asked}, and no answer is recorded"
+        return self.answers[asked]
+
+
+def _would_install(wheel):
+    """pip's answer when it would install that one wheel."""
+    name, version = wheel.split("-")[:2]
+    return 0, f"Would install {name}-{version}\n", {"install": [
+        {"metadata": {"name": name, "version": version},
+         "download_info": {"url": f"https://files.example/{wheel}"}}]}
+
+
+def _no_distribution(name):
+    """What pip 26.2.1 printed, asked for one name alone, when no wheel of it fits."""
+    return 1, (f"ERROR: Could not find a version that satisfies the requirement {name} "
+               f"(from versions: none)\nERROR: No matching distribution found for {name}\n"), None
 
 
 class FakeGitHub:
@@ -242,8 +347,23 @@ def test_the_refusal_pip_printed_for_zstandard_names_it():
 
 
 def test_the_conflict_pip_printed_for_a_package_no_release_of_its_parent_finds_names_it():
-    assert tool.resolve(["framework>=1"], (3, 15),
-                        lambda args: (1, CORE_IN_A_CONFLICT, None)) == ([], ["core"])
+    pip = RecordedPip({("3.15", ("framework>=1",), False): (1, CORE_IN_A_CONFLICT, None),
+                       ("3.15", ("core",), True): _no_distribution("core")})
+
+    assert tool.resolve(["framework>=1"], (3, 15), pip) == ([], ["core"])
+    assert pip.calls == [("3.15", ("framework>=1",), False), ("3.15", ("core",), True)]
+
+
+def test_the_block_in_an_answer_for_one_name_alone_is_not_read():
+    """A constraint pip reads from the environment makes even one name, alone, a conflict
+    whose block lists it. Read, that block would ask about core again, and so without end;
+    unread, the answer names nothing it could not meet, and that is no verdict."""
+    pip = RecordedPip({("3.15", ("framework>=1",), False): (1, CORE_IN_A_CONFLICT, None),
+                       ("3.15", ("core",), True): (1, CORE_AGAINST_A_CONSTRAINT, None)})
+
+    with pytest.raises(tool.CouldNotCheck, match="without naming a requirement"):
+        tool.resolve(["framework>=1"], (3, 15), pip)
+    assert pip.calls == [("3.15", ("framework>=1",), False), ("3.15", ("core",), True)]
 
 
 @pytest.mark.parametrize("printed, name", [
@@ -329,6 +449,34 @@ def test_a_missing_wheel_deep_under_one_requirement_names_the_one_that_needs_it(
 
     assert tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)[1] == {
         "greenlet": ("greenlet", "playwright>=1.44")}
+
+
+def test_a_package_the_conflict_lists_that_pip_installs_alone_is_not_named():
+    """pip's block lists every package in the conflict, a wheel or none: helper, which has a
+    wheel for 3.15, beside core, which has none. Asked for alone, pip installs helper, so it
+    is in the conflict as a range; only core is named, and only core is held to the pin."""
+    pip = RecordedPip({
+        ("3.15", ("top>=1",), False): (1, CORE_AND_HELPER_IN_A_CONFLICT, None),
+        ("3.15", ("core",), True): _no_distribution("core"),
+        ("3.15", ("helper",), True): _would_install("helper-2.0-py3-none-any.whl"),
+        ("3.14", ("core",), True): _would_install("core-2.0-cp314-cp314-win_amd64.whl")})
+
+    assert tool.missing_wheels(["top>=1"], (3, 15), (3, 14), pip) == (
+        [], {"core": ("core", "top>=1")})
+    alone = [("3.15", ("core",), True), ("3.15", ("helper",), True)]
+    assert pip.calls == [("3.15", ("top>=1",), False), *alone,
+                         ("3.15", ("top>=1",), False), *alone, ("3.14", ("core",), True)]
+
+
+def test_a_conflict_in_which_every_package_has_a_wheel_is_not_a_verdict():
+    """No wheel is missing, and the block lists x all the same. Asked for alone, pip
+    installs x, so nothing is left to name."""
+    pip = RecordedPip({("3.15", ("q>=1",), False): (1, X_IN_A_CONFLICT, None),
+                       ("3.15", ("x",), True): _would_install("x-2.0-py3-none-any.whl")})
+
+    with pytest.raises(tool.CouldNotCheck, match="without naming a requirement it could not"):
+        tool.missing_wheels(["q>=1"], (3, 15), (3, 14), pip)
+    assert pip.calls == [("3.15", ("q>=1",), False), ("3.15", ("x",), True)]
 
 
 def test_under_a_requirement_with_one_release_the_missing_wheel_is_named_with_its_range():

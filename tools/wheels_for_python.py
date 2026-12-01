@@ -19,8 +19,8 @@ runs this on Windows under the newest Python itself.
 
 EVERY MISSING ONE, NOT THE FIRST. pip stops at the first requirement it cannot meet. When
 the whole set fails, each top-level requirement is resolved alone, and every package pip
-names is listed with the requirement that needs it. Two missing packages under the same
-top-level requirement still show one at a time.
+names, and cannot install even alone, is listed with the requirement that needs it. Two
+missing packages under the same top-level requirement still show one at a time.
 
 A NAME IS RECORDED ONLY WHEN THE INDEX ANSWERED FOR IT. pip says "No matching
 distribution" both when no wheel fits and when PyPI did not answer. So each name is
@@ -70,7 +70,9 @@ VERSION = re.compile(r"([0-9]+)\.([0-9]+)")
 NOT_FOUND = re.compile(r"^ERROR: No matching distribution found for (.+?)\s*$", re.MULTILINE)
 #: When every release of a requirement needs a package no wheel of which fits, pip reports
 #: a conflict, not "No matching distribution", and names that package only here, at INFO,
-#: which --quiet drops (pip's resolution/resolvelib/factory.py, get_installation_error).
+#: which --quiet drops. It lists every package in the conflict here, a wheel or none: it
+#: asks _has_any_candidates with no requirement, which finds nothing for any name (pip's
+#: resolution/resolvelib/factory.py, get_installation_error).
 NO_DISTRIBUTION = re.compile(
     r"^[ \t]*Additionally, some packages in these conflicts have no matching distributions "
     r"available for your environment:[ \t]*\n((?:[ \t]+\S+[ \t]*\n)+)", re.MULTILINE)
@@ -161,8 +163,13 @@ def resolve(asked: Sequence[str], version: Version, pip: Pip,
                                 *asked])
     if code == 0:
         return _wheels(report), []
-    unmet = [*NOT_FOUND.findall(output),
-             *(name for block in NO_DISTRIBUTION.findall(output) for name in block.split())]
+    unmet = NOT_FOUND.findall(output)
+    if not no_deps:
+        # A name in the block counts only when pip, asked for it alone, finds no wheel of it
+        # either. That answer's own block is not read: under a constraint pip lists there
+        # the one name asked, and reading it would ask about that name without end.
+        unmet += [name for block in NO_DISTRIBUTION.findall(output) for name in block.split()
+                  if resolve([name], version, pip, no_deps=True)[1]]
     if not unmet:
         raise CouldNotCheck(f"pip exited {code} without naming a requirement it could not "
                             f"meet:\n{output.strip()[-2000:]}")
