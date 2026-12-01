@@ -362,10 +362,22 @@ def measure(db_path: Path | str, backups_in: Path | None = None) -> dict:
 
 
 def free_space(folder: Path | str) -> int:
+    """Bytes free where `folder` lives, or 0 when the disk cannot be asked."""
+    return free_space_or_why(folder)[0]
+
+
+def free_space_or_why(folder: Path | str) -> tuple[int, str]:
+    """Bytes free where `folder` lives, and why they could not be read.
+
+    `(free, "")` when the disk answered, `(0, reason)` when it could not be asked. The
+    0 keeps every comparison against a need refusing -- nobody can say the copy fits --
+    but it is not a measurement, so a sentence that prints the figure says the reason
+    in words instead: "has 0.0 MB free" about a drive nobody measured was false (#2057).
+    """
     try:
-        return shutil.disk_usage(str(folder)).free
-    except OSError:
-        return 0
+        return shutil.disk_usage(str(folder)).free, ""
+    except OSError as exc:
+        return 0, exc.strerror or str(exc)
 
 
 def _same_volume(left: Path | str, right: Path | str) -> bool:
@@ -1690,8 +1702,12 @@ def check_move(db_path: Path | str, new_dir: Path | str) -> MoveCheck:
                                 "pick another folder.")
 
     needed = int(_size(path) * FREE_SPACE_MARGIN)
-    available = free_space(target)
+    available, unread = free_space_or_why(target)
     if available < needed:
+        if unread:
+            return MoveCheck(False, "ScrapeX could not read how much space is free in "
+                                    f"{target} ({unread}), and the move needs about "
+                                    f"{needed:,} bytes.")
         return MoveCheck(False, f"{target} has {available:,} bytes free but the move "
                                 f"needs about {needed:,}.")
 
