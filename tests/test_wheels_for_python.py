@@ -355,6 +355,21 @@ def test_a_name_the_pinned_python_cannot_resolve_either_is_not_recorded():
         tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)
 
 
+def test_every_name_is_held_to_the_pinned_python_not_only_the_first(capsys):
+    """zstandard is found first and resolves for 3.14; lxml, found second, does not."""
+    pip = FakePip(unmet={("3.15", "zstandard"): "zstandard>=0.22",
+                         ("3.15", "lxml"): "lxml>=5.2", ("3.14", "lxml"): "lxml>=5.2"})
+    hub = FakeGitHub()
+
+    with pytest.raises(tool.CouldNotCheck, match="no wheel of lxml for 3.14"):
+        tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)
+    code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"], pip, hub)
+
+    assert code == 2
+    assert hub.repos == [] and hub.posted == []
+    assert "COULD NOT CHECK: pip finds no wheel of lxml for 3.14" in out
+
+
 def test_a_set_with_no_answer_only_as_a_whole_is_not_a_verdict():
     def pip(args):
         asked = [a for a in args if a in ASKED]
