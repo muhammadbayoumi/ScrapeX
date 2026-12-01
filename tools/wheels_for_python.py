@@ -68,6 +68,12 @@ RECORD = re.compile(
     r"<!-- python-wheels ([0-9]+\.[0-9]+) missing=([a-z0-9-]+(?:,[a-z0-9-]+)*)? -->")
 VERSION = re.compile(r"([0-9]+)\.([0-9]+)")
 NOT_FOUND = re.compile(r"^ERROR: No matching distribution found for (.+?)\s*$", re.MULTILINE)
+#: When every release of a requirement needs a package no wheel of which fits, pip reports
+#: a conflict, not "No matching distribution", and names that package only here, at INFO,
+#: which --quiet drops (pip's resolution/resolvelib/factory.py, get_installation_error).
+NO_DISTRIBUTION = re.compile(
+    r"^[ \t]*Additionally, some packages in these conflicts have no matching distributions "
+    r"available for your environment:[ \t]*\n((?:[ \t]+\S+[ \t]*\n)+)", re.MULTILINE)
 PROJECT = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
 
 #: Runs `pip <args> --report <file>`: (exit code, everything it printed, the report or None).
@@ -149,13 +155,14 @@ def _wheels(report: object) -> list[tuple[str, str, str]]:
 def resolve(asked: Sequence[str], version: Version, pip: Pip,
             no_deps: bool = False) -> tuple[list[tuple[str, str, str]], list[str]]:
     """(the wheels pip picked, []) or ([], the requirements pip says it cannot meet)."""
-    code, output, report = pip(["install", "--dry-run", "--ignore-installed", "--quiet",
+    code, output, report = pip(["install", "--dry-run", "--ignore-installed",
                                 "--no-input", "--disable-pip-version-check",
                                 *(["--no-deps"] if no_deps else []), *wheels_only(version),
                                 *asked])
     if code == 0:
         return _wheels(report), []
-    unmet = NOT_FOUND.findall(output)
+    unmet = [*NOT_FOUND.findall(output),
+             *(name for block in NO_DISTRIBUTION.findall(output) for name in block.split())]
     if not unmet:
         raise CouldNotCheck(f"pip exited {code} without naming a requirement it could not "
                             f"meet:\n{output.strip()[-2000:]}")

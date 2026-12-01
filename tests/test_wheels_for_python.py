@@ -43,17 +43,48 @@ ZSTANDARD_3_15 = (
     "(from versions: none)\n"
     "ERROR: No matching distribution found for zstandard>=0.22\n")
 
+#: What pip 26.2.1 printed, offline, for `framework>=1` when framework 1.0 and 2.0 each pin
+#: a release of `core` that has no wheel for the target. Two causes, so no "No matching
+#: distribution" line: `core` is named only in the block pip logs at INFO.
+CORE_IN_A_CONFLICT = (
+    "INFO: pip is looking at multiple versions of framework to determine which version is "
+    "compatible with other requirements. This could take a while.\n"
+    "\n"
+    "The conflict is caused by:\n"
+    "    framework 2.0 depends on core==2.0\n"
+    "    framework 1.0 depends on core==1.0\n"
+    "\n"
+    "Additionally, some packages in these conflicts have no matching distributions "
+    "available for your environment:\n"
+    "    core\n"
+    "\n"
+    "To fix this you could try to:\n"
+    "1. loosen the range of package versions you've specified\n"
+    "2. remove package versions to allow pip to attempt to solve the dependency conflict\n"
+    "\n"
+    "ERROR: Cannot install framework==1.0 and framework==2.0 because these package versions "
+    "have conflicting dependencies.\n"
+    "ERROR: ResolutionImpossible: for help visit "
+    "https://pip.pypa.io/en/latest/topics/dependency-resolution/"
+    "#dealing-with-dependency-conflicts\n")
+
 #: pip's options that take a value, so the fake can tell a requirement from an argument.
 VALUED = {"--platform", "--implementation", "--python-version", "--abi"}
 
 
 class FakePip:
     """pip's resolver from memory. `unmet[(python, project)]` is the requirement pip prints
-    when no wheel of that project fits that Python; `needs[project]` what it pulls in."""
+    when no wheel of that project fits that Python; `needs[project]` what it pulls in.
 
-    def __init__(self, unmet=None, needs=None):
+    A miss pulled in by a requirement with one release (`one_release`) is one cause, and
+    pip names it as it names a top-level one. Under any other requirement it is a conflict
+    across that requirement's releases, as it is for every compiled dependency of the real
+    set, and pip names the package only at INFO, which --quiet drops."""
+
+    def __init__(self, unmet=None, needs=None, one_release=()):
         self.unmet = unmet or {}
         self.needs = needs or {}
+        self.one_release = set(one_release)
         self.calls: list[tuple[str, tuple[str, ...], bool]] = []
 
     def __call__(self, args):
@@ -69,13 +100,25 @@ class FakePip:
         no_deps = "--no-deps" in args
         self.calls.append((python, tuple(asked), no_deps))
         for requirement in asked:
-            pulled = [] if no_deps else self.needs.get(tool.project_name(requirement), [])
+            parent = tool.project_name(requirement)
+            pulled = [] if no_deps else self.needs.get(parent, [])
             for wanted in [requirement, *pulled]:
                 printed = self.unmet.get((python, tool.project_name(wanted)))
-                if printed is not None:
+                if printed is None:
+                    continue
+                if wanted == requirement or parent in self.one_release:
                     return 1, (f"ERROR: Could not find a version that satisfies the "
                                f"requirement {printed} (from versions: none)\nERROR: No "
                                f"matching distribution found for {printed}\n"), None
+                info = "" if {"--quiet", "-q"} & set(args) else (
+                    f"\nThe conflict is caused by:\n    {parent} 2.0 depends on {printed}\n"
+                    f"    {parent} 1.0 depends on {printed}\n\nAdditionally, some packages "
+                    "in these conflicts have no matching distributions available for your "
+                    f"environment:\n    {tool.project_name(printed)}\n\n")
+                return 1, (f"{info}ERROR: Cannot install {parent}==1.0 and {parent}==2.0 "
+                           "because these package versions have conflicting dependencies.\n"
+                           "ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/"
+                           "en/latest/topics/dependency-resolution/\n"), None
         return 0, "", {"install": [
             {"metadata": {"name": tool.project_name(r), "version": "1.0"},
              "download_info": {"url": f"https://files.example/{tool.project_name(r)}-1.0-"
@@ -191,6 +234,11 @@ def test_the_refusal_pip_printed_for_zstandard_names_it():
         == ([], ["zstandard>=0.22"])
 
 
+def test_the_conflict_pip_printed_for_a_package_no_release_of_its_parent_finds_names_it():
+    assert tool.resolve(["framework>=1"], (3, 15),
+                        lambda args: (1, CORE_IN_A_CONFLICT, None)) == ([], ["core"])
+
+
 @pytest.mark.parametrize("printed, name", [
     ("zstandard>=0.22", "zstandard"),
     ("httpx[http2]>=0.27", "httpx"),
@@ -267,8 +315,18 @@ def test_a_missing_wheel_is_named_after_the_set_then_each_requirement_then_the_p
 
 
 def test_a_missing_wheel_deep_under_one_requirement_names_the_one_that_needs_it():
+    """playwright has many releases, each needing greenlet, so pip reports a conflict and
+    names greenlet only in its INFO block."""
     pip = FakePip(unmet={("3.15", "greenlet"): "greenlet<4.0,>=3.1.1"},
                   needs={"playwright": ["greenlet<4.0,>=3.1.1"]})
+
+    assert tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)[1] == {
+        "greenlet": ("greenlet", "playwright>=1.44")}
+
+
+def test_under_a_requirement_with_one_release_the_missing_wheel_is_named_with_its_range():
+    pip = FakePip(unmet={("3.15", "greenlet"): "greenlet<4.0,>=3.1.1"},
+                  needs={"playwright": ["greenlet<4.0,>=3.1.1"]}, one_release={"playwright"})
 
     assert tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)[1] == {
         "greenlet": ("greenlet<4.0,>=3.1.1", "playwright>=1.44")}
