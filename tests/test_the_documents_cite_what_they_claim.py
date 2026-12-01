@@ -138,6 +138,15 @@ DOCUMENTS = (
     "docs/DESIGN-SYSTEM.md",
     "docs/UI-KIT.md",
     "docs/DESIGN-SYSTEM-SOURCES.md",
+    # THE DESIGN PROFILE JOINS BESIDE ITS SKILL AND THE THREE DOCUMENTS ABOVE, NOT IN THE
+    # SKILL'S PLACE. It is ScrapeX's half of the shared `design-the-experience` skill from
+    # muhammadbayoumi/mbi-skills, which reads it before its first stage, so it is a governed
+    # rule a session acts on, like the skills above. `_read` asserts the file is there,
+    # which makes this row the guard that the profile cannot be deleted out from under the
+    # skill that reads it. Measured before adding it, so it goes green rather than arriving
+    # red: no citation and no table -- the profile is written without `file:line` on
+    # purpose.
+    ".claude/design-the-experience-profile.md",
 )
 
 # `sql` JOINED THIS LIST ON 2026-08-22, and the hole it closed was found by
