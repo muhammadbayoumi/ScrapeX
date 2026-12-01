@@ -88,7 +88,10 @@ class FakePip:
         self.calls: list[tuple[str, tuple[str, ...], bool]] = []
 
     def __call__(self, args):
-        assert args[0] == "install" and "--dry-run" in args and "--only-binary=:all:" in args
+        # Without --ignore-installed pip offers what this interpreter has installed, so a
+        # machine with a package installed would find it for any Python.
+        assert args[0] == "install" and {"--dry-run", "--ignore-installed",
+                                         "--only-binary=:all:"} <= set(args), args
         python = args[args.index("--python-version") + 1]
         asked, skip = [], False
         for arg in args[1:]:
