@@ -18,7 +18,7 @@ import {
   jobWaitingLine, liveJob, menuControls, noResultsLine, observeRate, othersLine,
   primaryControl, progressFraction, progressLine, recentRate, refusalLine, sourceOf,
   sourceMatches, sourceTitle, statusLook, statusWords, summaryClass, timeLine,
-  STOP_SUGGESTION, suggestsStopping,
+  STOP_TITLE, stopWords, suggestsStopping,
 } from "./jobsview.js";
 import {
   getToken, accountFor, authorize, forgetToken, revokeToken, SIGNIN_WORDS, signsIn,
@@ -6419,17 +6419,48 @@ function renderActivity(job) {
     `${summaryClass(job.status)} job-clamp text-xs${job.error_summary ? "" : " hidden"}`;
   renderProgress(job);
   renderQueue(job);
-  // THE SUGGESTION TO STOP (#1995), written only when it changes: the callout is an alert, and
-  // rewriting its words on every tick would have it spoken again.
-  const stop = $("act-stop");
-  const suggest = suggestsStopping(job);
-  if (stop.classList.contains("hidden") === suggest) {
-    $("act-stop-words").textContent = suggest ? STOP_SUGGESTION : "";
-    stop.classList.toggle("hidden", !suggest);
-  }
+  drawStopSuggestion(job);
   $("act-counters").innerHTML = activityCounters(job).map(([k, v, title]) =>
     `<div class="kv"${title ? ` title="${esc(title)}"` : ""}>` +
     `<span>${esc(k)}</span><span class="tech">${esc(v)}</span></div>`).join("");
+}
+
+/** The crawls whose stop suggestion has been said, by job ref: each is said once, wherever
+ *  he is when it first appears, and never again for that crawl (#1995). */
+const stopSaid = new Set();
+
+/** The crawl the suggestion is for, and its domain: the adopted job if it is one, else any
+ *  tender crawl going on, so a price crawl Activity adopted does not hide it (#1995). */
+function stopCrawl(job) {
+  const crawl = [job, ...(state.activeJobs || [])].find((each) => each && suggestsStopping(each));
+  if (!crawl) return null;
+  const key = (crawl.source_keys || [])[0] || "";
+  const source = (state.sources || []).find((s) => s.source_key === key);
+  return { crawl, key, domain: (source && sourceDomain(source.base_url)) || key };
+}
+
+function sayStopOnce(crawl, node, words) {
+  if (stopSaid.has(crawl.job_ref)) return;
+  stopSaid.add(crawl.job_ref);
+  announceIn(node, `${STOP_TITLE}. ${words}`);
+}
+
+/** Activity's callout, written only when the crawl it is for changes; its words never change
+ *  on a tick. Focus it held goes to the card's heading when it leaves (#1995). */
+function drawStopSuggestion(job) {
+  const stop = $("act-stop");
+  const open = $("act-stop-open");
+  const found = stopCrawl(job);
+  const ref = found ? found.crawl.job_ref : "";
+  if ((open.dataset.job || "") === ref) return;
+  const held = document.activeElement === open;
+  open.dataset.job = ref;
+  open.dataset.source = found ? found.key : "";
+  $("act-stop-title").textContent = found ? STOP_TITLE : "";
+  $("act-stop-words").textContent = found ? stopWords(found.domain, "activity") : "";
+  stop.classList.toggle("hidden", !found);
+  if (found) sayStopOnce(found.crawl, $("act-announce"), stopWords(found.domain, "activity"));
+  if (held && !found) $("act-heading").focus({ preventScroll: true });
 }
 
 // Every row states what it measures. The politeness rows (304s, pace) are the
@@ -6456,10 +6487,10 @@ function activityCounters(job) {
     ["New or changed", fmtCount(c.releases_new)],
     ["Unchanged", fmtCount(c.releases_unchanged)],
     ["Errors", fmtCount(c.errors)],
-    // HOW MANY PAGES CAME BACK REFUSED WHOLE, the figure the suggestion leaves out, and only
-    // once there is one.
-    ...(Number(c.pages_refused) > 0 ? [["Pages refused", fmtCount(c.pages_refused),
-      "Pages on which every notice was refused; each notice is named in the log."]] : []),
+    // HOW MANY PAGES KEPT NO NOTICE, the figure the suggestion leaves out, and only once
+    // there is one.
+    ...(Number(c.pages_refused) > 0 ? [["Pages with none kept", fmtCount(c.pages_refused),
+      "Pages on which no notice could be kept; each notice is named in the log."]] : []),
   ] : [
     ["Sites done", `${job.progress.done} / ${job.progress.total}`],
     ["Requests", fmtCount(f.requests)],
@@ -9025,9 +9056,9 @@ function buildJobRow(ref) {
       <span class="text-xs muted" data-part="progress"></span>
     </div>
     <p class="job-full text-xs muted hidden" data-part="note"></p>
-    <div class="job-full admonition warning hidden" role="alert" aria-label="Warning" data-part="stop">
+    <div class="admonition warning sandwiched hidden" aria-label="Warning" data-part="stop">
       <span class="admonition-icon" aria-hidden="true">${icon("material-warning")}</span>
-      <div class="admonition-text"><p class="admonition-title"></p>
+      <div class="admonition-text"><p class="admonition-title" data-part="stoptitle"></p>
         <p class="admonition-description" data-part="stopwords"></p></div>
     </div>
     <div class="job-full text-xs hidden" data-part="failure">
@@ -9143,12 +9174,18 @@ function fillJobRow(row, job, { down = false } = {}) {
   const waiting = jobWaitingLine(job);
   jobsText(note, waiting);
   note.classList.toggle("hidden", !waiting);
-  // THE SUGGESTION TO STOP (#1995), on the row whose Pause and ⋮ Cancel stop it.
+  // THE SUGGESTION TO STOP (#1995), on the row whose Pause and menu stop it; not while the
+  // engine is not answering, when the panel cannot know the crawl goes on and both are off.
   const stop = jobsPart(row, "stop");
-  const suggest = suggestsStopping(job);
+  const suggest = suggestsStopping(job) && !down;
   if (stop.classList.contains("hidden") === suggest) {
-    jobsText(jobsPart(row, "stopwords"), suggest ? STOP_SUGGESTION : "");
+    const found = suggest ? stopCrawl(job) : null;
+    jobsText(jobsPart(row, "stoptitle"), suggest ? STOP_TITLE : "");
+    jobsText(jobsPart(row, "stopwords"), suggest ? stopWords(found.domain, "row") : "");
     stop.classList.toggle("hidden", !suggest);
+    if (suggest && currentViewName() === "jobs") {
+      sayStopOnce(job, $("jobs-announce"), stopWords(found.domain, "row"));
+    }
   }
 
   // THE FAILURE: two lines, then View log (his choice B). Its toggle opens the log here.
@@ -12834,12 +12871,21 @@ function wireDeferredControls() {
       }
     });
 
-  // TO THE JOB'S ROW ON JOBS, where Pause and Cancel are: the Schedules row's way there
-  // (#1631), narrowed to the crawl's source.
-  $("act-stop-open").addEventListener("click", () => {
-    const key = (state.job && (state.job.source_keys || [])[0]) || "";
+  // TO THE CRAWL'S ROW ON JOBS, where Pause and Cancel are: the job the callout was drawn
+  // for, not whichever the next tick adopts; narrowed to its source once the list is read, so
+  // the count said is the list's; and focus on the row's Pause, or the row when it has none
+  // (`docs/DESIGN-SYSTEM-SOURCES.md`, "Where focus goes…": SC 2.4.3, APG).
+  $("act-stop-open").addEventListener("click", async () => {
+    const { job: ref, source: key } = $("act-stop-open").dataset;
     showView("jobs");
-    jobsSetNarrowing({ term: key, statuses: new Set() });
+    await loadJobs();
+    jobsSetNarrowing({ term: key || "", statuses: new Set() });
+    const row = jobsPage.rows.get(ref);
+    if (!row) return;
+    const target = row.querySelector('[data-part="primary"]:not(.hidden) button') || row;
+    if (target === row) row.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "nearest" });
   });
   $("mini-view").addEventListener("click", () => {
     showView("run"); $("activity").scrollIntoView({ behavior: "smooth", block: "center" });

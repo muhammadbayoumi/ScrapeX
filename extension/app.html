@@ -221,7 +221,7 @@
 
       <!-- ACTIVITY: why a run is slow, stuck, or failed --------------------- -->
       <section id="activity" class="card hidden">
-        <div class="row"><h2 class="flush">Activity</h2>
+        <div class="row"><h2 class="flush" id="act-heading" tabindex="-1">Activity</h2>
           <span id="act-elapsed" class="muted tech"></span></div>
         <div id="act-state" class="kv"></div>
         <!-- An ended job's sources, then its start and end: the Jobs row's identity
@@ -249,17 +249,19 @@
              one's place in line. Empty for the running job. -->
         <div id="act-queue" class="note hidden text-xs"></div>
 
-        <!-- A tender crawl's suggestion to stop (#1995): Supabase's warning Admonition, its
-             words only, and one action that opens the job on Jobs, where Pause and Cancel are. -->
-        <div class="admonition warning hidden" id="act-stop" role="alert" aria-label="Warning">
+        <!-- A tender crawl's suggestion to stop (#1995): Supabase's warning Admonition,
+             Sandwiched in the card, with a title, the words, and one action that shows the
+             crawl in Jobs, where Pause and Cancel are. No live role: it is said once per crawl
+             through #act-announce, so a view switch or a failed tick does not say it again. -->
+        <div class="admonition warning sandwiched hidden" id="act-stop" aria-label="Warning">
           <span class="admonition-icon" aria-hidden="true">
             <svg class="sx-icon"><use href="#material-warning"></use></svg>
           </span>
           <div class="admonition-text">
-            <p class="admonition-title"></p>
+            <p class="admonition-title" id="act-stop-title"></p>
             <p class="admonition-description" id="act-stop-words"></p>
             <div class="admonition-actions">
-              <button type="button" class="ghost" id="act-stop-open">View on Jobs</button>
+              <button type="button" class="ghost" id="act-stop-open">Show in Jobs</button>
             </div>
           </div>
         </div>

@@ -1304,6 +1304,12 @@
      wrap at the <wbr> sourceIdentity puts after each dot. */
   #act-source .source-identity-domain,
   #act-source .source-identity-key { white-space: normal; overflow-wrap: break-word; }
+  /* The stop suggestion (#1995), Sandwiched: pulled to the card's edges by its padding, and
+     spaced from the blocks around it as they are spaced. */
+  #act-stop { margin: var(--sp-2) 0; }
+  #act-stop.sandwiched { margin-inline: calc(-1 * var(--sp-4)); }
+  .job-row .admonition { grid-column: 1 / -1; }
+  .job-row .admonition.sandwiched { margin-inline: calc(-1 * var(--sp-3)); }
   #act-queue.note { margin: var(--sp-2) 0; padding: var(--sp-2) var(--sp-3);
                     border-inline-start: 3px solid var(--accent); background: var(--chip);
                     border-radius: var(--radius); line-height: 1.5; }

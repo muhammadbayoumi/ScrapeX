@@ -487,6 +487,14 @@ a.card:hover {
   margin-block: 0.125rem;
 }
 
+/* SANDWICHED, between a card's or a row's own content (admonition.mdx@86c813ec, *Sandwiched*;
+   its example, admonition-sandwiched.tsx@86c813ec: `mb-0 rounded-none border-x-0`): full
+   bleed, so the side borders and the radius go. The host pulls it to its edges. */
+.admonition.sandwiched {
+  border-inline-width: 0;
+  border-radius: 0;
+}
+
 /* ITS ACTIONS, in the vertical layout (Admonition.tsx@86c813ec:98-109): `flex flex-row gap-2`,
    `mt-3 items-start`. A button takes its colour from what it does, not from the callout's
    type (admonition.mdx@86c813ec, Buttons). */

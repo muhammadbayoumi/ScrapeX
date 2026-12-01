@@ -44,13 +44,21 @@ export function isSettled(job) {
  *  pausing, paused or cancelling has been stopped already, by him or by the engine. */
 const GOING_ON = new Set(["queued", "preparing", "running", "resuming"]);
 
-/** HIS ADDITION OF 2026-10-31 (#1779), in the panel (#1995): a tender crawl that met pages the
- *  converter refused whole goes on, and he is told he can stop it. The count is the engine's
- *  `counters.pages_refused`; the words say none of it, so a live region does not speak again
- *  at every page, and they hold at one page as at many. */
-export const STOP_SUGGESTION = "At least one page came back with every notice refused, so the "
-  + "Bank may have changed the notices' shape. The crawl goes on; Pause or Cancel on Jobs "
-  + "stops it.";
+/** HIS ADDITION OF 2026-10-31 (#1779), in the panel (#1995): a tender crawl that met pages on
+ *  which no notice could be kept goes on, and he is told he can stop it. The count is the
+ *  engine's `counters.pages_refused`; the words say none of it, so they hold at one page as at
+ *  many, and they never change while the callout stands. "Kept" is the engine's own word for
+ *  a notice (`worldbank_collect.py`, "'<id>' not kept: …"); "refused" is the site's (#1772). */
+export const STOP_TITLE = "Notices may have changed shape";
+
+/** `where` is "activity", beside Show in Jobs, or "row", on the row whose Pause and menu
+ *  stop it. True at every status `suggestsStopping` admits: queued, it will go on when it runs. */
+export function stopWords(domain, where) {
+  const first = `At least one page from ${domain} came back with no notice that could be kept.`;
+  return where === "row"
+    ? `${first} The crawl does not stop by itself. Pause it here, or cancel it from the row's menu.`
+    : `${first} The crawl does not stop by itself. Show it in Jobs to pause or cancel it.`;
+}
 
 export function suggestsStopping(job) {
   return job?.job_kind === "tender_crawl" && Number(job?.counters?.pages_refused) > 0
