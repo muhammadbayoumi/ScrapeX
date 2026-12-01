@@ -29,11 +29,15 @@ from scrapex import db as dbmod
 from scrapex.catalog_models import SiteCreate
 from scrapex.extract import service
 from scrapex.extract.models import SnapshotCreate
-from scrapex.vocab import JobStatus, RunMode
+from scrapex.snapshotbody import encode
+from scrapex.vocab import JobStatus, LogLevel, RunMode
 
 SITE = "muqawil_org"
 CRAWL = "job_crawl"
 CLI_RUN = "gap-2026-08-23"
+#: A run whose name sorts before `CLI_RUN`, so a pick decided by scan order shows.
+MERGED_RUN = "dammam-2026-08-21"
+SWEEP = "job_sweep"
 FIXTURES = Path(__file__).parent / "fixtures" / "muqawil"
 HTML = {name: (FIXTURES / f"{name}.html").read_text(encoding="utf-8")
         for name in ("profile-en", "profile-ar", "listing-en", "listing-ar")}
@@ -41,6 +45,9 @@ HTML = {name: (FIXTURES / f"{name}.html").read_text(encoding="utf-8")
 GOOD = re.search(r"/(?:en|ar)/contractors/(\d+)/", HTML["profile-en"]).group(1)
 #: An id the listing fixture does not link to, so its listing body is someone else's page.
 DEAD = "20000001"
+UNPAIRED = ("contractor(s) have a profile page on disk and no row yet, but no one run "
+            "holds every page of theirs, and a page pair is read from one run, so no "
+            "press can read them: ")
 
 
 @pytest.fixture(autouse=True)
@@ -81,6 +88,19 @@ def _store(conn, url: str, body: str, ref: str | None) -> None:
     conn.commit()
 
 
+def _store_at(conn, url: str, body: str, ref: str | None, at: str) -> None:
+    """One stored page with the capture time a merge brings: `warehousemerge` inserts the
+    other machine's `captured_at` verbatim under a fresh local id, which `save_snapshot`
+    never supplies."""
+    stored, codec, dict_id = encode(conn, body, label=None)
+    conn.execute(
+        "INSERT INTO generic_page_snapshot "
+        "(source_url, html_content, content_hash, crawl_run_ref, html_codec, "
+        " html_dict_id, captured_at) VALUES (?,?,?,?,?,?,?)",
+        (url, stored, service._digest(body), ref, codec, dict_id, at))
+    conn.commit()
+
+
 def _sight(conn, *ids: str) -> None:
     for one in ids:
         conn.execute(
@@ -90,13 +110,17 @@ def _sight(conn, *ids: str) -> None:
 
 
 def _profile(conn, contractor_id: str, ref: str | None, *, body: str = "profile",
-             locales: tuple[str, ...] = ("en", "ar")) -> None:
-    """A contractor's profile pages under `ref`: its real profile, or the listing the site
-    serves for a dead id (`body="listing"`)."""
+             locales: tuple[str, ...] = ("en", "ar"), at: str | None = None) -> None:
+    """A contractor's profile pages under `ref`, stored in the order of `locales`: its real
+    profile, or the listing the site serves for a dead id (`body="listing"`). `at` is the
+    capture time; without it the pages are stored now, through the production writer."""
     urls = dict(zip(("en", "ar"), profilejob.MuqawilPageSource(last_page=1).profile_urls(
         directories.get(SITE).base_url, contractor_id), strict=True))
     for locale in locales:
-        _store(conn, urls[locale], HTML[f"{body}-{locale}"], ref)
+        if at is None:
+            _store(conn, urls[locale], HTML[f"{body}-{locale}"], ref)
+        else:
+            _store_at(conn, urls[locale], HTML[f"{body}-{locale}"], ref, at)
 
 
 def _press(conn, monkeypatch, checkpoint: dict | None = None):
@@ -125,6 +149,10 @@ def _profile_rows(conn, contractor_id: str) -> int:
         " WHERE d.dataset_key = 'contractor_profiles' AND r.status = 'active' "
         "   AND json_extract(r.data_json, '$.contractor_id') = ?",
         (contractor_id,)).fetchone()[0]
+
+
+def _levels(conn, job: dict) -> dict[str, str]:
+    return {row["message"]: row["level"] for row in jobs.job_logs(conn, job["job_ref"])}
 
 
 def _unresolved(conn, contractor_id: str) -> str | None:
@@ -199,54 +227,145 @@ def test_the_press_reads_the_set_the_card_counts(conn):
     placed = profilejob.profile_pages_to_read(conn, directory)
 
     assert counted == {GOOD, DEAD}
-    assert placed == {CLI_RUN: tuple(sorted((GOOD, DEAD)))}, placed
+    assert placed == profilejob.ProfilePagesToRead({CLI_RUN: tuple(sorted((GOOD, DEAD)))}, ())
 
 
-def test_the_newest_run_holding_both_halves_is_read(conn):
+def test_contractors_in_two_runs_are_read_by_id_from_each(conn, monkeypatch):
+    """Several contractors, several runs: each run is read once, for its own contractors."""
+    _sight(conn, GOOD, DEAD, "20000002")
+    _profile(conn, DEAD, MERGED_RUN, body="listing")
+    _profile(conn, GOOD, CLI_RUN)
+    _profile(conn, "20000002", CLI_RUN, body="listing")
+
+    job, calls, logged = _press(conn, monkeypatch)
+
+    assert calls == [(f"job-{CRAWL}", ()), (MERGED_RUN, (DEAD,)),
+                     (CLI_RUN, ("20000002", GOOD))], calls
+    assert ("3 contractor(s) have a profile page on disk and no row yet, in run(s) this walk "
+            "does not read, so their pages are read by id: "
+            f"{MERGED_RUN} (1), {CLI_RUN} (2)") in logged, logged
+    assert _profile_rows(conn, GOOD) == 1, logged
+    assert (_unresolved(conn, DEAD), _unresolved(conn, "20000002")) == (MERGED_RUN, CLI_RUN)
+    assert profilejob.missing_profile_ids(conn, directories.get(SITE)) == ()
+    assert job["status"] == JobStatus.COMPLETED_WITH_ERRORS.value, job
+    assert job["error_summary"].startswith("2 of 4 page pair(s) were refused"), job
+
+
+def test_the_run_captured_last_is_read_though_its_ids_are_older(conn, monkeypatch):
+    """A MERGE BREAKS THE ID ORDER. The real profile was captured last, under the gap run;
+    a listing body captured months before arrived afterwards, under higher ids. Picked by
+    id, the press read the listing, marked a live contractor not served, and no later press
+    read its real profile."""
     directory = directories.get(SITE)
     _sight(conn, GOOD)
-    _profile(conn, GOOD, "profiles-2026-08-22")
-    _profile(conn, GOOD, CLI_RUN)
+    _profile(conn, GOOD, CLI_RUN, at="2026-12-01T09:00:00Z")
+    _profile(conn, GOOD, MERGED_RUN, body="listing", at="2026-08-21T09:00:00Z")
 
-    assert profilejob.profile_pages_to_read(conn, directory) == {CLI_RUN: (GOOD,)}
+    assert profilejob.profile_pages_to_read(conn, directory).by_run == {CLI_RUN: (GOOD,)}
+    job, calls, logged = _press(conn, monkeypatch)
+
+    assert calls == [(f"job-{CRAWL}", ()), (CLI_RUN, (GOOD,))], calls
+    assert _profile_rows(conn, GOOD) == 1, logged
+    assert _unresolved(conn, GOOD) is None, "the older listing body marked a live contractor"
+    assert job["status"] == JobStatus.COMPLETED.value, job
+
+
+def test_the_newest_capture_wins_whichever_run_sorts_first(conn):
+    """The run whose name sorts first holds the newest capture and the lower ids."""
+    _sight(conn, GOOD)
+    _profile(conn, GOOD, MERGED_RUN, at="2026-12-01T09:00:00Z")
+    _profile(conn, GOOD, CLI_RUN, at="2026-08-23T09:00:00Z")
+
+    assert profilejob.profile_pages_to_read(conn, directories.get(SITE)).by_run == {
+        MERGED_RUN: (GOOD,)}
+
+
+@pytest.mark.parametrize("first", ["en", "ar"])
+def test_a_runs_newest_reading_decides_not_its_first_or_last(conn, first):
+    """run-x stores one half early and the other late; run-a stores both in between. run-x
+    holds the newest reading, whichever half it stored last and whichever order the scan
+    meets them in."""
+    last = "ar" if first == "en" else "en"
+    _sight(conn, GOOD)
+    _profile(conn, GOOD, "run-x", locales=(first,), at="2026-08-01T09:00:00Z")
+    _profile(conn, GOOD, "run-a", at="2026-09-01T09:00:00Z")
+    _profile(conn, GOOD, "run-x", locales=(last,), at="2026-10-01T09:00:00Z")
+
+    assert profilejob.profile_pages_to_read(conn, directories.get(SITE)).by_run == {
+        "run-x": (GOOD,)}
+
+
+def test_the_same_second_goes_to_the_later_page(conn):
+    """`captured_at` has one-second resolution, so a tie is decided by the higher id."""
+    _sight(conn, GOOD)
+    _profile(conn, GOOD, MERGED_RUN, at="2026-12-01T09:00:00Z")
+    _profile(conn, GOOD, CLI_RUN, at="2026-12-01T09:00:00Z")
+
+    assert profilejob.profile_pages_to_read(conn, directories.get(SITE)).by_run == {
+        CLI_RUN: (GOOD,)}
 
 
 def test_a_newer_run_holding_one_half_does_not_win(conn):
     """`_pairs` reads one run, so a run with only the English half cannot make a pair."""
     directory = directories.get(SITE)
     _sight(conn, GOOD)
-    _profile(conn, GOOD, "profiles-2026-08-22")
-    _profile(conn, GOOD, CLI_RUN, locales=("en",))
+    _profile(conn, GOOD, "profiles-2026-08-22", at="2026-08-22T09:00:00Z")
+    _profile(conn, GOOD, CLI_RUN, locales=("en",), at="2026-12-01T09:00:00Z")
 
-    assert profilejob.profile_pages_to_read(conn, directory) == {
-        "profiles-2026-08-22": (GOOD,)}
+    assert profilejob.profile_pages_to_read(conn, directory) == profilejob.ProfilePagesToRead(
+        {"profiles-2026-08-22": (GOOD,)}, ())
 
 
-def test_halves_no_single_run_holds_are_read_from_the_newest(conn, monkeypatch):
-    """Then `approve` says a half is missing, instead of nothing being said at all."""
+@pytest.mark.parametrize("newest", ["en", "ar"])
+def test_halves_no_one_run_holds_are_named_not_read(conn, monkeypatch, newest):
+    """`_pairs` reads one run, so halves in two runs can never be paired. Read anyway, an
+    English half newest logged a false refusal on every press, and an Arabic half newest
+    ended green with the contractor still owed. Each press names it instead."""
     directory = directories.get(SITE)
+    older = "ar" if newest == "en" else "en"
     _sight(conn, GOOD)
-    _profile(conn, GOOD, "profiles-2026-08-22", locales=("ar",))
-    _profile(conn, GOOD, CLI_RUN, locales=("en",))
+    _profile(conn, GOOD, "profiles-2026-08-22", locales=(older,), at="2026-08-22T09:00:00Z")
+    _profile(conn, GOOD, CLI_RUN, locales=(newest,), at="2026-12-01T09:00:00Z")
     assert profilejob.still_to_fetch(conn, directory, (GOOD,)) == (), (
         "precondition: both halves are on disk, so Fetch does not owe it")
 
-    assert profilejob.profile_pages_to_read(conn, directory) == {CLI_RUN: (GOOD,)}
-    _job, calls, _logged = _press(conn, monkeypatch)
-    assert (CLI_RUN, (GOOD,)) in calls, calls
+    assert profilejob.profile_pages_to_read(conn, directory) == profilejob.ProfilePagesToRead(
+        {}, (GOOD,))
+    job, calls, logged = _press(conn, monkeypatch)
+
+    assert calls == [(f"job-{CRAWL}", ())], calls
+    assert (job["status"], job["error_summary"]) == (JobStatus.COMPLETED.value, None), job
+    assert (_profile_rows(conn, GOOD), _unresolved(conn, GOOD)) == (0, None)
+    assert profilejob.missing_profile_ids(conn, directory) == (GOOD,), (
+        "the card still counts it, and the press says why it cannot read it")
+    assert _levels(conn, job).get(f"1 {UNPAIRED}{GOOD}") == LogLevel.WARNING.value, logged
+    assert not any("read by id" in line for line in logged), logged
 
 
-def test_a_page_under_no_run_is_not_placed_and_the_press_still_works(conn, monkeypatch):
+def test_a_page_under_no_run_is_named_and_the_press_still_works(conn, monkeypatch):
     """`_pairs` cannot read a page under no run, so it is not handed one: a NULL ref would
     reach `_pairs` as `None` and fail the whole press."""
     directory = directories.get(SITE)
     _sight(conn, GOOD)
     _profile(conn, GOOD, None)
 
-    assert profilejob.profile_pages_to_read(conn, directory) == {}
-    job, calls, _logged = _press(conn, monkeypatch)
+    assert profilejob.profile_pages_to_read(conn, directory) == profilejob.ProfilePagesToRead(
+        {}, (GOOD,))
+    job, calls, logged = _press(conn, monkeypatch)
     assert job["status"] == JobStatus.COMPLETED.value, job
     assert calls == [(f"job-{CRAWL}", ())], calls
+    assert f"1 {UNPAIRED}{GOOD}" in logged, logged
+
+
+def test_the_unpaired_line_names_twenty_and_counts_the_rest(conn, monkeypatch):
+    ids = [f"2000{n:04d}" for n in range(1, 22)]
+    _sight(conn, *ids)
+    for one in ids:
+        _profile(conn, one, None, body="listing")
+
+    _job, _calls, logged = _press(conn, monkeypatch)
+
+    assert f"21 {UNPAIRED}{', '.join(ids[:20])} and 1 more" in logged, logged
 
 
 # ---- what the walk already does ----------------------------------------------
@@ -287,3 +406,31 @@ def test_a_read_by_id_leaves_the_ledger_of_runs_alone(conn, monkeypatch):
     read = json.loads(conn.execute("SELECT checkpoint_json FROM crawl_job WHERE job_ref = ?",
                                    (job["job_ref"],)).fetchone()[0])["runs_read"]
     assert CLI_RUN not in read, read
+
+
+def test_the_newest_run_read_on_every_press_is_not_read_again_by_id(conn, monkeypatch):
+    """The walk reads the newest run on every press, read before or not, so a contractor
+    whose pages are in it is the walk's. A row retired after that run was read
+    (`disown_impostors --repair`) puts the contractor back in the card's count."""
+    conn.execute(
+        "INSERT INTO crawl_job (job_ref, run_mode, source_keys, job_kind, status) "
+        "VALUES (?,?,?,?,?)",
+        (SWEEP, RunMode.UPDATE.value, f'["{SITE}"]', profilejob.JOB_KIND,
+         JobStatus.COMPLETED.value))
+    _sight(conn, GOOD)
+    _profile(conn, GOOD, f"job-{SWEEP}")
+    _press(conn, monkeypatch)
+    assert _profile_rows(conn, GOOD) == 1
+    conn.execute(
+        "UPDATE generic_record SET status = 'retired' "
+        " WHERE json_extract(data_json, '$.contractor_id') = ?", (GOOD,))
+    conn.commit()
+    assert profilejob.missing_profile_ids(conn, directories.get(SITE)) == (GOOD,), (
+        "precondition: the card counts it again")
+
+    _job, calls, logged = _press(conn, monkeypatch)
+
+    assert calls == [(f"job-{SWEEP}", ())], calls
+    assert any(line.startswith(f"job-{SWEEP} was already interpreted and is read again")
+               for line in logged), logged
+    assert not any("read by id" in line for line in logged), logged

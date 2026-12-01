@@ -452,15 +452,20 @@ def run_dataset_interpret_job_once(conn: sqlite3.Connection, job_ref: str,
     # is read twice in one press. NOT FOR A CALLER NAMING ITS RUN, which asked for that
     # run and nothing else.
     #
+    # AND THE ONES NO ONE RUN HOLDS EVERY PAGE OF ARE NAMED, NOT READ: the card counts them,
+    # `_pairs` cannot pair halves from two runs, and each press says so.
+    #
     # IMPORTED HERE, NOT AT THE TOP: `profilejob` imports `directoryjob`, which imports
     # this module, so a top-level import would close the circle.
     by_id: dict[str, tuple[str, ...]] = {}
+    unpaired: tuple[str, ...] = ()
     if not asked and directory.profiles is not None:
         from . import profilejob
         walked_refs = {ref for ref, _rows in plan}
-        by_id = {ref: ids for ref, ids in
-                 profilejob.profile_pages_to_read(conn, directory).items()
+        to_read = profilejob.profile_pages_to_read(conn, directory)
+        by_id = {ref: ids for ref, ids in to_read.by_run.items()
                  if ref not in walked_refs}
+        unpaired = to_read.unpaired
 
     run_ref = plan[0][0]
     pages = sum(one[1] for one in plan)
@@ -511,6 +516,14 @@ def run_dataset_interpret_job_once(conn: sqlite3.Connection, job_ref: str,
             + ", ".join(f"{ref} ({len(ids):,})" for ref, ids in by_id.items()),
             source_key=source_key)
         plan.extend((ref, 0) for ref in by_id)
+    if unpaired:
+        jobs.append_log(
+            conn, job["job_id"],
+            f"{len(unpaired):,} contractor(s) have a profile page on disk and no row yet, "
+            "but no one run holds every page of theirs, and a page pair is read from one "
+            "run, so no press can read them: " + ", ".join(unpaired[:20])
+            + (f" and {len(unpaired) - 20:,} more" if len(unpaired) > 20 else ""),
+            level=LogLevel.WARNING, source_key=source_key)
     conn.commit()
 
     done = {"pairs": 0, "total": 0}
