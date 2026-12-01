@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -526,6 +527,34 @@ def test_a_move_refuses_a_folder_it_cannot_write_to(db_path, tmp_path, monkeypat
     monkeypatch.setattr(Path, "write_bytes", refuse)
     check = storage.check_move(db_path, tmp_path / "locked")
     assert check.ok is False and "cannot write" in check.reason
+
+
+def test_a_move_without_room_says_both_figures(db_path, tmp_path, monkeypatch):
+    target = tmp_path / "small"
+    monkeypatch.setattr(storage.shutil, "disk_usage",
+                        lambda folder: SimpleNamespace(total=10, used=0, free=10))
+    needed = int(storage._size(db_path) * storage.FREE_SPACE_MARGIN)
+    check = storage.check_move(db_path, target)
+    assert check.ok is False
+    assert check.reason == (f"{target} has 10 bytes free but the move needs about "
+                            f"{needed:,}."), check.reason
+
+
+def test_a_move_to_a_drive_that_cannot_be_asked_says_so_in_words(db_path, tmp_path,
+                                                                 monkeypatch):
+    """`free_space` answers 0 when the disk cannot be asked, and this refusal printed it
+    as "has 0 bytes free" (#2057). Still refused -- nobody can say the copy fits."""
+    def disk_usage(folder):
+        raise PermissionError(13, "Permission denied")
+
+    target = tmp_path / "unasked"
+    monkeypatch.setattr(storage.shutil, "disk_usage", disk_usage)
+    check = storage.check_move(db_path, target)
+    assert check.ok is False
+    assert "bytes free" not in check.reason, "a figure nobody measured was printed"
+    assert (f"could not read how much space is free in {target} (Permission denied)"
+            in check.reason), check.reason
+    assert "the move needs about" in check.reason, check.reason
 
 
 def test_a_move_warns_about_a_removable_drive_but_still_allows_it(db_path, tmp_path, monkeypatch):
