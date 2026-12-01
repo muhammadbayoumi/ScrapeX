@@ -572,7 +572,11 @@ def test_a_full_history_lands_with_no_errors(conn, full):
     assert conn.execute("SELECT COUNT(*) FROM source_offer").fetchone()[0] == 70
     reported = conn.execute(
         "SELECT COUNT(*) FROM price_observation WHERE provenance = 'reported'").fetchone()[0]
-    assert reported == 40_824 + 140
+    # One fewer since #2066 (a price is written once, when it changes): Barley's
+    # 2020-09 is the first month the hidden sheet fills, at the 80.4 the published
+    # sheet stated from 2020M05 to 2020M08. Each sheet keeps its own change points
+    # (`change_points` runs per source), so the junction repeated the price.
+    assert reported == 40_824 + 140 - 1
 
 
 def test_a_second_run_of_the_same_edition_adds_nothing_reported(conn, weekly):
