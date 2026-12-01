@@ -135,6 +135,7 @@ class FakeGitHub:
         self.comments_ = list(comments)
         self.fail = fail
         self.repos: list[str] = []
+        self.read: list[int] = []
         self.posted: list[tuple[int, str]] = []
 
     def __call__(self, repo):
@@ -142,6 +143,7 @@ class FakeGitHub:
         return self
 
     def comments(self, issue):
+        self.read.append(issue)
         if self.fail == "read":
             raise tool.CouldNotCheck("gh api repos/x exited 1: HTTP 502")
         return list(self.comments_)
@@ -392,6 +394,19 @@ def test_a_person_quoting_the_marker_moves_nothing():
     assert tool.last_record(comments, "3.15")[0] == ("zstandard",)
 
 
+def test_the_record_is_the_comment_rest_says_the_workflow_token_wrote():
+    """Built as REST returned #1705's record, not from tool.BOT: REST, which `gh api`
+    reads, names the token `github-actions[bot]`, where `gh issue view` says
+    `github-actions`."""
+    rest = {"id": 7255376427, "user": {"login": "github-actions[bot]", "type": "Bot"},
+            "html_url": f"https://github.com/{REPO}/issues/1705#issuecomment-7255376427",
+            "body": "<!-- python-wheels 3.15 missing=zstandard -->\r\n**No Windows wheel**"}
+    lookalike = {**rest, "user": {"login": "github-actions", "type": "User"}}
+
+    assert tool.last_record([rest], "3.15") == (("zstandard",), rest["html_url"])
+    assert tool.last_record([lookalike], "3.15") is None
+
+
 def test_a_record_for_another_python_is_not_this_ones():
     assert tool.last_record([_comment(_record("lxml", version="3.16"))], "3.15") is None
 
@@ -476,7 +491,7 @@ def test_the_first_verdict_is_posted_with_its_record(capsys):
                       FakePip(unmet={("3.15", "zstandard"): "zstandard>=0.22"}), hub)
 
     assert code == 0, out
-    assert hub.repos == [REPO]
+    assert hub.repos == [REPO] and hub.read == [1705]
     [(issue, body)] = hub.posted
     assert issue == 1705
     assert body.splitlines()[0] == "<!-- python-wheels 3.15 missing=zstandard -->"
@@ -490,7 +505,7 @@ def test_an_unchanged_list_posts_nothing(capsys):
                       FakePip(unmet={("3.15", "zstandard"): "zstandard>=0.22"}), hub)
 
     assert code == 0, out
-    assert hub.posted == []
+    assert hub.read == [1705] and hub.posted == []
     assert f"Unchanged since https://github.com/{REPO}/issues/1705#issuecomment-7" in out
 
 
