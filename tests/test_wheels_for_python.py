@@ -535,6 +535,22 @@ def test_a_changed_list_is_posted(capsys):
         "<!-- python-wheels 3.15 missing=zstandard -->"]
 
 
+@pytest.mark.parametrize("unmet, needs, first", [
+    ({("3.15", "zstandard"): "zstandard>=0.22", ("3.15", "greenlet"): "greenlet<4.0,>=3.1.1"},
+     {"playwright": ["greenlet<4.0,>=3.1.1"]},
+     "<!-- python-wheels 3.15 missing=greenlet,zstandard -->"),
+    ({("3.15", "lxml"): "lxml>=5.2"}, {}, "<!-- python-wheels 3.15 missing=lxml -->"),
+], ids=["grown", "swapped-for-one-as-long"])
+def test_a_list_that_grew_or_swapped_a_name_is_posted(capsys, unmet, needs, first):
+    hub = FakeGitHub([_comment(_record("zstandard"))])
+
+    code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"],
+                      FakePip(unmet=unmet, needs=needs), hub)
+
+    assert code == 0, out
+    assert [body.splitlines()[0] for _, body in hub.posted] == [first]
+
+
 def test_the_list_emptying_posts_that_the_move_can_go_ahead(capsys):
     hub = FakeGitHub([_comment(_record("zstandard"))])
 
