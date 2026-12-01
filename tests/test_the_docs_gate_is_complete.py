@@ -138,7 +138,7 @@ def test_the_reader_tells_a_document_from_a_scratch_file():
     # tests/test_the_two_release_paths.py reads its documents exactly this way.
     assert reads_a_document('(ROOT / "docs" / f"{doc}.md").is_file()', documents)
     # A document that exists only under .claude/, so the set must include that tree.
-    assert reads_a_document('".claude/skills/review/SKILL.md"', documents)
+    assert reads_a_document('".claude/review-profile.md"', documents)
     assert not reads_a_document('(tmp_path / "MEMORY.md").write_text("x")', documents)
     assert not reads_a_document('_write(was, "docs/a.md", "x")', documents)
 
@@ -215,7 +215,7 @@ CLASSIFICATION = (
     ("CLAUDE.md", True),
     ("CHANGELOG.md", True),
     (".gitignore", True),
-    (".claude/skills/review/SKILL.md", True),
+    (".claude/review-profile.md", True),
     # THE DANGEROUS DIRECTION. Every one of these must run the whole suite; a
     # pattern that admits any of them turns a code change into a documentation
     # run and says nothing.
