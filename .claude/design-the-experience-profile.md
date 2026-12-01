@@ -42,22 +42,24 @@ the other (`PLATFORM-PLAN` Decision 21).
   `tools/sync_design_assets.py` copies each to the surfaces that load it, and
   `docs/DESIGN-SYSTEM.md`, under *File ownership*, says which file owns what.
 
-**What stays native.** Supabase is written for React and Radix; every surface here is
-plain HTML, CSS and JavaScript. `docs/DESIGN-SYSTEM.md` sets the boundary in §0, item 1:
+**What stays native.** Supabase is written for React and Radix. Every surface here but the
+engine's window is plain HTML, CSS and JavaScript; that window is a console that prints
+text, after a splash image. `docs/DESIGN-SYSTEM.md` sets the boundary in §0, item 1:
 Supabase governs values and components, not the implementation layer, and what its class
 strings say is transcribed into CSS. Its principle 5 takes native semantics first. An
-element kept native under those two rules is class T, and cites them.
+element kept native under those two rules is class T, and cites them. **Not on record —**
+which is the base where the panel draws its own select beside native ones: the native
+`<select>`, or Supabase's Select translated. The question is #2082.
 
 ## 4. Sizes, themes, data, states and checks
 
 - **The panel: widths 320, 400 and 480 px**, the owner's choice — 320 is the WCAG reflow
   floor, 480 is Supabase's smallest breakpoint — **and a shortest height of 320 px.**
 - **The extension's own pages and the web workspace are web pages, so their narrowest
-  width is 320 px**, WCAG's reflow floor. At 320 today the enrichment page scrolls
-  sideways (#2073). Above it, each is drawn at the widths its tests use: the extension's
-  pages at 1280 and 360, `data.html` only at 1280; the workspace at 1280, 1024, 900 and
-  640, and on a touch screen from 360 up. Its stylesheets change layout at many widths
-  between.
+  width is 320 px**, WCAG's reflow floor. Above it, each is drawn at the widths its tests
+  use: the extension's pages at 1280 and 360, `data.html` only at 1280; the workspace at
+  1280, 1024, 900 and 640, and on a touch screen from 360 up. Its stylesheets change
+  layout at many widths between.
 - **Not on record —** the shortest height of the extension's pages and the workspace. The
   question is #2073.
 - **Light and dark**, each followed from the device or set by hand (`design/appearance.js`),
