@@ -363,7 +363,7 @@ def test_every_name_is_held_to_the_pinned_python_not_only_the_first(capsys):
                          ("3.15", "lxml"): "lxml>=5.2", ("3.14", "lxml"): "lxml>=5.2"})
     hub = FakeGitHub()
 
-    with pytest.raises(tool.CouldNotCheck, match="no wheel of lxml for 3.14"):
+    with pytest.raises(tool.CouldNotCheck, match=r"no wheel of lxml for 3\.14"):
         tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)
     code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"], pip, hub)
 
@@ -945,7 +945,8 @@ def test_the_issue_is_opened_with_every_paragraph_and_every_name_it_cites(tmp_pa
                            "--body"] and len(create) == 6, create
     paragraphs = create[5].split("\n\n")
     assert len(paragraphs) == len(PARAGRAPHS), paragraphs
-    assert [p[:len(first)] for p, first in zip(paragraphs, PARAGRAPHS)] == list(PARAGRAPHS)
+    assert [p[:len(first)] for p, first in zip(paragraphs, PARAGRAPHS, strict=True)] \
+        == list(PARAGRAPHS)
     assert "resolves `3.x` to **3.15**, and `.python-version` says **3.14**." in paragraphs[0]
     assert [name for name in CITED if name not in create[5]] == []
 
