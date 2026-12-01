@@ -74,7 +74,8 @@ jobs:
             exit 0
           fi
           title="Python $newest is out and the engine is on $pinned"
-          issue=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq 'map(.number) | min // empty')
+          # Only an issue this token opened: on a public repository anyone can file this title.
+          issue=$(gh issue list --state open --author app/github-actions --search "\"$title\" in:title" --json number --jq 'map(.number) | min // empty')
           body=$(printf '%s\n' \
             "Opened by \`.github/workflows/python-is-current.yml\`: \`actions/setup-python\` resolves \`3.x\` to **$newest**, and \`.python-version\` says **$pinned**." \
             "" \

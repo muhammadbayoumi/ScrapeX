@@ -899,7 +899,15 @@ def test_an_issue_already_open_is_handed_to_the_wheel_check_and_not_opened_again
     assert "Already recorded: Python 3.15 is out and the engine is on 3.14 (#1705)" \
         in done.stdout
     assert output == ["newest=3.15", "issue=1705"]
-    assert [call[:4] for call in calls] == [["issue", "list", "--state", "open"]]
+    assert calls == [SEARCH]
+
+
+#: The one search the step makes: the whole title as a phrase, and only issues the workflow
+#: token opened (#1705 is app/github-actions'), since on a public repository anyone can
+#: file that title first, and the verdicts would go to their issue.
+SEARCH = ["issue", "list", "--state", "open", "--author", "app/github-actions", "--search",
+          '"Python 3.15 is out and the engine is on 3.14" in:title', "--json", "number",
+          "--jq", "map(.number) | min // empty"]
 
 
 def test_an_issue_opened_this_run_is_handed_to_the_wheel_check(tmp_path):
@@ -907,8 +915,8 @@ def test_an_issue_opened_this_run_is_handed_to_the_wheel_check(tmp_path):
 
     assert done.returncode == 0, (done.stdout, done.stderr)
     assert output == ["newest=3.15", "issue=1706"]
-    assert [call[:4] for call in calls] == [
-        ["issue", "list", "--state", "open"],
+    assert calls[0] == SEARCH
+    assert [call[:4] for call in calls[1:]] == [
         ["issue", "create", "--title", "Python 3.15 is out and the engine is on 3.14"]]
 
 
