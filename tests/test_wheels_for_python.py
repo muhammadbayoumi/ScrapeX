@@ -443,12 +443,14 @@ def test_a_missing_wheel_is_named_after_the_set_then_each_requirement_then_the_p
 
 def test_a_missing_wheel_deep_under_one_requirement_names_the_one_that_needs_it():
     """playwright has many releases, each needing greenlet, so pip reports a conflict and
-    names greenlet only in its INFO block."""
+    names greenlet only in its INFO block. The pinned Python is asked about greenlet, the
+    name pip gave, and not about playwright, which needs it."""
     pip = FakePip(unmet={("3.15", "greenlet"): "greenlet<4.0,>=3.1.1"},
                   needs={"playwright": ["greenlet<4.0,>=3.1.1"]})
 
     assert tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)[1] == {
         "greenlet": ("greenlet", "playwright>=1.44")}
+    assert pip.calls[-1] == ("3.14", ("greenlet",), True)
 
 
 def test_a_package_the_conflict_lists_that_pip_installs_alone_is_not_named():
@@ -518,6 +520,25 @@ def test_every_name_is_held_to_the_pinned_python_not_only_the_first(capsys):
     assert code == 2
     assert hub.repos == [] and hub.posted == []
     assert "COULD NOT CHECK: pip finds no wheel of lxml for 3.14" in out
+
+
+def test_a_deep_name_the_pinned_python_cannot_resolve_either_is_not_recorded(capsys):
+    """greenlet, named only in the block of a conflict under playwright, is held to the
+    pinned Python as a top-level name is, by its own name: when the pin cannot resolve it
+    either, the run posts nothing."""
+    pip = FakePip(unmet={("3.15", "greenlet"): "greenlet<4.0,>=3.1.1",
+                         ("3.14", "greenlet"): "greenlet<4.0,>=3.1.1"},
+                  needs={"playwright": ["greenlet<4.0,>=3.1.1"]})
+    hub = FakeGitHub()
+
+    with pytest.raises(tool.CouldNotCheck, match=r"no wheel of greenlet for 3\.14"):
+        tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)
+    assert pip.calls[-1] == ("3.14", ("greenlet",), True)
+    code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"], pip, hub)
+
+    assert code == 2
+    assert hub.repos == [] and hub.posted == []
+    assert "COULD NOT CHECK: pip finds no wheel of greenlet for 3.14" in out
 
 
 def test_a_set_with_no_answer_only_as_a_whole_is_not_a_verdict():
