@@ -47,9 +47,10 @@ concurrency:
 jobs:
   newest:
     runs-on: windows-latest
-    # A hang, not a slow index: the set, then each of its 18 requirements alone, then one
-    # control per missing name -- 20 resolutions took 25 s here on 2026-11-29, and the
-    # worst case is 37.
+    # A hang, not a slow index: the set, then each of its 18 requirements alone, two more
+    # for each package a conflict lists, then one control per missing name -- 20
+    # resolutions took 25 s here on 2026-11-29, and for 3.16, which no version-specific
+    # wheel exists for yet, 31 took 111 s on 2026-12-01.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

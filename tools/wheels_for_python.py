@@ -19,8 +19,9 @@ runs this on Windows under the newest Python itself.
 
 EVERY MISSING ONE, NOT THE FIRST. pip stops at the first requirement it cannot meet. When
 the whole set fails, each top-level requirement is resolved alone, and every package pip
-names, and cannot install even alone, is listed with the requirement that needs it. Two
-missing packages under the same top-level requirement still show one at a time.
+names is listed with the requirement that needs it -- one pip lists in a conflict only when
+it has no wheel for that Python as new as the one the pinned Python takes. Two missing
+packages under the same top-level requirement still show one at a time.
 
 A NAME IS RECORDED ONLY WHEN THE INDEX ANSWERED FOR IT. pip says "No matching
 distribution" both when no wheel fits and when PyPI did not answer. So each name is
@@ -154,9 +155,20 @@ def _wheels(report: object) -> list[tuple[str, str, str]]:
     return picked
 
 
-def resolve(asked: Sequence[str], version: Version, pip: Pip,
-            no_deps: bool = False) -> tuple[list[tuple[str, str, str]], list[str]]:
-    """(the wheels pip picked, []) or ([], the requirements pip says it cannot meet)."""
+def _no_wheel_for_the_pin(name: str, pin: Version) -> CouldNotCheck:
+    """pip finds no wheel of `name` for the pinned Python either: no verdict."""
+    return CouldNotCheck(f"pip finds no wheel of {name} for {pin[0]}.{pin[1]}, the pinned "
+                         "Python, either, so this run cannot tell a missing wheel from an "
+                         "index that did not answer")
+
+
+def resolve(asked: Sequence[str], version: Version, pip: Pip, no_deps: bool = False,
+            pin: Version | None = None) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """(the wheels pip picked, []) or ([], the requirements pip says it cannot meet).
+
+    With `pin`, a package pip lists in a conflict counts only when pip finds no wheel of it
+    for `version` as new as the one it takes alone for the pinned Python, and one it takes
+    none of for the pinned Python is no verdict."""
     code, output, report = pip(["install", "--dry-run", "--ignore-installed",
                                 "--no-input", "--disable-pip-version-check",
                                 *(["--no-deps"] if no_deps else []), *wheels_only(version),
@@ -164,36 +176,46 @@ def resolve(asked: Sequence[str], version: Version, pip: Pip,
     if code == 0:
         return _wheels(report), []
     unmet = NOT_FOUND.findall(output)
-    if not no_deps:
-        # A name in the block counts only when pip, asked for it alone, finds no wheel of it
-        # either. That answer's own block is not read: under a constraint pip lists there
-        # the one name asked, and reading it would ask about that name without end.
-        unmet += [name for block in NO_DISTRIBUTION.findall(output) for name in block.split()
-                  if resolve([name], version, pip, no_deps=True)[1]]
+    listed = [] if pin is None else [name for block in NO_DISTRIBUTION.findall(output)
+                                     for name in block.split()]
+    for name in listed:
+        # Asked for at the release the pinned Python takes, not by name alone: pydantic-core
+        # 0.0.1 is a pure wheel that installs on any Python, and every pydantic pins a 2.x.
+        # Neither answer has its block read: under a constraint pip lists there the one name
+        # asked, and reading it would ask about that name without end.
+        picked = resolve([name], pin, pip, no_deps=True)[0]
+        if not picked:
+            raise _no_wheel_for_the_pin(name, pin)
+        if [project_name(got) for got, _, _ in picked] != [project_name(name)]:
+            raise CouldNotCheck(f"pip, asked for {name} alone for {pin[0]}.{pin[1]}, would "
+                                f"install {picked}")
+        if resolve([f"{name}>={picked[0][1]}"], version, pip, no_deps=True)[1]:
+            unmet.append(name)
     if not unmet:
+        lists = (f"; its conflict lists {', '.join(listed)}, and for each pip finds a wheel "
+                 f"for {version[0]}.{version[1]} as new as the one it takes for "
+                 f"{pin[0]}.{pin[1]}, the pinned Python" if listed else "")
         raise CouldNotCheck(f"pip exited {code} without naming a requirement it could not "
-                            f"meet:\n{output.strip()[-2000:]}")
+                            f"meet{lists}:\n{output.strip()[-2000:]}")
     return [], unmet
 
 
 def missing_wheels(asked: Sequence[str], version: Version, pin: Version,
                    pip: Pip) -> tuple[list[tuple[str, str, str]], dict[str, tuple[str, str]]]:
     """(the wheels, {}) when the whole set resolves; else ([], {name: (unmet, needed by)})."""
-    picked, unmet = resolve(asked, version, pip)
+    picked, unmet = resolve(asked, version, pip, pin=pin)
     if not unmet:
         return picked, {}
     missing: dict[str, tuple[str, str]] = {}
     for requirement in asked:
-        for named in resolve([requirement], version, pip)[1]:
+        for named in resolve([requirement], version, pip, pin=pin)[1]:
             missing.setdefault(project_name(named), (named, requirement))
     if not missing:
         raise CouldNotCheck(f"the whole set has no wheels-only answer, yet every requirement "
                             f"has one alone; pip named {', '.join(unmet)}")
     for name, (named, _needed_by) in missing.items():
         if resolve([named], pin, pip, no_deps=True)[1]:
-            raise CouldNotCheck(f"pip finds no wheel of {name} for {pin[0]}.{pin[1]}, the "
-                                "pinned Python, either, so this run cannot tell a missing "
-                                "wheel from an index that did not answer")
+            raise _no_wheel_for_the_pin(name, pin)
     return [], missing
 
 

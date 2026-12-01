@@ -144,6 +144,40 @@ CORE_AGAINST_A_CONSTRAINT = (
     "https://pip.pypa.io/en/latest/topics/dependency-resolution/"
     "#dealing-with-dependency-conflicts\n")
 
+#: What pip 26.2.1 printed on 2026-12-01, against PyPI, for `pydantic>=2.7` for 3.16, a
+#: CPython no pydantic-core wheel is built for yet: every pydantic pins a pydantic-core 2.x,
+#: and the block lists it. Its Collecting lines are left out, its 45 causes cut to the newest
+#: two and the oldest, and the 45 releases its last ERROR line names to the first two and the
+#: last.
+PYDANTIC_CORE_IN_A_CONFLICT = (
+    "INFO: pip is looking at multiple versions of pydantic to determine which version is "
+    "compatible with other requirements. This could take a while.\n"
+    "INFO: pip is still looking at multiple versions of pydantic to determine which "
+    "version is compatible with other requirements. This could take a while.\n"
+    "INFO: This is taking longer than usual. You might need to provide the dependency "
+    "resolver with stricter constraints to reduce runtime. See "
+    "https://pip.pypa.io/warnings/backtracking for guidance. If you want to abort this "
+    "run, press Ctrl + C.\n"
+    "\n"
+    "The conflict is caused by:\n"
+    "    pydantic 2.14.4 depends on pydantic-core==2.50.5\n"
+    "    pydantic 2.14.3 depends on pydantic-core==2.50.4\n"
+    "    pydantic 2.7.0 depends on pydantic-core==2.18.1\n"
+    "\n"
+    "Additionally, some packages in these conflicts have no matching distributions "
+    "available for your environment:\n"
+    "    pydantic-core\n"
+    "\n"
+    "To fix this you could try to:\n"
+    "1. loosen the range of package versions you've specified\n"
+    "2. remove package versions to allow pip to attempt to solve the dependency conflict\n"
+    "\n"
+    "ERROR: Cannot install pydantic==2.10.0, pydantic==2.10.1 and pydantic==2.9.2 "
+    "because these package versions have conflicting dependencies.\n"
+    "ERROR: ResolutionImpossible: for help visit "
+    "https://pip.pypa.io/en/latest/topics/dependency-resolution/"
+    "#dealing-with-dependency-conflicts\n")
+
 #: pip's options that take a value, so the fake can tell a requirement from an argument.
 VALUED = {"--platform", "--implementation", "--python-version", "--abi"}
 
@@ -229,10 +263,12 @@ def _would_install(wheel):
          "download_info": {"url": f"https://files.example/{wheel}"}}]}
 
 
-def _no_distribution(name):
-    """What pip 26.2.1 printed, asked for one name alone, when no wheel of it fits."""
+def _no_distribution(name, versions="none"):
+    """What pip 26.2.1 printed when no wheel meets `name`, its Collecting lines left out;
+    `versions` are the releases that have a wheel for the target and do not meet it."""
     return 1, (f"ERROR: Could not find a version that satisfies the requirement {name} "
-               f"(from versions: none)\nERROR: No matching distribution found for {name}\n"), None
+               f"(from versions: {versions})\nERROR: No matching distribution found for "
+               f"{name}\n"), None
 
 
 class FakeGitHub:
@@ -347,11 +383,39 @@ def test_the_refusal_pip_printed_for_zstandard_names_it():
 
 
 def test_the_conflict_pip_printed_for_a_package_no_release_of_its_parent_finds_names_it():
+    """core is asked for at the release the pinned Python takes alone, and 3.15 has none."""
     pip = RecordedPip({("3.15", ("framework>=1",), False): (1, CORE_IN_A_CONFLICT, None),
-                       ("3.15", ("core",), True): _no_distribution("core")})
+                       ("3.14", ("core",), True):
+                           _would_install("core-2.0-cp314-cp314-win_amd64.whl"),
+                       ("3.15", ("core>=2.0",), True): _no_distribution("core>=2.0")})
 
-    assert tool.resolve(["framework>=1"], (3, 15), pip) == ([], ["core"])
-    assert pip.calls == [("3.15", ("framework>=1",), False), ("3.15", ("core",), True)]
+    assert tool.resolve(["framework>=1"], (3, 15), pip, pin=(3, 14)) == ([], ["core"])
+    assert pip.calls == [("3.15", ("framework>=1",), False), ("3.14", ("core",), True),
+                         ("3.15", ("core>=2.0",), True)]
+
+
+def test_a_listed_package_the_pinned_python_finds_no_wheel_of_is_no_verdict():
+    """pip says "No matching distribution" for core for 3.14, which is also what it says when
+    the index did not answer. Then there is no release to hold 3.15 to, and neither naming
+    core nor dropping it would be a verdict, so the run stops before asking 3.15."""
+    pip = RecordedPip({("3.15", ("framework>=1",), False): (1, CORE_IN_A_CONFLICT, None),
+                       ("3.14", ("core",), True): _no_distribution("core")})
+
+    with pytest.raises(tool.CouldNotCheck, match=r"pip finds no wheel of core for 3\.14, the "
+                                                 r"pinned Python, either"):
+        tool.resolve(["framework>=1"], (3, 15), pip, pin=(3, 14))
+    assert pip.calls == [("3.15", ("framework>=1",), False), ("3.14", ("core",), True)]
+
+
+def test_without_the_pinned_python_the_block_is_not_read():
+    """The block's names are weighed against the pinned Python; asked without one, the
+    conflict names nothing it could not meet, and that is no verdict."""
+    pip = RecordedPip({("3.15", ("framework>=1",), False): (1, CORE_IN_A_CONFLICT, None)})
+
+    with pytest.raises(tool.CouldNotCheck, match="without naming a requirement it could not "
+                                                 "meet:\n"):
+        tool.resolve(["framework>=1"], (3, 15), pip)
+    assert pip.calls == [("3.15", ("framework>=1",), False)]
 
 
 def test_the_block_in_an_answer_for_one_name_alone_is_not_read():
@@ -359,11 +423,11 @@ def test_the_block_in_an_answer_for_one_name_alone_is_not_read():
     whose block lists it. Read, that block would ask about core again, and so without end;
     unread, the answer names nothing it could not meet, and that is no verdict."""
     pip = RecordedPip({("3.15", ("framework>=1",), False): (1, CORE_IN_A_CONFLICT, None),
-                       ("3.15", ("core",), True): (1, CORE_AGAINST_A_CONSTRAINT, None)})
+                       ("3.14", ("core",), True): (1, CORE_AGAINST_A_CONSTRAINT, None)})
 
     with pytest.raises(tool.CouldNotCheck, match="without naming a requirement"):
-        tool.resolve(["framework>=1"], (3, 15), pip)
-    assert pip.calls == [("3.15", ("framework>=1",), False), ("3.15", ("core",), True)]
+        tool.resolve(["framework>=1"], (3, 15), pip, pin=(3, 14))
+    assert pip.calls == [("3.15", ("framework>=1",), False), ("3.14", ("core",), True)]
 
 
 @pytest.mark.parametrize("printed, name", [
@@ -404,6 +468,24 @@ def test_a_pip_failure_that_names_no_requirement_is_not_a_verdict(output):
 def test_a_resolution_reported_in_another_shape_is_not_a_verdict(report):
     with pytest.raises(tool.CouldNotCheck):
         tool.resolve(["a"], (3, 15), lambda args: (0, "", report))
+
+
+@pytest.mark.parametrize("wheels", [
+    ["core-2.0-cp314-cp314-win_amd64.whl", "helper-2.0-py3-none-any.whl"],
+    ["helper-2.0-py3-none-any.whl"],
+], ids=["two-packages", "another-package"])
+def test_a_listed_package_the_pinned_python_answers_for_with_another_shape_is_no_verdict(
+        wheels):
+    """Asked for one package with --no-deps, pip installs that package and nothing else;
+    any other answer has no release to ask the target for."""
+    installs = [_would_install(wheel)[2]["install"][0] for wheel in wheels]
+    pip = RecordedPip({("3.15", ("framework>=1",), False): (1, CORE_IN_A_CONFLICT, None),
+                       ("3.14", ("core",), True): (0, "", {"install": installs})})
+
+    with pytest.raises(tool.CouldNotCheck, match=r"asked for core alone for 3\.14, would "
+                                                 r"install \[\('"):
+        tool.resolve(["framework>=1"], (3, 15), pip, pin=(3, 14))
+    assert pip.calls == [("3.15", ("framework>=1",), False), ("3.14", ("core",), True)]
 
 
 def test_a_resolution_names_the_wheel_of_each_package():
@@ -455,30 +537,69 @@ def test_a_missing_wheel_deep_under_one_requirement_names_the_one_that_needs_it(
 
 def test_a_package_the_conflict_lists_that_pip_installs_alone_is_not_named():
     """pip's block lists every package in the conflict, a wheel or none: helper, which has a
-    wheel for 3.15, beside core, which has none. Asked for alone, pip installs helper, so it
-    is in the conflict as a range; only core is named, and only core is held to the pin."""
+    wheel for 3.15, beside core, which has none. Asked for at the release the pinned Python
+    takes, pip installs helper for 3.15, so it is in the conflict as a range; only core is
+    named, and only core goes to the pinned Python's check."""
     pip = RecordedPip({
         ("3.15", ("top>=1",), False): (1, CORE_AND_HELPER_IN_A_CONFLICT, None),
-        ("3.15", ("core",), True): _no_distribution("core"),
-        ("3.15", ("helper",), True): _would_install("helper-2.0-py3-none-any.whl"),
-        ("3.14", ("core",), True): _would_install("core-2.0-cp314-cp314-win_amd64.whl")})
+        ("3.14", ("core",), True): _would_install("core-2.0-cp314-cp314-win_amd64.whl"),
+        ("3.15", ("core>=2.0",), True): _no_distribution("core>=2.0"),
+        ("3.14", ("helper",), True): _would_install("helper-2.0-py3-none-any.whl"),
+        ("3.15", ("helper>=2.0",), True): _would_install("helper-2.0-py3-none-any.whl")})
 
     assert tool.missing_wheels(["top>=1"], (3, 15), (3, 14), pip) == (
         [], {"core": ("core", "top>=1")})
-    alone = [("3.15", ("core",), True), ("3.15", ("helper",), True)]
-    assert pip.calls == [("3.15", ("top>=1",), False), *alone,
-                         ("3.15", ("top>=1",), False), *alone, ("3.14", ("core",), True)]
+    listed = [("3.14", ("core",), True), ("3.15", ("core>=2.0",), True),
+              ("3.14", ("helper",), True), ("3.15", ("helper>=2.0",), True)]
+    assert pip.calls == [("3.15", ("top>=1",), False), *listed,
+                         ("3.15", ("top>=1",), False), *listed, ("3.14", ("core",), True)]
 
 
 def test_a_conflict_in_which_every_package_has_a_wheel_is_not_a_verdict():
-    """No wheel is missing, and the block lists x all the same. Asked for alone, pip
-    installs x, so nothing is left to name."""
+    """No wheel is missing, and the block lists x all the same. pip installs x for 3.15 at
+    the release it takes for 3.14, so nothing is left to name, and the refusal says so."""
     pip = RecordedPip({("3.15", ("q>=1",), False): (1, X_IN_A_CONFLICT, None),
-                       ("3.15", ("x",), True): _would_install("x-2.0-py3-none-any.whl")})
+                       ("3.14", ("x",), True): _would_install("x-2.0-py3-none-any.whl"),
+                       ("3.15", ("x>=2.0",), True): _would_install("x-2.0-py3-none-any.whl")})
 
-    with pytest.raises(tool.CouldNotCheck, match="without naming a requirement it could not"):
+    with pytest.raises(tool.CouldNotCheck, match=(
+            r"without naming a requirement it could not meet; its conflict lists x, and for "
+            r"each pip finds a wheel for 3\.15 as new as the one it takes for 3\.14, the "
+            r"pinned Python:\n")):
         tool.missing_wheels(["q>=1"], (3, 15), (3, 14), pip)
-    assert pip.calls == [("3.15", ("q>=1",), False), ("3.15", ("x",), True)]
+    assert pip.calls == [("3.15", ("q>=1",), False), ("3.14", ("x",), True),
+                         ("3.15", ("x>=2.0",), True)]
+
+
+def test_a_listed_package_whose_one_wheel_for_the_target_is_an_older_release_is_named():
+    """pydantic-core 0.0.1 is a pure wheel, so pip installs it alone for any Python, while
+    every pydantic pins a 2.x. Asked for alone, pydantic-core was dropped, and the run stopped
+    at pydantic and named nothing (#2058). It is asked for at the release the pinned Python
+    takes alone, 2.50.5, which 3.16 has no wheel of; PyYAML, after it, is still asked."""
+    pip = RecordedPip({
+        ("3.16", ("pydantic>=2.7", "PyYAML>=6.0"), False): _no_distribution("PyYAML>=6.0"),
+        ("3.16", ("pydantic>=2.7",), False): (1, PYDANTIC_CORE_IN_A_CONFLICT, None),
+        ("3.16", ("pydantic-core",), True):
+            _would_install("pydantic_core-0.0.1-py3-none-any.whl"),
+        ("3.14", ("pydantic-core",), True):
+            _would_install("pydantic_core-2.50.5-cp314-cp314-win_amd64.whl"),
+        ("3.16", ("pydantic-core>=2.50.5",), True):
+            _no_distribution("pydantic-core>=2.50.5", versions="0.0.1"),
+        ("3.16", ("PyYAML>=6.0",), False): _no_distribution("PyYAML>=6.0"),
+        ("3.14", ("PyYAML>=6.0",), True):
+            _would_install("pyyaml-6.0.4-cp314-cp314-win_amd64.whl")})
+
+    assert tool.missing_wheels(["pydantic>=2.7", "PyYAML>=6.0"], (3, 16), (3, 14), pip) == (
+        [], {"pydantic-core": ("pydantic-core", "pydantic>=2.7"),
+             "pyyaml": ("PyYAML>=6.0", "PyYAML>=6.0")})
+    assert pip.calls == [
+        ("3.16", ("pydantic>=2.7", "PyYAML>=6.0"), False),
+        ("3.16", ("pydantic>=2.7",), False),
+        ("3.14", ("pydantic-core",), True),
+        ("3.16", ("pydantic-core>=2.50.5",), True),
+        ("3.16", ("PyYAML>=6.0",), False),
+        ("3.14", ("pydantic-core",), True),
+        ("3.14", ("PyYAML>=6.0",), True)]
 
 
 def test_under_a_requirement_with_one_release_the_missing_wheel_is_named_with_its_range():
