@@ -249,6 +249,21 @@
              one's place in line. Empty for the running job. -->
         <div id="act-queue" class="note hidden text-xs"></div>
 
+        <!-- A tender crawl's suggestion to stop (#1995): Supabase's warning Admonition, its
+             words only, and one action that opens the job on Jobs, where Pause and Cancel are. -->
+        <div class="admonition warning hidden" id="act-stop" role="alert" aria-label="Warning">
+          <span class="admonition-icon" aria-hidden="true">
+            <svg class="sx-icon"><use href="#material-warning"></use></svg>
+          </span>
+          <div class="admonition-text">
+            <p class="admonition-title"></p>
+            <p class="admonition-description" id="act-stop-words"></p>
+            <div class="admonition-actions">
+              <button type="button" class="ghost" id="act-stop-open">View on Jobs</button>
+            </div>
+          </div>
+        </div>
+
         <div id="act-counters"></div>
 
         <div class="row mt-2">

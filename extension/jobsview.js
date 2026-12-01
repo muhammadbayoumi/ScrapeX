@@ -40,6 +40,23 @@ export function isSettled(job) {
   return SETTLED.has(String(job?.status || ""));
 }
 
+/** Where a crawl is going on: what the stop suggestion says of it is true only here. A job
+ *  pausing, paused or cancelling has been stopped already, by him or by the engine. */
+const GOING_ON = new Set(["queued", "preparing", "running", "resuming"]);
+
+/** HIS ADDITION OF 2026-10-31 (#1779), in the panel (#1995): a tender crawl that met pages the
+ *  converter refused whole goes on, and he is told he can stop it. The count is the engine's
+ *  `counters.pages_refused`; the words say none of it, so a live region does not speak again
+ *  at every page, and they hold at one page as at many. */
+export const STOP_SUGGESTION = "At least one page came back with every notice refused, so the "
+  + "Bank may have changed the notices' shape. The crawl goes on; Pause or Cancel on Jobs "
+  + "stops it.";
+
+export function suggestsStopping(job) {
+  return job?.job_kind === "tender_crawl" && Number(job?.counters?.pages_refused) > 0
+    && GOING_ON.has(String(job?.status || ""));
+}
+
 export function ownsAWorker(job) {
   return HELD.has(String(job?.status || ""));
 }

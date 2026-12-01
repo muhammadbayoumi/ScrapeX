@@ -18,6 +18,7 @@ import {
   jobWaitingLine, liveJob, menuControls, noResultsLine, observeRate, othersLine,
   primaryControl, progressFraction, progressLine, recentRate, refusalLine, sourceOf,
   sourceMatches, sourceTitle, statusLook, statusWords, summaryClass, timeLine,
+  STOP_SUGGESTION, suggestsStopping,
 } from "./jobsview.js";
 import {
   getToken, accountFor, authorize, forgetToken, revokeToken, SIGNIN_WORDS, signsIn,
@@ -6418,6 +6419,14 @@ function renderActivity(job) {
     `${summaryClass(job.status)} job-clamp text-xs${job.error_summary ? "" : " hidden"}`;
   renderProgress(job);
   renderQueue(job);
+  // THE SUGGESTION TO STOP (#1995), written only when it changes: the callout is an alert, and
+  // rewriting its words on every tick would have it spoken again.
+  const stop = $("act-stop");
+  const suggest = suggestsStopping(job);
+  if (stop.classList.contains("hidden") === suggest) {
+    $("act-stop-words").textContent = suggest ? STOP_SUGGESTION : "";
+    stop.classList.toggle("hidden", !suggest);
+  }
   $("act-counters").innerHTML = activityCounters(job).map(([k, v, title]) =>
     `<div class="kv"${title ? ` title="${esc(title)}"` : ""}>` +
     `<span>${esc(k)}</span><span class="tech">${esc(v)}</span></div>`).join("");
@@ -6447,6 +6456,10 @@ function activityCounters(job) {
     ["New or changed", fmtCount(c.releases_new)],
     ["Unchanged", fmtCount(c.releases_unchanged)],
     ["Errors", fmtCount(c.errors)],
+    // HOW MANY PAGES CAME BACK REFUSED WHOLE, the figure the suggestion leaves out, and only
+    // once there is one.
+    ...(Number(c.pages_refused) > 0 ? [["Pages refused", fmtCount(c.pages_refused),
+      "Pages on which every notice was refused; each notice is named in the log."]] : []),
   ] : [
     ["Sites done", `${job.progress.done} / ${job.progress.total}`],
     ["Requests", fmtCount(f.requests)],
@@ -9012,6 +9025,11 @@ function buildJobRow(ref) {
       <span class="text-xs muted" data-part="progress"></span>
     </div>
     <p class="job-full text-xs muted hidden" data-part="note"></p>
+    <div class="job-full admonition warning hidden" role="alert" aria-label="Warning" data-part="stop">
+      <span class="admonition-icon" aria-hidden="true">${icon("material-warning")}</span>
+      <div class="admonition-text"><p class="admonition-title"></p>
+        <p class="admonition-description" data-part="stopwords"></p></div>
+    </div>
     <div class="job-full text-xs hidden" data-part="failure">
       <span class="err job-clamp" data-part="error"></span>
       <button type="button" class="link text-xs" aria-expanded="false" data-part="logtoggle">View log</button>
@@ -9125,6 +9143,13 @@ function fillJobRow(row, job, { down = false } = {}) {
   const waiting = jobWaitingLine(job);
   jobsText(note, waiting);
   note.classList.toggle("hidden", !waiting);
+  // THE SUGGESTION TO STOP (#1995), on the row whose Pause and ⋮ Cancel stop it.
+  const stop = jobsPart(row, "stop");
+  const suggest = suggestsStopping(job);
+  if (stop.classList.contains("hidden") === suggest) {
+    jobsText(jobsPart(row, "stopwords"), suggest ? STOP_SUGGESTION : "");
+    stop.classList.toggle("hidden", !suggest);
+  }
 
   // THE FAILURE: two lines, then View log (his choice B). Its toggle opens the log here.
   const failure = jobsPart(row, "failure");
@@ -12809,6 +12834,13 @@ function wireDeferredControls() {
       }
     });
 
+  // TO THE JOB'S ROW ON JOBS, where Pause and Cancel are: the Schedules row's way there
+  // (#1631), narrowed to the crawl's source.
+  $("act-stop-open").addEventListener("click", () => {
+    const key = (state.job && (state.job.source_keys || [])[0]) || "";
+    showView("jobs");
+    jobsSetNarrowing({ term: key, statuses: new Set() });
+  });
   $("mini-view").addEventListener("click", () => {
     showView("run"); $("activity").scrollIntoView({ behavior: "smooth", block: "center" });
   });

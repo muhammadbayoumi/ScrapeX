@@ -487,6 +487,17 @@ a.card:hover {
   margin-block: 0.125rem;
 }
 
+/* ITS ACTIONS, in the vertical layout (Admonition.tsx@86c813ec:98-109): `flex flex-row gap-2`,
+   `mt-3 items-start`. A button takes its colour from what it does, not from the callout's
+   type (admonition.mdx@86c813ec, Buttons). */
+.admonition-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
+
 /* THE BUTTON IS SUPABASE'S AT ITS TINY DEFAULT (Button.tsx@86c813ec:192, #1430):
    SIZE_VARIANTS.tiny is `text-xs px-2.5 py-1 h-[26px]` (constants.ts@86c813ec:47, :54,
    :61, :96). text-xs is 0.75rem on a 1rem line, calc(1 / 0.75) (Tailwind 4.2.4
