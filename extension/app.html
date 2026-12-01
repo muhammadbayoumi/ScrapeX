@@ -253,12 +253,13 @@
              Sandwiched in the card, with a title, the words, and one action that shows the
              crawl in Jobs, where Pause and Cancel are. No live role: it is said once per crawl
              through #act-announce, so a view switch or a failed tick does not say it again. -->
-        <div class="admonition warning sandwiched hidden" id="act-stop" aria-label="Warning">
+        <div class="admonition warning sandwiched hidden" id="act-stop">
           <span class="admonition-icon" aria-hidden="true">
             <svg class="sx-icon"><use href="#material-warning"></use></svg>
           </span>
           <div class="admonition-text">
-            <p class="admonition-title" id="act-stop-title"></p>
+            <p class="admonition-title"><span class="visually-hidden">Warning: </span><span
+                id="act-stop-title"></span></p>
             <p class="admonition-description" id="act-stop-words"></p>
             <div class="admonition-actions">
               <button type="button" class="ghost" id="act-stop-open">Show in Jobs</button>

@@ -403,7 +403,7 @@ function showView(name, animate = true) {
     main.scrollTo({top: 0, behavior: reduceMotion.matches ? "auto" : "smooth"});
   }
   if (name === "database") loadDatabase();
-  if (name === "jobs") loadJobs();
+  if (name === "jobs") jobsPage.reading = loadJobs();
   if (name === "schedules") schedulesPage.loading = loadSchedulesPage({ sourcesToo: true });
   if (name === "data") loadDatasets();
   if (name === "sources") loadSources();
@@ -6437,8 +6437,9 @@ function stopCrawl(job) {
   const crawl = [job, ...(state.activeJobs || [])].find((each) => each && suggestsStopping(each));
   if (!crawl) return null;
   const key = (crawl.source_keys || [])[0] || "";
-  const source = (state.sources || []).find((s) => s.source_key === key);
-  return { crawl, key, domain: (source && sourceDomain(source.base_url)) || key };
+  const source = sourceOf(key, state.sources);
+  return { crawl, key, domain: (source && sourceDomain(source.base_url)) || key,
+           pages: Number(crawl.counters?.pages_refused) || 0 };
 }
 
 /** Said where he is, once per crawl: a hidden view speaks nowhere, so a crawl first seen
@@ -6447,7 +6448,17 @@ function sayStopOnce(crawl, view, node, words) {
   if (stopSaid.has(crawl.job_ref) || currentViewName() !== view) return;
   stopSaid.add(crawl.job_ref);
   node.dataset.said = "stop";
-  announceIn(node, `${STOP_TITLE}. ${words}`);
+  node.dataset.stopRef = crawl.job_ref;
+  announceIn(node, `Warning: ${STOP_TITLE}. ${words}`);
+}
+
+/** A said suggestion leaves with its callout: the region is visually hidden, not gone, and
+ *  a screen reader still reaches what it holds (#1074's rule). */
+function unsayStop(node, ref) {
+  if (node.dataset.said === "stop" && (!ref || node.dataset.stopRef === ref)) {
+    node.textContent = "";
+    node.dataset.said = "";
+  }
 }
 
 /** Activity's callout, written only when the crawl it is for changes; its words never change
@@ -6457,13 +6468,18 @@ function drawStopSuggestion(job) {
   const open = $("act-stop-open");
   const found = stopCrawl(job);
   const ref = found ? found.crawl.job_ref : "";
-  if (found) sayStopOnce(found.crawl, "run", $("act-announce"), stopWords(found.domain, "activity"));
-  if ((open.dataset.job || "") === ref) return;
+  const words = found ? stopWords(found.domain, found.pages, "activity") : "";
+  if (found) sayStopOnce(found.crawl, "run", $("act-announce"), words);
+  if ((open.dataset.job || "") === ref) {
+    if (found && $("act-stop-words").textContent !== words) $("act-stop-words").textContent = words;
+    return;
+  }
   const held = document.activeElement === open;
+  if (open.dataset.job) unsayStop($("act-announce"), open.dataset.job);
   open.dataset.job = ref;
   open.dataset.source = found ? found.key : "";
   $("act-stop-title").textContent = found ? STOP_TITLE : "";
-  $("act-stop-words").textContent = found ? stopWords(found.domain, "activity") : "";
+  $("act-stop-words").textContent = words;
   stop.classList.toggle("hidden", !found);
   if (held && !found) $("act-heading").focus({ preventScroll: true });
 }
@@ -6494,7 +6510,7 @@ function activityCounters(job) {
     ["Errors", fmtCount(c.errors)],
     // HOW MANY PAGES KEPT NO NOTICE, the figure the suggestion leaves out, and only once
     // there is one.
-    ...(Number(c.pages_refused) > 0 ? [["Pages with none kept", fmtCount(c.pages_refused),
+    ...(Number(c.pages_refused) > 0 ? [["Pages with no notice kept", fmtCount(c.pages_refused),
       "Pages on which no notice could be kept; each notice is named in the log."]] : []),
   ] : [
     ["Sites done", `${job.progress.done} / ${job.progress.total}`],
@@ -8705,6 +8721,8 @@ function jobsTake(jobs, seq, { history = false } = {}) {
  * (entry and a change in the active set, or a press and one), and an older answer
  * landing last would draw a finished job as still running.
  */
+/** Read the history and draw it. True when this read drew the list; false when it failed or a
+ *  newer read took its place, so a caller waiting on it knows whether the list is drawn. */
 async function loadJobs() {
   const seq = ++jobsReadSeq;
   const order = ++jobsReadOrder;
@@ -8713,13 +8731,13 @@ async function loadJobs() {
   try {
     payload = await api(`/api/jobs?limit=${JOBS_LIMIT + 1}`);
   } catch (error) {
-    if (seq !== jobsReadSeq) return;
+    if (seq !== jobsReadSeq) return false;
     jobsFailed("history", error);
-    return;
+    return false;
   }
-  if (seq !== jobsReadSeq) return;
+  if (seq !== jobsReadSeq) return false;
   await sourcesForJobNames();
-  if (seq !== jobsReadSeq) return;
+  if (seq !== jobsReadSeq) return false;
   const jobs = payload.jobs || [];
   jobsPage.bounded = jobs.length > JOBS_LIMIT;
   jobsTake(jobs.slice(0, JOBS_LIMIT), order, { history: true });
@@ -8730,6 +8748,7 @@ async function loadJobs() {
   // and it would otherwise leave a tick's "did not answer" up for up to 30 s.
   jobsPage.failure = null;
   renderJobs();
+  return true;
 }
 
 /** The tick answered (`pollJobOnce`), on any page: rows of the jobs it carries take its
@@ -8837,7 +8856,7 @@ function renderJobs() {
     // THE STOP SUGGESTION ON A ROW SHOWN, said here once per crawl (#1995).
     if (suggestsStopping(job) && !down) {
       const found = stopCrawl(job);
-      sayStopOnce(job, "jobs", $("jobs-announce"), stopWords(found.domain, "row"));
+      sayStopOnce(job, "jobs", $("jobs-announce"), stopWords(found.domain, found.pages, "row"));
     }
   }
 }
@@ -9066,9 +9085,10 @@ function buildJobRow(ref) {
       <span class="text-xs muted" data-part="progress"></span>
     </div>
     <p class="job-full text-xs muted hidden" data-part="note"></p>
-    <div class="admonition warning sandwiched hidden" aria-label="Warning" data-part="stop">
+    <div class="admonition warning sandwiched hidden" data-part="stop">
       <span class="admonition-icon" aria-hidden="true">${icon("material-warning")}</span>
-      <div class="admonition-text"><p class="admonition-title" data-part="stoptitle"></p>
+      <div class="admonition-text"><p class="admonition-title"><span
+        class="visually-hidden">Warning: </span><span data-part="stoptitle"></span></p>
         <p class="admonition-description" data-part="stopwords"></p></div>
     </div>
     <div class="job-full text-xs hidden" data-part="failure">
@@ -9188,11 +9208,12 @@ function fillJobRow(row, job, { down = false } = {}) {
   // engine is not answering, when the panel cannot know the crawl goes on and both are off.
   const stop = jobsPart(row, "stop");
   const suggest = suggestsStopping(job) && !down;
+  const found = suggest ? stopCrawl(job) : null;
+  jobsText(jobsPart(row, "stoptitle"), suggest ? STOP_TITLE : "");
+  jobsText(jobsPart(row, "stopwords"), suggest ? stopWords(found.domain, found.pages, "row") : "");
   if (stop.classList.contains("hidden") === suggest) {
-    const found = suggest ? stopCrawl(job) : null;
-    jobsText(jobsPart(row, "stoptitle"), suggest ? STOP_TITLE : "");
-    jobsText(jobsPart(row, "stopwords"), suggest ? stopWords(found.domain, "row") : "");
     stop.classList.toggle("hidden", !suggest);
+    if (!suggest) unsayStop($("jobs-announce"), ref);
   }
 
   // THE FAILURE: two lines, then View log (his choice B). Its toggle opens the log here.
@@ -12885,12 +12906,26 @@ function wireDeferredControls() {
   $("act-stop-open").addEventListener("click", async () => {
     const { job: ref, source: key } = $("act-stop-open").dataset;
     showView("jobs");
-    await loadJobs();
+    // WHERE FOCUS IS ONCE THE BUTTON HAS GONE WITH ITS VIEW: if he moves it, types, or leaves
+    // Jobs while the list is read, the answer changes nothing he did.
+    const mark = document.activeElement;
+    let reading;
+    let drew = false;
+    do { reading = jobsPage.reading; drew = await reading; } while (reading !== jobsPage.reading);
+    if (currentViewName() !== "jobs" || document.activeElement !== mark) return;
+    if (!drew) {
+      // NO LIST, NO COUNT: what Jobs says about the read stands, and focus goes to its Try again.
+      const retry = $("jobs-state").querySelector("button");
+      (retry || $("view-jobs")).focus({ preventScroll: true });
+      return;
+    }
     jobsSetNarrowing({ term: key || "", statuses: new Set() });
     const row = jobsPage.rows.get(ref);
-    if (!row) return;
-    const target = row.querySelector('[data-part="primary"]:not(.hidden) button') || row;
-    if (target === row) row.tabIndex = -1;
+    if (!row) { $("view-jobs").focus({ preventScroll: true }); return; }
+    // THE ROW'S PAUSE, else its ⋮: the Jobs page's own rule for a row whose action is gone
+    // (`fillJobRow`, "A JOB THAT ENDS UNDER HIS FOCUS").
+    const target = row.querySelector('[data-part="primary"]:not(.hidden) button')
+      || jobsPart(row, "kebab");
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: "nearest" });
   });

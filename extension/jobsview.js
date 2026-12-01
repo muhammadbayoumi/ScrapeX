@@ -52,12 +52,16 @@ const GOING_ON = new Set(["queued", "preparing", "running", "resuming"]);
 export const STOP_TITLE = "Notices may have changed shape";
 
 /** `where` is "activity", beside Show in Jobs, or "row", on the row whose Pause and menu
- *  stop it. True at every status `suggestsStopping` admits: queued, it will go on when it runs. */
-export function stopWords(domain, where) {
-  const first = `At least one page from ${domain} came back with no notice that could be kept.`;
-  return where === "row"
-    ? `${first} The crawl does not stop by itself. Pause it here, or cancel it from the row's menu.`
-    : `${first} The crawl does not stop by itself. Show it in Jobs to pause or cancel it.`;
+ *  stop it. THE COUNT IS IN THE WORDS: no live role reads them again when it moves (his
+ *  choice C3), and the figure belongs where he decides. "These pages do not stop the crawl"
+ *  is his ruling of 2026-10-25 (#1779) and holds at every status `suggestsStopping` admits;
+ *  the engine still pauses for a refusing site, fails, or completes, as any crawl does. */
+export function stopWords(domain, pages, where) {
+  const n = Number(pages) || 0;
+  const first = `${n === 1 ? "1 page" : `${n.toLocaleString()} pages`} from ${domain} came back `
+    + "with no notice that could be kept. These pages do not stop the crawl.";
+  return where === "row" ? `${first} Pause it here, or cancel it from the row's menu.`
+    : `${first} Show it in Jobs to pause or cancel it.`;
 }
 
 export function suggestsStopping(job) {
