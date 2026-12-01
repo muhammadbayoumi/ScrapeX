@@ -662,6 +662,34 @@ def test_a_deep_name_the_pinned_python_cannot_resolve_either_is_not_recorded(cap
     assert "COULD NOT CHECK: pip finds no wheel of greenlet for 3.14" in out
 
 
+@pytest.mark.parametrize("unmet, needs", [
+    ({("3.15", "greenlet"): "greenlet<4.0,>=3.1.1"}, {"playwright": ["greenlet<4.0,>=3.1.1"]}),
+    ({("3.15", "zstandard"): "zstandard>=0.22"}, {}),
+], ids=["deep", "top-level"])
+def test_pip_failing_for_the_pinned_python_without_naming_anything_is_not_a_verdict(
+        capsys, unmet, needs):
+    """Every question to the pinned Python ends as pip does when the index breaks mid-run.
+    An answer that names nothing clears nothing: read as "resolved", it would post a name
+    under the sentence that the pinned Python resolved it in the same run."""
+    fake = FakePip(unmet=unmet, needs=needs)
+
+    def pip(args):
+        if args[args.index("--python-version") + 1] == "3.14":
+            return 1, ("WARNING: Retrying (Retry(total=4)) after connection broken\n"
+                       "ERROR: Exception:\n"), None
+        return fake(args)
+
+    hub = FakeGitHub()
+
+    with pytest.raises(tool.CouldNotCheck, match="pip exited 1 without naming a requirement"):
+        tool.missing_wheels(ASKED, (3, 15), (3, 14), pip)
+    code, out = _main(capsys, ["--python", "3.15", "--issue", "1705"], pip, hub)
+
+    assert code == 2
+    assert hub.repos == [] and hub.posted == []
+    assert "COULD NOT CHECK: pip exited 1 without naming a requirement" in out
+
+
 def test_a_set_with_no_answer_only_as_a_whole_is_not_a_verdict():
     def pip(args):
         asked = [a for a in args if a in ASKED]
