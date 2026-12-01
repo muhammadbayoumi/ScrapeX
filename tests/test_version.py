@@ -432,17 +432,16 @@ def test_the_changelog_is_generated_and_not_stale():
 def test_the_changelog_cites_no_path_that_has_moved():
     """A repository path baked into the renderer's prose, re-emitted on every export.
 
-    `tests/test_the_documents_cite_what_they_claim.py` deliberately watches four
-    documents — the two live ones and the two skills — so code that WRITES a
-    document is outside it. And the staleness test above pins whatever the
+    `tests/test_the_documents_cite_what_they_claim.py` deliberately watches the
+    documents its `DOCUMENTS` names, so code that WRITES a document is outside it. And the staleness test above pins whatever the
     renderer emits byte-for-byte, so a moved path is not merely uncaught: it is
     enforced, and correcting the committed file alone fails the build.
     """
     from scrapex import cli
 
     # BY SUFFIX, NOT BY A LIST OF DIRECTORIES, which is how this repository
-    # already recognises a cited path -- `tests/test_the_documents_cite_what_they
-    # _claim.py:115`. An allow-list of top-level names approves in silence
+    # already recognises a cited path -- `CITATION` in `tests/test_the_documents_
+    # cite_what_they_claim.py`. An allow-list of top-level names approves in silence
     # everything outside it, and there are fifteen top-level directories here.
     # The lookbehind stops a match starting inside a longer path; a glob
     # (`extension/tests/*.test.mjs`) cannot match because `*` is outside the

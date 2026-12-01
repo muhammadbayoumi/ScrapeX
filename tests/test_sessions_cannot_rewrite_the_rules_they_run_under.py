@@ -370,7 +370,7 @@ WRITES = [
     "gh api graphql -f query='mutation{updateRepositoryRuleset(input:{repositoryRulesetId:\"RRS_1\",enforcement:DISABLED}){clientMutationId}}'",
     "gh api graphql -f query='mutation{createRepositoryRuleset(input:{sourceId:\"R_1\",name:\"loose\",enforcement:ACTIVE,rules:[]}){clientMutationId}}'",
     # The repository object itself, PATCH or DELETE, by name and by both of gh's
-    # placeholder spellings (`:owner/:repo` is the one .claude/skills/record-it
+    # placeholder spellings (`:owner/:repo` is the one the shared `record-it` skill
     # uses), bare, single-quoted (what gh's help asks PowerShell for around `{...}`)
     # or double-quoted, with the method flag before or after the path.
     "gh api -X DELETE repos/muhammadbayoumi/ScrapeX",
