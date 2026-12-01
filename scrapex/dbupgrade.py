@@ -274,7 +274,7 @@ def upgrade_what_is_only_behind(registry, report: dict) -> tuple[dict, Outcome]:
         # fails), so the copy below says it is not there rather than this saying
         # something about space.
         need = int(storage._size(path) * storage.FREE_SPACE_MARGIN)
-        free = storage.free_space(path.parent)
+        free, unread = storage.free_space_or_why(path.parent)
         if free < need:
             # IN THE DATABASE PAGE'S UNIT, AND NEVER READING AS ENOUGH: megabytes of
             # 1,048,576 bytes to one decimal, as `fmtMegabytes` prints the size rows
@@ -282,6 +282,16 @@ def upgrade_what_is_only_behind(registry, report: dict) -> tuple[dict, Outcome]:
             # can never print as the same figure ("3.0 GB free ... needs about 3.0 GB").
             free_tenths = free * 10 // 1048576
             need_tenths = -(-need * 10 // 1048576)
+            if unread:
+                # A DRIVE THAT CANNOT BE ASKED HAS NO FIGURE TO PRINT (#2057): its 0 is
+                # what keeps this refusing, not a measurement, and freeing space is not
+                # the remedy for a folder that cannot be read.
+                return report, Outcome(refused=(
+                    f"the {state['kind']} database is behind, but ScrapeX could not read "
+                    f"how much space is free in {path.parent} ({unread}), and the copy "
+                    f"taken before an upgrade needs about {need_tenths / 10:.1f} MB, so "
+                    "it was not upgraded. Check that the drive is connected and that "
+                    "folder can be opened, then upgrade again"), backups=tuple(backups))
             return report, Outcome(refused=(
                 f"the {state['kind']} database is behind, but {path.parent} has "
                 f"{free_tenths / 10:.1f} MB free and the copy taken before an upgrade "
