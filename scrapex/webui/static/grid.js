@@ -2569,7 +2569,8 @@
       {key: "price", label: "Price history", icon: "material-trending-up"},
       // The moved price facts (#1835) have a section of their own, so no card History
       // already draws gives up height to them. The sprite's symbol, until #1057 moves the
-      // product to Lucide (docs/DESIGN-SYSTEM.md, §0 item 6).
+      // product to Lucide (docs/DESIGN-SYSTEM.md, Principles, item 6). The column menu's
+      // auto-fit and expand-all items draw it too; #1057 gives a range its own glyph.
       {key: "range", label: "Price range", icon: "material-unfold-more"},
       {key: "changes", label: "Changes", icon: "material-history"},
       {key: "observations", label: "Observations", icon: "material-schedule"},
@@ -2725,15 +2726,22 @@
     // content throughout: names as text, URLs linked only when they parse.
     //
     // Fields that left the table are shown on the card instead, so nothing is ever lost
-    // by tidying the grid: hide moves a field into the details, show moves it back. A
-    // field with no value is left out, so a card never lists a blank.
-    const moved = (payload.moved_to_details || []).filter((column) =>
-      openOfferRow && text(openOfferRow[column.key]) !== "");
+    // by tidying the grid: hide moves a field into the details, show moves it back. Each
+    // one is listed, and an offer without it reads "—" where its table cell would be
+    // blank: Studio's read-only record lists every property and marks an empty one
+    // (UserOverview.tsx@86c813ec:485-505). The engine sends only the columns this source
+    // fills on some row (column_presence), so no line lists a fact the shop never states.
+    const hasValue = (column) => text(openOfferRow[column.key]).trim() !== "";
+    const movedColumns = openOfferRow ? (payload.moved_to_details || []) : [];
     // A moved column whose key the record also holds as a detail is one fact in two
     // places (SIKA's stock count). The column is the one shown: it is the latest
     // observation, and the stored detail can be older, reading 7 where the shop now
-    // states 0 (#100).
-    const movedKeys = new Set(moved.map((column) => column.key));
+    // states 0 (#100). Where the column is blank and the detail is not, the detail shows
+    // instead, so the card never reads "—" over a fact the record holds.
+    const detailCodes = new Set(details.filter((d) => text(d.value).trim() !== "")
+      .map((d) => d.code));
+    const moved = movedColumns.filter((column) => hasValue(column) || !detailCodes.has(column.key));
+    const movedKeys = new Set(moved.filter(hasValue).map((column) => column.key));
     if (details.length) {
       const groups = new Map();
       details.forEach((d) => {
@@ -2819,8 +2827,9 @@
     // The moved fields he sent to the card have a section of their own (#1835).
     const movedCard = (title, columns, sections, key) => {
       if (!columns.length) return;
-      // A card that joins others in a section takes only the height its rows need, so
-      // the card already there keeps the rest; alone, it fills its section like any other.
+      // A card that joins others in a section takes the height its rows need, up to the
+      // equal share every card there has, so the card already there keeps the rest and
+      // never loses its own rows (#1828). Alone, it fills its section like any other.
       const box = card(title, sections.get(key).length ? "record-card-fit" : "");
       cardBody(box).appendChild(specList(columns.map((column) => ({
         label: column.label || column.key,
@@ -2829,7 +2838,7 @@
         value: PRICE_FACTS.has(column.key)
           ? money(openOfferRow[column.key], openOfferRow.currency,
                   basisOf(openOfferRow, offer)).textContent
-          : text(openOfferRow[column.key]),
+          : (hasValue(column) ? text(openOfferRow[column.key]) : "—"),
       }))));
       sections.get(key).push(box);
     };
@@ -2902,7 +2911,7 @@
       // (card.tsx@86c813ec:56-65) as Studio's table uses it
       // (PlatformWebhooksEndpointDetails.tsx@86c813ec:359-363).
       if ((data.observations_total || 0) > observations.length) {
-        recorded.appendChild(el("footer", "record-card-foot muted",
+        recorded.appendChild(el("footer", "record-card-foot",
           `Showing the latest ${observations.length} of ${data.observations_total} observations`));
       }
       historySections.get("observations").push(recorded);

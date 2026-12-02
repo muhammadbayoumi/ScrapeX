@@ -978,7 +978,13 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
         # gated apart or one source shows a column of nothing.
         "       COUNT(NULLIF(TRIM(COALESCE(sp.brand_ar,'')),'')), "
         # Appended LAST again: 11 of 12 price tables drew an empty Display method.
-        "       COUNT(NULLIF(TRIM(COALESCE(sp.display_method,'')),'')) "
+        "       COUNT(NULLIF(TRIM(COALESCE(sp.display_method,'')),'')), "
+        # Appended LAST again: the minimum and the increment are blank on every
+        # row of 12 of the 13 price sources, the stock count on 10. The card
+        # lists each moved column the source fills on some row, so one it never
+        # fills would be a line of "—" on every offer (#1828).
+        "       COUNT(so.minimum_quantity), COUNT(so.quantity_increment), "
+        "       COUNT(po.stock_quantity) "
         f"{_LATEST_PER_OFFER}", (source_key,)).fetchone()
     present = {key for key, _ in BROWSE_COLUMNS}
     for column, count in (("variant_ar", row[0]), ("sku", row[1]),
@@ -988,7 +994,10 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
                           ("discount_pct", row[7]),
                           ("product_name", row[9]), ("variant", row[10]),
                           ("product_name_ar", row[11]), ("brand_ar", row[12]),
-                          ("display_method", row[13])):
+                          ("display_method", row[13]),
+                          ("minimum_quantity", row[14]),
+                          ("quantity_increment", row[15]),
+                          ("stock_quantity", row[16])):
         if not count:
             present.discard(column)
     # USD est. exists to make many currencies RANKABLE in one column. A source
@@ -1039,8 +1048,6 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
     if not depth:
         present.discard("category")
         present.discard("category_leaf")
-    if not depth_ar:
-        present.discard("category_leaf_ar")
     for level in range(1, CATEGORY_LEVELS + 1):
         if depth < level or (level == 1 and depth < 2):
             # L1 alone would duplicate Category exactly; the split only earns
@@ -1053,6 +1060,12 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
     # side would cost SAMEHGABRIEL the only classification column it has.
     if not details[1] and not depth_ar:
         present.discard("category_ar")
+        # The row reads the Arabic leaf from the same path-or-labels value
+        # (table_payload: _category_leaf(r[26] or r[24])), so the two are drawn
+        # together. Gated on the path alone, SAMEHGABRIEL's filled leaf column,
+        # 108 of 108 rows, went undrawn (#1828). The export reads the path alone
+        # and leaves those cells blank: #2107.
+        present.discard("category_leaf_ar")
     for level in range(1, CATEGORY_LEVELS + 1):
         if depth_ar < level or (level == 1 and depth_ar < 2):
             present.discard(f"category_l{level}_ar")
