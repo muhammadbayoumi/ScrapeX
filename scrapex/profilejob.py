@@ -48,9 +48,11 @@ the pool is a separate change with its own measurement, and this one is a door.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from contextlib import nullcontext
+from typing import NamedTuple
 
 from . import capture, contractors, directories, directoryjob, sightings, source_settings
 from .connectors.base import CrawlBlocked
@@ -71,6 +73,13 @@ JOB_KIND = "profile_crawl"
 #: written against a local and the monkeypatch did nothing -- five of six beats were
 #: silently throttled and the guard passed.
 BEAT_EVERY_PAGES = 5
+
+
+#: What every stored profile URL contains, so a scan of the snapshots can skip the rest
+#: before matching exact URLs from `MuqawilPageSource.profile_urls`. A narrowing, never
+#: the match: `still_to_fetch` and `profile_pages_to_read` test each URL against the
+#: builder's own.
+_PROFILE_PATH = "/contractors/"
 
 
 class NothingToFetch(LookupError):
@@ -175,11 +184,110 @@ def still_to_fetch(conn: sqlite3.Connection, directory: directories.Directory,
     source = MuqawilPageSource(last_page=1)
     stored = {row[0] for row in conn.execute(
         "SELECT DISTINCT source_url FROM generic_page_snapshot "
-        " WHERE instr(source_url, ?) > 0", ("/contractors/",))}
+        " WHERE instr(source_url, ?) > 0", (_PROFILE_PATH,))}
     return tuple(
         one for one in ids
         if not all(url in stored
                    for url in source.profile_urls(directory.base_url, one)))
+
+
+class ProfilePagesToRead(NamedTuple):
+    """The contractors the card counts as owed a reading, as the press can take them."""
+
+    #: Run -> the contractors read from it, by id.
+    by_run: dict[str, tuple[str, ...]]
+    #: Every page on disk, but no one run holds them all, so no press can pair them.
+    unpaired: tuple[str, ...]
+
+
+def profile_pages_to_read(conn: sqlite3.Connection,
+                          directory: directories.Directory) -> ProfilePagesToRead:
+    """Every contractor with no profile row whose pages are all on disk, grouped under
+    the run each one is read from.
+
+    THE CARD COUNTS THESE AS OWED A READING, AND NO PRESS COULD READ SOME OF THEM. They are
+    `missing_profile_ids` less `still_to_fetch`: the same two calls the card's "Interpret
+    stored pages · N contractors have a profile page on disk and no row yet" is drawn from
+    (`webui/app.py`, `_work_waiting`). But the press reads RUNS, and
+    `datasetjob.runs_holding_pages` knows only a job's `job-` ref. Measured on his warehouse
+    2026-12-01: 20033514 and 20056814 have both halves stored only under `gap-2026-08-23`, a
+    command-line run from before jobs existed. His two presses on 2026-10-25 each read one
+    unrelated page pair and finished green, the line stayed, and Fetch skipped them because
+    their pages are on disk.
+
+    A RUN HOLDING EVERY LOCALE, because `contractors._pairs` reads one run's snapshots and a
+    pair is its two halves. Of those, the run holding the contractor's newest ENGLISH
+    reading, by `captured_at` and then `page_snapshot_id`:
+    - ENGLISH, because that page is the record's evidence. `approve` hands it to
+      `approve_candidate`, and #1178 dates the record by its `captured_at`
+      (`extract/service.py`, `NOT_OLDER_THAN_CURRENT_SQL`), so one rule decides "newest".
+      Ranked on either half, a resume that fetched only a run's missing Arabic page made
+      that run win with an English page months older than another run's.
+    - `captured_at`, because a merge breaks the id order: `warehousemerge` inserts the other
+      machine's `captured_at` verbatim under fresh local ids, so the highest id can be the
+      oldest capture (`last_evidence_captured_at` says the same).
+    - The id breaks a tie only, `captured_at` having one-second resolution.
+
+    WHERE NO ONE RUN HOLDS EVERY LOCALE, THE CONTRACTOR IS `unpaired`, NOT READ. The card
+    still counts it -- `still_to_fetch` accepts halves stored anywhere -- but `_pairs` can
+    never pair halves from two runs: reading the newest run anyway made every press either
+    log a false refusal or finish green with the contractor still owed. The caller names
+    them instead. A page under no run counts the same way, since `_pairs` matches a ref and
+    none matches NULL; 0 of his 76,532 stored profile pages have none.
+    """
+    rowless = missing_profile_ids(conn, directory)
+    fetch = set(still_to_fetch(conn, directory, rowless))
+    on_disk = [one for one in rowless if one not in fetch]
+    if not on_disk:
+        return ProfilePagesToRead({}, ())
+    source = MuqawilPageSource(last_page=1)
+    urls_of = {one: set(source.profile_urls(directory.base_url, one)) for one in on_disk}
+    owner = {url: one for one, urls in urls_of.items() for url in urls}
+    # THE LOCALE AS `_pairs` READS IT, from the directory, and "en" as `approve` names it.
+    english: set[str] = set()
+    for url in owner:
+        paired = directory.locale_pairing(url)
+        if paired is not None and paired[1] == "en":
+            english.add(url)
+    # contractor -> run -> (its URLs that run holds, the run's snapshots of its English page)
+    held: dict[str, dict[str, tuple[set[str], list[int]]]] = {}
+    for url, ref, snapshot in conn.execute(
+            "SELECT source_url, crawl_run_ref, page_snapshot_id FROM generic_page_snapshot "
+            " WHERE instr(source_url, ?) > 0 AND crawl_run_ref IS NOT NULL",
+            (_PROFILE_PATH,)):
+        one = owner.get(url)
+        if one is None:
+            continue
+        urls, snapshots = held.setdefault(one, {}).setdefault(ref, (set(), []))
+        urls.add(url)
+        if url in english:
+            snapshots.append(int(snapshot))
+    complete = {one: {ref: snapshots for ref, (urls, snapshots) in runs.items()
+                      if urls >= urls_of[one]}
+                for one, runs in held.items()}
+    # `captured_at` ONLY FOR THESE IDS, ON THE COVERING INDEX. Read in the scan above it
+    # would leave `idx_snapshot_run_url` for every profile row and its compressed body; the
+    # `INDEXED BY` raises rather than quietly paying that if the index is ever dropped.
+    # ONE PARAMETER, so no count of ids can pass SQLite's limit on variables.
+    wanted = [snapshot for runs in complete.values() for snapshots in runs.values()
+              for snapshot in snapshots]
+    captured = dict(conn.execute(
+        "SELECT page_snapshot_id, captured_at FROM generic_page_snapshot "
+        "INDEXED BY ix_generic_page_snapshot_page "
+        " WHERE page_snapshot_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(wanted),))) if wanted else {}
+    placed: dict[str, list[str]] = {}
+    unpaired: list[str] = []
+    for one in on_disk:
+        runs = complete.get(one)
+        if not runs:
+            unpaired.append(one)
+            continue
+        pick = max(runs, key=lambda ref: max((captured[snapshot], snapshot)
+                                             for snapshot in runs[ref]))
+        placed.setdefault(pick, []).append(one)
+    return ProfilePagesToRead({ref: tuple(ids) for ref, ids in placed.items()},
+                              tuple(unpaired))
 
 
 def run_profile_crawl_job_once(conn: sqlite3.Connection, job_ref: str,

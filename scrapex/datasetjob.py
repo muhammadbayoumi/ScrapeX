@@ -443,6 +443,30 @@ def run_dataset_interpret_job_once(conn: sqlite3.Connection, job_ref: str,
             plan.append(newest)
             rereads_newest = newest
 
+    # AND THE CONTRACTORS THE CARD SAYS ARE OWED A READING, BY ID, wherever their pages
+    # are. The card offers this press for "N contractors have a profile page on disk and
+    # no row yet", and the walk above reads only `job-` runs: on his warehouse two such
+    # contractors' pages sit under `gap-2026-08-23`, a command-line run, so every press
+    # read something else and the line never moved (`profilejob.profile_pages_to_read`
+    # has the measurement). A run this walk already reads is left to it, so no page pair
+    # is read twice in one press. NOT FOR A CALLER NAMING ITS RUN, which asked for that
+    # run and nothing else.
+    #
+    # AND THE ONES NO ONE RUN HOLDS EVERY PAGE OF ARE NAMED, NOT READ: the card counts them,
+    # `_pairs` cannot pair halves from two runs, and each press says so.
+    #
+    # IMPORTED HERE, NOT AT THE TOP: `profilejob` imports `directoryjob`, which imports
+    # this module, so a top-level import would close the circle.
+    by_id: dict[str, tuple[str, ...]] = {}
+    unpaired: tuple[str, ...] = ()
+    if not asked and directory.profiles is not None:
+        from . import profilejob
+        walked_refs = {ref for ref, _rows in plan}
+        to_read = profilejob.profile_pages_to_read(conn, directory)
+        by_id = {ref: ids for ref, ids in to_read.by_run.items()
+                 if ref not in walked_refs}
+        unpaired = to_read.unpaired
+
     run_ref = plan[0][0]
     pages = sum(one[1] for one in plan)
 
@@ -481,6 +505,25 @@ def run_dataset_interpret_job_once(conn: sqlite3.Connection, job_ref: str,
             f"{rereads_newest[0]} was already interpreted and is read again: the newest "
             "run is read on every press, so a corrected parser reaches its pages",
             source_key=source_key)
+    if by_id:
+        # AFTER THE OPENING LINE, which counts the walk's runs and readings: a read by id
+        # is neither, and appending it first would have that line call it the oldest run.
+        jobs.append_log(
+            conn, job["job_id"],
+            f"{sum(len(ids) for ids in by_id.values()):,} contractor(s) have a profile "
+            "page on disk and no row yet, in run(s) this walk does not read, so their "
+            "pages are read by id: "
+            + ", ".join(f"{ref} ({len(ids):,})" for ref, ids in by_id.items()),
+            source_key=source_key)
+        plan.extend((ref, 0) for ref in by_id)
+    if unpaired:
+        jobs.append_log(
+            conn, job["job_id"],
+            f"{len(unpaired):,} contractor(s) have a profile page on disk and no row yet, "
+            "but no one run holds every page of theirs, and a page pair is read from one "
+            "run, so no press can read them: " + ", ".join(unpaired[:20])
+            + (f" and {len(unpaired) - 20:,} more" if len(unpaired) > 20 else ""),
+            level=LogLevel.WARNING, source_key=source_key)
     conn.commit()
 
     done = {"pairs": 0, "total": 0}
@@ -571,6 +614,7 @@ def run_dataset_interpret_job_once(conn: sqlite3.Connection, job_ref: str,
         try:
             with contractors.lines_go_to(note):
                 result = contractors.approve(conn, directory, ref,
+                                             ids=by_id.get(ref, ()),
                                              between_pages=page_closed)
         except contractors.CrawlStopped:
             # NOT AN ERROR, AND NOT SILENT EITHER. `page_closed` has already written the
@@ -607,7 +651,13 @@ def run_dataset_interpret_job_once(conn: sqlite3.Connection, job_ref: str,
         # reads the same stored page, so a page the site has since repaired is no reason.
         # The repair is stored by a later crawl under that crawl's own run, which is
         # unread until a walk reads it (`_pairs` reads one run's snapshots).
-        if refused_here:
+        #
+        # A READ BY ID IS NEVER A RUN READ: it read the named contractors and none of the
+        # run's other pages. Its refusals are already said by `approve` and counted in the
+        # ending; the warning below would call them a share of the whole run's pairs.
+        if ref in by_id:
+            pass
+        elif refused_here:
             jobs.append_log(
                 conn, job["job_id"],
                 f"{ref} is not recorded as read, because {refused_here:,} of its "
