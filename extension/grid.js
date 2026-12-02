@@ -2567,6 +2567,10 @@
     ];
     const HISTORY_SECTIONS = [
       {key: "price", label: "Price history", icon: "material-trending-up"},
+      // The moved price facts (#1835) have a section of their own, so no card History
+      // already draws gives up height to them. The sprite's symbol, until #1057 moves the
+      // product to Lucide (docs/DESIGN-SYSTEM.md, §0 item 6).
+      {key: "range", label: "Price range", icon: "material-unfold-more"},
       {key: "changes", label: "Changes", icon: "material-history"},
       {key: "observations", label: "Observations", icon: "material-schedule"},
     ];
@@ -2815,7 +2819,9 @@
     // The moved fields he sent to the card have a section of their own (#1835).
     const movedCard = (title, columns, sections, key) => {
       if (!columns.length) return;
-      const box = card(title);
+      // A card that joins others in a section takes only the height its rows need, so
+      // the card already there keeps the rest; alone, it fills its section like any other.
+      const box = card(title, sections.get(key).length ? "record-card-fit" : "");
       cardBody(box).appendChild(specList(columns.map((column) => ({
         label: column.label || column.key,
         // The same money() Price changes prints, unit and all. The table's own cells for
@@ -2833,7 +2839,7 @@
     const movedTo = (section) => moved.filter((column) =>
       (CARD_SECTIONS.has(column.section) ? column.section : "") === section);
     movedCard("This offer", movedTo("Store"), detailSections, "store");
-    movedCard("Price range", movedTo("History"), historySections, "price");
+    movedCard("Price range", movedTo("History"), historySections, "range");
     movedCard("Moved out of the table", movedTo(""), detailSections, "specifications");
 
     // The change-only timeline: the first price and each REAL move.
@@ -2891,11 +2897,12 @@
           money(o.price, o.currency, basisOf(offer)),
           o.provenance === "reported" ? "reported by the source" : "observed by a crawl",
         ])));
-      // The list is bounded and the count is not, so the list says so, under it and
-      // naming what it counts, as Studio's table footer does
-      // (PlatformWebhooksEndpointDetails.tsx@86c813ec:361).
+      // The list is bounded and the count is not, so the card says so in its footer,
+      // outside the scrolling body, naming what it counts: Supabase's CardFooter
+      // (card.tsx@86c813ec:56-65) as Studio's table uses it
+      // (PlatformWebhooksEndpointDetails.tsx@86c813ec:359-363).
       if ((data.observations_total || 0) > observations.length) {
-        recordedBody.appendChild(el("p", "muted",
+        recorded.appendChild(el("footer", "record-card-foot muted",
           `Showing the latest ${observations.length} of ${data.observations_total} observations`));
       }
       historySections.get("observations").push(recorded);

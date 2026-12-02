@@ -1671,6 +1671,16 @@
   min-height: 0;
   grid-column: 1 / -1;
 }
+/* A short list of facts that joins a section's card takes only the height its rows
+   need, and still shrinks and scrolls when the section is shorter, so the card already
+   there keeps the rest instead of an equal half (#1828). */
+.record-inspector-content .record-card.record-card-fit {
+  flex: 0 1 auto;
+}
+/* The footer stays put under the scrolling body, as the head stays above it. */
+.record-inspector-content .record-card-foot {
+  flex: 0 0 auto;
+}
 
 /* One section shell for every inspector tab: card titles stay fixed while
    prose, specifications, store facts, files and history scroll inside the
@@ -1733,6 +1743,11 @@
 /* Pictures, prose and the price tables are read across, not beside: they take
    the whole row however many columns the grid happens to have. */
 .record-card-wide { grid-column: 1 / -1; }
+/* Supabase's CardFooter (card.tsx@86c813ec:56-65): a line under the card's content. The
+   head's own spacing mirrors it, so no new value. */
+.record-card-foot {
+  margin-top: var(--sp-3);
+}
 .record-card-head {
   display: flex;
   align-items: center;
