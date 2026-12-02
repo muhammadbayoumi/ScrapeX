@@ -241,7 +241,12 @@ def set_visibility(conn: sqlite3.Connection, source_key: str, field_key: str,
     """Hide/show a column. This is a VIEW operation — the column keeps receiving
     updates while hidden, which is exactly why it is not a delete."""
     if field_key in COLUMNS_ON_THE_CARD:
+        # A card column's place is its promotion alone. Hiding it sends it back to the
+        # card, which the current-view export keeps, so is_hidden stays 0 both ways:
+        # writing both made a move to the table and back a different stored state from
+        # never moving it, and that export dropped the column (#1828's round-3 review).
         set_promotion(conn, source_key, COLUMN_PREFIX + field_key, not hidden)
+        hidden = False
     cur = conn.execute(
         "UPDATE dataset_field SET is_hidden = ? WHERE source_key = ? AND field_key = ?",
         (1 if hidden else 0, source_key, field_key))

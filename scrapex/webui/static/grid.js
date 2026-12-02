@@ -2726,9 +2726,9 @@
     const moved = (payload.moved_to_details || []).filter((column) =>
       openOfferRow && text(openOfferRow[column.key]) !== "");
     // A moved column whose key the record also holds as a detail is one fact in two
-    // places (SIKA's stock count, on 84 of its 94 rows). The column is the one shown: it
-    // is the latest observation, and on 5 of those rows the stored detail is older and
-    // reads 7 where the shop now states 0.
+    // places (SIKA's stock count). The column is the one shown: it is the latest
+    // observation, and the stored detail can be older, reading 7 where the shop now
+    // states 0 (#100).
     const movedKeys = new Set(moved.map((column) => column.key));
     if (details.length) {
       const groups = new Map();
@@ -2819,7 +2819,7 @@
       cardBody(box).appendChild(specList(columns.map((column) => ({
         label: column.label || column.key,
         // The same money() Price changes prints, unit and all. The table's own cells for
-        // these columns format them apart (#1828's re-check), an issue of its own.
+        // these columns format them apart: #2002.
         value: PRICE_FACTS.has(column.key)
           ? money(openOfferRow[column.key], openOfferRow.currency,
                   basisOf(openOfferRow, offer)).textContent
@@ -2827,7 +2827,11 @@
       }))));
       sections.get(key).push(box);
     };
-    const movedTo = (section) => moved.filter((column) => column.section === section);
+    // A column that names no card section (an older engine, the dataset producer) lands
+    // in the general card, never nowhere: movedKeys has already hidden its detail.
+    const CARD_SECTIONS = new Set(["Store", "History"]);
+    const movedTo = (section) => moved.filter((column) =>
+      (CARD_SECTIONS.has(column.section) ? column.section : "") === section);
     movedCard("This offer", movedTo("Store"), detailSections, "store");
     movedCard("Price range", movedTo("History"), historySections, "price");
     movedCard("Moved out of the table", movedTo(""), detailSections, "specifications");
@@ -2876,11 +2880,6 @@
     if (observations.length) {
       const recorded = card("What was recorded", "record-card-wide");
       const recordedBody = cardBody(recorded);
-      // The list is bounded and the count beside it is not, so the list says so.
-      if ((data.observations_total || 0) > observations.length) {
-        recordedBody.appendChild(el("p", "muted",
-          `Showing the latest ${observations.length} of ${data.observations_total}.`));
-      }
       recordedBody.appendChild(miniTable(
         ["Date", "Price", "Where it came from"],
         observations.map((o) => [
@@ -2892,6 +2891,13 @@
           money(o.price, o.currency, basisOf(offer)),
           o.provenance === "reported" ? "reported by the source" : "observed by a crawl",
         ])));
+      // The list is bounded and the count is not, so the list says so, under it and
+      // naming what it counts, as Studio's table footer does
+      // (PlatformWebhooksEndpointDetails.tsx@86c813ec:361).
+      if ((data.observations_total || 0) > observations.length) {
+        recordedBody.appendChild(el("p", "muted",
+          `Showing the latest ${observations.length} of ${data.observations_total} observations`));
+      }
       historySections.get("observations").push(recorded);
     }
 
