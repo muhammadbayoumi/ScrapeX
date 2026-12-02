@@ -151,6 +151,15 @@ def _profile_rows(conn, contractor_id: str) -> int:
         (contractor_id,)).fetchone()[0]
 
 
+def _profile_sources(conn, contractor_id: str) -> list[int]:
+    """The stored page each active profile row of this contractor was approved from."""
+    return [row[0] for row in conn.execute(
+        "SELECT r.source_snapshot_id FROM generic_record AS r JOIN dataset_definition AS d "
+        "  ON d.dataset_definition_id = r.dataset_definition_id "
+        " WHERE d.dataset_key = 'contractor_profiles' AND r.status = 'active' "
+        "   AND json_extract(r.data_json, '$.contractor_id') = ?", (contractor_id,))]
+
+
 def _levels(conn, job: dict) -> dict[str, str]:
     return {row["message"]: row["level"] for row in jobs.job_logs(conn, job["job_ref"])}
 
@@ -280,16 +289,57 @@ def test_the_newest_capture_wins_whichever_run_sorts_first(conn):
         MERGED_RUN: (GOOD,)}
 
 
-@pytest.mark.parametrize("first", ["en", "ar"])
-def test_a_runs_newest_reading_decides_not_its_first_or_last(conn, first):
-    """run-x stores one half early and the other late; run-a stores both in between. run-x
-    holds the newest reading, whichever half it stored last and whichever order the scan
-    meets them in."""
+@pytest.mark.parametrize(("first", "read"), [("en", "run-a"), ("ar", "run-x")])
+def test_a_run_is_dated_by_its_english_page(conn, first, read):
+    """#1178 DATES A RECORD BY ITS ENGLISH PAGE: `approve` hands that page to
+    `approve_candidate`, and `NOT_OLDER_THAN_CURRENT_SQL` compares its `captured_at`.
+    run-x stores one half on 08-01 and the other on 10-01; run-a stores both on 09-01.
+    run-x wins only when its English page is the 10-01 one."""
     last = "ar" if first == "en" else "en"
     _sight(conn, GOOD)
     _profile(conn, GOOD, "run-x", locales=(first,), at="2026-08-01T09:00:00Z")
     _profile(conn, GOOD, "run-a", at="2026-09-01T09:00:00Z")
     _profile(conn, GOOD, "run-x", locales=(last,), at="2026-10-01T09:00:00Z")
+
+    assert profilejob.profile_pages_to_read(conn, directories.get(SITE)).by_run == {
+        read: (GOOD,)}
+
+
+def test_a_resume_that_fetched_only_the_arabic_page_does_not_win(conn, monkeypatch):
+    """ONE MACHINE, NO MERGE, the ids rising with `captured_at`. dammam's English page is
+    the listing the site served on 08-21; gap holds the real pair from 11-15; a resume of
+    dammam fetched only its missing Arabic page on 11-20 (`details` skips what the run
+    already holds). Ranked on either half, dammam won: the listing was refused, the live
+    contractor was marked not served, and no row was made."""
+    directory = directories.get(SITE)
+    _sight(conn, GOOD)
+    _profile(conn, GOOD, MERGED_RUN, body="listing", locales=("en",),
+             at="2026-08-21T09:00:00Z")
+    _profile(conn, GOOD, CLI_RUN, at="2026-11-15T09:00:00Z")
+    _profile(conn, GOOD, MERGED_RUN, locales=("ar",), at="2026-11-20T09:00:00Z")
+
+    assert profilejob.profile_pages_to_read(conn, directory).by_run == {CLI_RUN: (GOOD,)}
+    job, calls, logged = _press(conn, monkeypatch)
+
+    assert calls == [(f"job-{CRAWL}", ()), (CLI_RUN, (GOOD,))], calls
+    english_url = next(iter(profilejob.MuqawilPageSource(last_page=1).profile_urls(
+        directory.base_url, GOOD)))
+    assert "/en/" in english_url
+    gap_english = conn.execute(
+        "SELECT page_snapshot_id FROM generic_page_snapshot "
+        " WHERE crawl_run_ref = ? AND source_url = ?", (CLI_RUN, english_url)).fetchone()[0]
+    assert _profile_sources(conn, GOOD) == [gap_english], logged
+    assert _unresolved(conn, GOOD) is None, "a live contractor was marked not served"
+    assert (job["status"], job["error_summary"]) == (JobStatus.COMPLETED.value, None), job
+
+
+def test_a_runs_newest_english_reading_decides_not_its_first(conn):
+    """run-x stored its English page twice, on 08-01 and again on 10-01; run-a stored the
+    pair on 09-01. run-x holds the newest English reading."""
+    _sight(conn, GOOD)
+    _profile(conn, GOOD, "run-x", at="2026-08-01T09:00:00Z")
+    _profile(conn, GOOD, "run-a", at="2026-09-01T09:00:00Z")
+    _profile(conn, GOOD, "run-x", locales=("en",), at="2026-10-01T09:00:00Z")
 
     assert profilejob.profile_pages_to_read(conn, directories.get(SITE)).by_run == {
         "run-x": (GOOD,)}

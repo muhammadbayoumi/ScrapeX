@@ -216,12 +216,17 @@ def profile_pages_to_read(conn: sqlite3.Connection,
     their pages are on disk.
 
     A RUN HOLDING EVERY LOCALE, because `contractors._pairs` reads one run's snapshots and a
-    pair is its two halves. Of those, the run holding the contractor's newest reading, by
-    `captured_at` and then `page_snapshot_id`, because a merge breaks the id order:
-    `warehousemerge` inserts the other machine's `captured_at` verbatim under fresh local
-    ids, so the highest id can be the oldest capture (`extract/service.py`,
-    `last_evidence_captured_at`, says the same). The id breaks a tie only, `captured_at`
-    having one-second resolution.
+    pair is its two halves. Of those, the run holding the contractor's newest ENGLISH
+    reading, by `captured_at` and then `page_snapshot_id`:
+    - ENGLISH, because that page is the record's evidence. `approve` hands it to
+      `approve_candidate`, and #1178 dates the record by its `captured_at`
+      (`extract/service.py`, `NOT_OLDER_THAN_CURRENT_SQL`), so one rule decides "newest".
+      Ranked on either half, a resume that fetched only a run's missing Arabic page made
+      that run win with an English page months older than another run's.
+    - `captured_at`, because a merge breaks the id order: `warehousemerge` inserts the other
+      machine's `captured_at` verbatim under fresh local ids, so the highest id can be the
+      oldest capture (`last_evidence_captured_at` says the same).
+    - The id breaks a tie only, `captured_at` having one-second resolution.
 
     WHERE NO ONE RUN HOLDS EVERY LOCALE, THE CONTRACTOR IS `unpaired`, NOT READ. The card
     still counts it -- `still_to_fetch` accepts halves stored anywhere -- but `_pairs` can
@@ -238,7 +243,13 @@ def profile_pages_to_read(conn: sqlite3.Connection,
     source = MuqawilPageSource(last_page=1)
     urls_of = {one: set(source.profile_urls(directory.base_url, one)) for one in on_disk}
     owner = {url: one for one, urls in urls_of.items() for url in urls}
-    # contractor -> run -> (its URLs that run holds, the run's snapshots of them)
+    # THE LOCALE AS `_pairs` READS IT, from the directory, and "en" as `approve` names it.
+    english: set[str] = set()
+    for url in owner:
+        paired = directory.locale_pairing(url)
+        if paired is not None and paired[1] == "en":
+            english.add(url)
+    # contractor -> run -> (its URLs that run holds, the run's snapshots of its English page)
     held: dict[str, dict[str, tuple[set[str], list[int]]]] = {}
     for url, ref, snapshot in conn.execute(
             "SELECT source_url, crawl_run_ref, page_snapshot_id FROM generic_page_snapshot "
@@ -249,7 +260,8 @@ def profile_pages_to_read(conn: sqlite3.Connection,
             continue
         urls, snapshots = held.setdefault(one, {}).setdefault(ref, (set(), []))
         urls.add(url)
-        snapshots.append(int(snapshot))
+        if url in english:
+            snapshots.append(int(snapshot))
     complete = {one: {ref: snapshots for ref, (urls, snapshots) in runs.items()
                       if urls >= urls_of[one]}
                 for one, runs in held.items()}
