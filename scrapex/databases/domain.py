@@ -266,10 +266,16 @@ def _utc_stamp() -> str:
 
 
 def _sqlite_connect(path: Path, *, create: bool) -> sqlite3.Connection:
-    if not create and not path.is_file():
-        raise DatabaseUnavailableError(
-            f"database not found at {path}; reconnect its storage and try again"
-        )
+    if not path.is_file():
+        from .. import storage  # lazily: storage imports this package
+
+        # NOT BESIDE A SWITCH THAT NEVER FINISHED (#2041), as `db.connect`: this is the
+        # creator `initialize` reaches -- `init-db` made the empty warehouse here that
+        # every other door refuses to, and once it existed nothing read the record.
+        said = storage.put_back_sentence(path)
+        if said or not create:
+            raise DatabaseUnavailableError(said or (
+                f"database not found at {path}; reconnect its storage and try again"))
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
@@ -384,6 +390,13 @@ class DomainDatabase(Generic[T]):
             finally:
                 conn.close()
 
+    def _where_it_went(self) -> str:
+        """The action for a missing file: the file a switch left beside it, by name."""
+        from .. import storage  # lazily: storage imports this package
+
+        return (storage.put_back_sentence(self.path)
+                or "Reconnect the storage containing this database, then retry.")
+
     def health(self, *, integrity: bool = True) -> DatabaseHealth:
         """What is wrong with this database, if anything.
 
@@ -410,8 +423,7 @@ class DomainDatabase(Generic[T]):
         """
         if not self.path.is_file():
             return DatabaseHealth(
-                self.kind, str(self.path), False, "Missing",
-                "Reconnect the storage containing this database, then retry.",
+                self.kind, str(self.path), False, "Missing", self._where_it_went(),
                 None, None, integrity_checked=integrity,
             )
         try:
@@ -550,38 +562,11 @@ class DomainDatabase(Generic[T]):
                 incoming.unlink(missing_ok=True)
         return target
 
-    def restore(self, backup_path: Path | str) -> Path:
-        backup = Path(backup_path)
-        check = self.__class__(backup).connect()
-        check.close()
-        incoming = self.path.with_suffix(self.path.suffix + ".restore-incoming")
-        displaced = self.path.with_name(
-            f"{self.path.stem}.replaced-{_utc_stamp()}{self.path.suffix}"
-        )
-        with legacy_db.write_lock(self.path):
-            try:
-                source = self.__class__(backup).connect()
-                try:
-                    destination = _sqlite_connect(incoming, create=True)
-                    try:
-                        source.backup(destination)
-                    finally:
-                        destination.close()
-                finally:
-                    source.close()
-                verified = self.__class__(incoming).connect()
-                verified.close()
-                try:
-                    os.replace(self.path, displaced)
-                    os.replace(incoming, self.path)
-                except Exception:
-                    if displaced.exists() and not self.path.exists():
-                        os.replace(displaced, self.path)
-                    raise
-            finally:
-                for suffix in ("", "-wal", "-shm"):
-                    Path(str(incoming) + suffix).unlink(missing_ok=True)
-        return displaced
+    # `restore` STOOD HERE, written for every kind of database, and it was a second
+    # restore beside the panel's: it demanded this build's exact schema, so it refused
+    # the backups the panel restores, and it left the old `-wal` beside the copy that
+    # took the file's name (#2035). The warehouse is the only kind left, so the one
+    # restore is `EngineDatabase.restore`, through `storage`.
 
     def _migrate(self, conn: sqlite3.Connection) -> list[int]:
         current = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -884,27 +869,7 @@ class DomainDatabase(Generic[T]):
                 )
 
     def _verify(self, conn: sqlite3.Connection) -> None:
-        app_id = int(conn.execute("PRAGMA application_id").fetchone()[0])
-        if app_id != self.application_id:
-            raise DatabaseKindError(
-                f"expected a {self.kind} database at {self.path}, but its application id "
-                f"is {app_id}; select the correct database and retry"
-            )
-        try:
-            row = conn.execute(
-                "SELECT value FROM scrapex_meta WHERE key = 'database_kind' LIMIT 1"
-            ).fetchone()
-        except sqlite3.DatabaseError as exc:
-            raise DatabaseKindError(
-                f"{self.path} has no ScrapeX database marker; select the correct "
-                f"{self.kind} database and retry"
-            ) from exc
-        if row is None or row[0] != self.kind:
-            actual = row[0] if row else "unmarked"
-            raise DatabaseKindError(
-                f"expected database kind {self.kind!r}, found {actual!r}; select the "
-                "correct database and retry"
-            )
+        self._verify_identity(conn)
         current = int(conn.execute("PRAGMA user_version").fetchone()[0])
         # WHICH DIRECTION, and this used to be a bare `!=`. Both mismatches raise
         # from here and their remedies are opposite: a database BEHIND this build
@@ -928,6 +893,34 @@ class DomainDatabase(Generic[T]):
                 "then retry"
             )
         self._verify_checksums(conn)
+
+    def _verify_identity(self, conn: sqlite3.Connection) -> None:
+        """This file is this kind of database: its application id and its marker.
+
+        Asked on its own by a restore, which accepts a file only behind this build's
+        schema and so cannot ask the rest of `_verify`.
+        """
+        app_id = int(conn.execute("PRAGMA application_id").fetchone()[0])
+        if app_id != self.application_id:
+            raise DatabaseKindError(
+                f"expected a {self.kind} database at {self.path}, but its application id "
+                f"is {app_id}; select the correct database and retry"
+            )
+        try:
+            row = conn.execute(
+                "SELECT value FROM scrapex_meta WHERE key = 'database_kind' LIMIT 1"
+            ).fetchone()
+        except sqlite3.DatabaseError as exc:
+            raise DatabaseKindError(
+                f"{self.path} has no ScrapeX database marker; select the correct "
+                f"{self.kind} database and retry"
+            ) from exc
+        if row is None or row[0] != self.kind:
+            actual = row[0] if row else "unmarked"
+            raise DatabaseKindError(
+                f"expected database kind {self.kind!r}, found {actual!r}; select the "
+                "correct database and retry"
+            )
 
     def _remove_new_database_files(self) -> None:
         for suffix in ("", "-wal", "-shm"):
@@ -968,6 +961,33 @@ class EngineDatabase(DomainDatabase[T]):
 
     def __init__(self, path: Path | str):
         super().__init__(path, _engine_plan())
+
+    def restore(self, backup_path: Path | str) -> Path | None:
+        """Put a backup in place, as the panel does. Returns where the old file was kept.
+
+        THE PANEL'S RULE AND THE PANEL'S SWITCH, NOT A SECOND RESTORE (#2035). This was
+        `DomainDatabase.restore`, which opened the backup with `connect()` -- demanding
+        this build's exact schema -- so `scrapex restore-database` refused the v26
+        bundle the panel's route restored, and it left the old `-wal` beside the copy
+        that took the file's name. `storage.put_in_place` is the route's own restore.
+
+        The kind is still asked first, and before anything moves: a file that is not an
+        engine database is refused here by its application id and marker, which the
+        route's health check does not read (#1683).
+        """
+        from .. import storage  # storage imports this package, so not at the top
+
+        backup = Path(backup_path)
+        if not backup.is_file():
+            raise DatabaseUnavailableError(
+                f"database not found at {backup}; reconnect its storage and try again")
+        probe = sqlite3.connect(str(backup))
+        try:
+            self.__class__(backup)._verify_identity(probe)
+        finally:
+            probe.close()
+        with legacy_db.write_lock(self.path):
+            return storage.put_in_place(self.path, backup)
 
     def _migrate(self, conn: sqlite3.Connection) -> list[int]:
         applied = super()._migrate(conn)
