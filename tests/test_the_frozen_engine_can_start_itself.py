@@ -286,23 +286,26 @@ NEW = r"C:\Users\Someone\Downloads\scrapex-engine (1).exe"
 ])
 def test_a_command_engine_command_wrote_is_read_back_as_the_copy_it_starts(
         monkeypatch, subcommand, rest):
-    """ONE FORMAT, WRITTEN BY `engine_command` AND READ BY `other_installed_copy`: the
-    Startup entry and the Scheduled Task both hold such a line, and a copy of the
-    installed engine reads which copy it starts -- a program whose name has a space and
-    brackets in it, as the second download's does."""
+    """ONE FORMAT, WRITTEN BY `engine_command` AND READ BY `installed_copy`: the Startup
+    entry and the Scheduled Task both hold such a line, and a copy of the installed
+    engine reads which copy it starts -- a program whose name has a space and brackets in
+    it, as the second download's does -- whether the line stands alone, sits in the
+    Startup entry's `cmd /c` as it did before #2110, or inside the pair of quotes it has
+    now. Whether that copy is this program is the caller's question (`runner()`)."""
     monkeypatch.setattr("sys.frozen", True, raising=False)
     monkeypatch.setattr("sys.executable", OLD)
     written = enginelaunch.engine_command(subcommand, *rest)
     monkeypatch.setattr("sys.executable", NEW)
 
-    assert enginelaunch.other_installed_copy(written, subcommand) == OLD
-    logged = rf'cmd /c {written} >> "C:\Users\Someone\.scrapex\engine.log" 2>&1'
-    assert enginelaunch.other_installed_copy(logged, subcommand) == OLD
-    assert enginelaunch.other_installed_copy(written, "export") is None, (
+    assert enginelaunch.installed_copy(written, subcommand) == OLD
+    log = r'"C:\Users\Someone\.scrapex\engine.log"'
+    for line in (f"cmd /c {written} >> {log} 2>&1", f'cmd /c "{written} >> {log} 2>&1"'):
+        assert enginelaunch.installed_copy(line, subcommand) == OLD, line
+    assert enginelaunch.installed_copy(written, "export") is None, (
         "a line that runs another subcommand was read as this one")
     monkeypatch.setattr("sys.executable", OLD)
-    assert enginelaunch.other_installed_copy(written, subcommand) is None, (
-        "this program's own line was read as another copy's")
+    assert enginelaunch.installed_copy(written, subcommand) == OLD, (
+        "this program's own line was not read as the copy it starts")
 
 
 def test_the_project_files_and_a_script_are_never_another_copy(monkeypatch):
@@ -314,12 +317,12 @@ def test_the_project_files_and_a_script_are_never_another_copy(monkeypatch):
     monkeypatch.setattr("sys.frozen", True, raising=False)
     monkeypatch.setattr("sys.executable", NEW)
 
-    assert enginelaunch.other_installed_copy(
+    assert enginelaunch.installed_copy(
         rf'cmd /c cd /d "C:\work" && {source}', "ui") is None
-    assert enginelaunch.other_installed_copy(
+    assert enginelaunch.installed_copy(
         r'"C:\work\start-engine.CMD" ui --port 8000', "ui") is None
-    assert enginelaunch.other_installed_copy("start the engine somehow", "ui") is None
-    assert enginelaunch.other_installed_copy("", "ui") is None
+    assert enginelaunch.installed_copy("start the engine somehow", "ui") is None
+    assert enginelaunch.installed_copy("", "ui") is None
 
 
 def test_only_a_copy_of_the_installed_engine_has_another_copy_to_take_over(monkeypatch):
@@ -331,7 +334,7 @@ def test_only_a_copy_of_the_installed_engine_has_another_copy_to_take_over(monke
     monkeypatch.setattr("sys.frozen", False, raising=False)
     monkeypatch.setattr("sys.executable", r"C:\work\.venv\Scripts\python.exe")
 
-    assert enginelaunch.other_installed_copy(written, "ui") is None
+    assert enginelaunch.installed_copy(written, "ui") is None
 
 
 def test_one_list_says_which_launchers_are_the_project_files(monkeypatch, tmp_path):
@@ -346,7 +349,7 @@ def test_one_list_says_which_launchers_are_the_project_files(monkeypatch, tmp_pa
 
     helper = nativehost.Registration(None, str(tmp_path / "start-host.ps1"), (), True)
     assert helper.starts_project_files is True, "Chrome's helper reads a list of its own"
-    assert enginelaunch.other_installed_copy(
+    assert enginelaunch.installed_copy(
         r'"C:\work\start-engine.ps1" ui --port 8000', "ui") is None
-    assert enginelaunch.other_installed_copy(
+    assert enginelaunch.installed_copy(
         r'"C:\work\start-engine.bat" ui --port 8000', "ui") == r"C:\work\start-engine.bat"

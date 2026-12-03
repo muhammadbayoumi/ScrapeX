@@ -275,10 +275,12 @@ def link_installed_engine(platform: str | None = None) -> tuple[str, Registratio
         linked    none worked, or the panel was missing from this program's own:
                   Chrome now starts this program for the panel
         moved     it started another copy of the installed engine: it starts this
-                  one now, and every extension it allowed is still allowed; Start
-                  with Windows and the Scheduled Task follow (`cli._link_chrome`)
+                  one now, and every extension it allowed is still allowed
         kept      it starts the project files, which are never moved by this
         already   it already starts this program for the panel; nothing written
+
+    After all but "kept", Start with Windows and the Scheduled Task follow this program
+    too (`cli._link_chrome`, #2111).
 
     MOVED, BECAUSE A DOWNLOAD LANDS BESIDE THE OLD FILE: Chrome uniquifies, so the
     next one is `scrapex-engine (1).exe`, which upgrades the warehouse on its way up,

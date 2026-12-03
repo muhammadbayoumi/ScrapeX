@@ -123,7 +123,7 @@ def machine(tmp_path, monkeypatch, tasks):
     registry = FakeRegistry()
     monkeypatch.setattr(nativehost, "_read_windows_registry", registry.read)
     monkeypatch.setattr(nativehost, "_write_windows_registry", registry.write)
-    # Start with Windows and its log, which a moved helper takes along (`autostart`).
+    # Start with Windows and its log, which follow the helper to this copy (`autostart`).
     monkeypatch.setenv("APPDATA", str(tmp_path / "AppData-Roaming"))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     return folder, registry
@@ -1033,10 +1033,11 @@ def _before(launcher: str) -> nativehost.Registration:
                                    (PANEL_EXTENSION_ID,), True)
 
 
-def _link_answers(monkeypatch, answer, *, startup=False, schedule=False,
+def _link_answers(monkeypatch, answer, *, startup=None, schedule=None,
                   record: list[str] | None = None) -> list[str]:
     """`_link_chrome` with what Chrome's helper, Start with Windows and the Scheduled Task
-    answer -- each a result or an exception -- and a record of which was asked."""
+    answer -- each a result or an exception; for the two entries "moved", "repaired" or
+    None for nothing written -- and a record of which was asked."""
     asked = record if record is not None else []
 
     def asks(name, result):
@@ -1059,17 +1060,19 @@ def _said(capsys) -> list[str]:
 
 def test_ui_links_the_helper_after_its_gate_and_just_before_it_serves(
         served, healthy, monkeypatch):
-    _link_answers(monkeypatch, ("linked", _before("x")), record=served.done)
+    _link_answers(monkeypatch, ("linked", _before("x")), startup="moved",
+                  record=served.done)
 
     code, said = served.run("--link-chrome")
 
     assert code == 0
-    assert served.done == ["app", "link", "serve"]
+    assert served.done == ["app", "link", "startup", "schedule", "serve"]
     heading = said.index("  Linking Chrome to this engine...")
     serving = next(i for i, line in enumerate(said) if line.startswith("ScrapeX UI → "))
     assert [line for line in said[heading:serving] if line.strip()] == [
         "  Linking Chrome to this engine...",
         "        done. The ScrapeX panel can now start this engine itself.",
+        "        Start with Windows now starts this copy too.",
         "        Once it is closed, Start engine in the ScrapeX panel starts it again.",
     ], "the link's lines are not the last thing said before the engine serves"
 
@@ -1163,7 +1166,7 @@ def test_a_helper_that_cannot_be_written_does_not_stop_the_engine(
 def test_one_that_cannot_follow_is_said_and_the_engine_still_starts(
         served, healthy, monkeypatch):
     _link_answers(monkeypatch, ("moved", _before(OLD)),
-                  startup=PermissionError("Access is denied"), schedule=True,
+                  startup=PermissionError("Access is denied"), schedule="moved",
                   record=served.done)
 
     code, said = served.run("--link-chrome")
@@ -1172,9 +1175,11 @@ def test_one_that_cannot_follow_is_said_and_the_engine_still_starts(
     assert served.done == ["app", "link", "startup", "schedule", "serve"]
     lines = [line.strip() for line in said if line.strip()]
     heading = lines.index("Linking Chrome to this engine...")
-    assert lines[heading + 1:heading + 3] == [
-        f"done. Chrome and the ScrapeX schedules task now start this copy, not {OLD}.",
+    assert lines[heading + 1:heading + 5] == [
+        f"done. Chrome now starts this copy, not {OLD}.",
         "could not move Start with Windows to this copy: PermissionError: Access is denied",
+        "The ScrapeX schedules task now starts this copy too.",
+        "Once it is closed, Start engine in the ScrapeX panel starts it again.",
     ]
 
 
@@ -1188,27 +1193,27 @@ SHIM = r"C:\Users\Someone\ScrapeX\scrapex-native-host.bat"
 SENTENCES = {
     "linked": "done. The ScrapeX panel can now start this engine itself.",
     "moved": f"done. Chrome now starts this copy, not {OLD}.",
-    "moved, Start with Windows too":
-        f"done. Chrome and Start with Windows now start this copy, not {OLD}.",
-    "moved, the schedule too":
-        f"done. Chrome and the ScrapeX schedules task now start this copy, not {OLD}.",
-    "moved, both too":
-        f"done. Chrome, Start with Windows and the ScrapeX schedules task now start this "
-        f"copy, not {OLD}.",
     "kept": f"left as it is: Chrome starts your project files ({SHIM}).",
     "already": "already linked to this copy.",
     "could not": "could not: PermissionError: Access is denied",
 }
 
 ARRANGED = {
-    "linked": (("linked", _before(OLD)), False, False),
-    "moved": (("moved", _before(OLD)), False, False),
-    "moved, Start with Windows too": (("moved", _before(OLD)), True, False),
-    "moved, the schedule too": (("moved", _before(OLD)), False, True),
-    "moved, both too": (("moved", _before(OLD)), True, True),
-    "kept": (("kept", _before(SHIM)), False, False),
-    "already": (("already", _before(OLD)), False, False),
-    "could not": (PermissionError("Access is denied"), False, False),
+    "linked": ("linked", _before(OLD)),
+    "moved": ("moved", _before(OLD)),
+    "kept": ("kept", _before(SHIM)),
+    "already": ("already", _before(OLD)),
+    "could not": PermissionError("Access is denied"),
+}
+
+#: What each entry that followed says, one line each: the outcome's line is about
+#: Chrome's helper alone, because Start with Windows or the task may have started a copy
+#: other than the one the helper did.
+FOLLOWED = {
+    "startup moved": "Start with Windows now starts this copy too.",
+    "startup repaired": ("Start with Windows now starts this copy at logon; the line it "
+                         "held could not start it."),
+    "schedule moved": "The ScrapeX schedules task now starts this copy too.",
 }
 
 
@@ -1216,8 +1221,7 @@ ARRANGED = {
 def test_each_outcome_says_its_own_sentence(monkeypatch, capsys, case):
     """ONE SENTENCE PER OUTCOME, so 'moved' and 'kept' cannot trade places unnoticed: each
     case is told by its own line, and by no other case's."""
-    answer, startup, schedule = ARRANGED[case]
-    _link_answers(monkeypatch, answer, startup=startup, schedule=schedule)
+    _link_answers(monkeypatch, ARRANGED[case])
 
     scrapex_cli._link_chrome()
 
@@ -1228,6 +1232,28 @@ def test_each_outcome_says_its_own_sentence(monkeypatch, capsys, case):
     assert others == [], f"the {case!r} outcome also said another's line: {others}"
 
 
+@pytest.mark.parametrize("startup, schedule, told", [
+    ("moved", None, ["startup moved"]),
+    ("repaired", None, ["startup repaired"]),
+    (None, "moved", ["schedule moved"]),
+    ("moved", "moved", ["startup moved", "schedule moved"]),
+    ("repaired", "moved", ["startup repaired", "schedule moved"]),
+    (None, None, []),
+], ids=["startup-moved", "startup-repaired", "schedule-moved", "both-moved",
+        "repaired-and-moved", "neither"])
+def test_each_entry_that_follows_says_its_own_sentence(monkeypatch, capsys, startup,
+                                                       schedule, told):
+    """One line per entry that followed, right under the outcome's, in the order they
+    were asked; none for an entry that wrote nothing, and none another entry's."""
+    _link_answers(monkeypatch, ARRANGED["already"], startup=startup, schedule=schedule)
+
+    scrapex_cli._link_chrome()
+
+    said = _said(capsys)
+    assert said[2:2 + len(told)] == [FOLLOWED[key] for key in told], said
+    assert [key for key, line in FOLLOWED.items() if line in said] == told, said
+
+
 @pytest.mark.parametrize("case, promised", [
     ("linked", True), ("moved", True), ("already", True),
     ("kept", False), ("could not", False),
@@ -1236,37 +1262,41 @@ def test_the_window_promises_start_engine_only_where_chrome_starts_this_copy(
         monkeypatch, capsys, case, promised):
     """After "kept" Chrome starts the PROJECT FILES, and after a refusal it starts
     nothing: telling him the panel brings THIS engine back would be false in both."""
-    answer, startup, schedule = ARRANGED[case]
-    _link_answers(monkeypatch, answer, startup=startup, schedule=schedule)
+    _link_answers(monkeypatch, ARRANGED[case])
 
     scrapex_cli._link_chrome()
 
     said = _said(capsys)
     restart = "Once it is closed, Start engine in the ScrapeX panel starts it again."
     assert (restart in said) is promised, f"after {case!r} the promise was {not promised}"
+    assert said[-1] == restart or not promised, "the promise is not the block's last line"
 
 
-@pytest.mark.parametrize("case", ["linked", "kept", "already", "could not"])
-def test_only_a_moved_helper_takes_start_with_windows_and_the_schedule_along(
+@pytest.mark.parametrize("case", ["linked", "moved", "already"])
+def test_start_with_windows_and_the_schedule_follow_wherever_chrome_now_starts_this_copy(
         monkeypatch, capsys, case):
-    answer, _, _ = ARRANGED[case]
-    asked = _link_answers(monkeypatch, answer, startup=True, schedule=True)
+    """THE OWNER'S ANSWER ON #2111: after "linked", "moved" and "already" alike, Chrome
+    starts this copy, and so the copy run last is the one that starts at logon and on the
+    schedule too. Each entry decides for itself whether it starts a copy to move."""
+    asked = _link_answers(monkeypatch, ARRANGED[case])
+
+    scrapex_cli._link_chrome()
+
+    assert asked == ["link", "startup", "schedule"], f"after {case!r}: {asked}"
+
+
+@pytest.mark.parametrize("case", ["kept", "could not"])
+def test_neither_follows_where_chrome_does_not_start_this_copy(monkeypatch, capsys, case):
+    """After "kept" Chrome starts the project files, and after a refusal whatever it
+    started before: no entry is asked to follow a copy Chrome does not start."""
+    asked = _link_answers(monkeypatch, ARRANGED[case], startup="moved", schedule="moved")
 
     scrapex_cli._link_chrome()
 
     assert asked == ["link"], f"after {case!r} the others were asked to follow: {asked}"
 
 
-def test_a_moved_helper_asks_start_with_windows_and_the_schedule_to_follow(
-        monkeypatch, capsys):
-    asked = _link_answers(monkeypatch, ("moved", _before(OLD)))
-
-    scrapex_cli._link_chrome()
-
-    assert asked == ["link", "startup", "schedule"]
-
-
-# ---- what follows a moved helper, end to end --------------------------------------------
+# ---- what follows the helper, end to end ------------------------------------------------
 
 def test_a_double_click_that_moves_the_helper_takes_start_with_windows_and_the_schedule(
         machine, tasks, tmp_path, monkeypatch, capsys):
@@ -1288,8 +1318,81 @@ def test_a_double_click_that_moves_the_helper_takes_start_with_windows_and_the_s
     launcher = startup.read_text(encoding="utf-8")
     assert f'""{new}"" ui --port 8123' in launcher and str(old) not in launcher, launcher
     assert tasks.task == (f'"{new}" run-due', 30)
-    assert (f"done. Chrome, Start with Windows and the ScrapeX schedules task now start "
-            f"this copy, not {old}.") in _said(capsys)
+    said = _said(capsys)
+    assert said[1:4] == [f"done. Chrome now starts this copy, not {old}.",
+                         FOLLOWED["startup moved"], FOLLOWED["schedule moved"]], said
+
+
+def test_a_double_click_after_the_old_copy_was_deleted_takes_both_along(
+        machine, tasks, tmp_path, monkeypatch, capsys):
+    """#2111, THE UPGRADE TRAP'S OTHER HALF: he downloaded a new copy and deleted the old
+    one. The helper named a program that is gone, so it is linked afresh ("linked"), and
+    Start with Windows and the task, which named the deleted program too, follow it."""
+    folder, registry = machine
+    old = _as_frozen(monkeypatch, tmp_path, "scrapex-engine.exe")
+    _register(folder, registry, old, [PANEL_EXTENSION_ID])
+    startup = autostart.install(port=8123)
+    osschedule.install(interval_minutes=30)
+    old.unlink()
+    new = _as_frozen(monkeypatch, tmp_path, "scrapex-engine (1).exe")
+
+    scrapex_cli._link_chrome()
+
+    assert _manifest(folder)["path"] == str(new)
+    launcher = startup.read_text(encoding="utf-8")
+    assert f'""{new}"" ui --port 8123' in launcher and str(old) not in launcher, launcher
+    assert tasks.task == (f'"{new}" run-due', 30)
+    assert _said(capsys)[1:4] == [SENTENCES["linked"], FOLLOWED["startup moved"],
+                                  FOLLOWED["schedule moved"]]
+
+
+def test_a_double_click_of_the_copy_already_linked_takes_what_another_started(
+        machine, tasks, tmp_path, monkeypatch, capsys):
+    """#2111: Start with Windows was turned on while another copy served, so it starts
+    that one, though Chrome's helper already starts this one ("already"). The double-click
+    moves it here -- which is also how a follow that failed once is tried again: the next
+    double-click answers "already" and asks again."""
+    folder, registry = machine
+    other = _as_frozen(monkeypatch, tmp_path, "scrapex-engine (2).exe")
+    startup = autostart.install(port=8000)
+    this = _as_frozen(monkeypatch, tmp_path, "scrapex-engine (1).exe")
+    _register(folder, registry, this, [PANEL_EXTENSION_ID])
+    manifest = _manifest(folder)
+
+    scrapex_cli._link_chrome()
+
+    assert _manifest(folder) == manifest, "the helper that already worked was written"
+    launcher = startup.read_text(encoding="utf-8")
+    assert f'""{this}"" ui --port 8000' in launcher and str(other) not in launcher, launcher
+    assert tasks.task is None, "a task nobody turned on was created"
+    assert _said(capsys)[1:3] == [SENTENCES["already"], FOLLOWED["startup moved"]]
+
+
+def test_a_double_click_repairs_this_copys_start_with_windows_once(
+        machine, tasks, tmp_path, monkeypatch, capsys):
+    """#2110: Start with Windows, turned on from the panel while this copy served, holds
+    the line cmd could not run. Double-clicking this version rewrites it through its one
+    writer and says so; a second double-click finds it right and writes nothing."""
+    folder, registry = machine
+    this = _as_frozen(monkeypatch, tmp_path, "scrapex-engine.exe")
+    _register(folder, registry, this, [PANEL_EXTENSION_ID])
+    log = Path.home() / ".scrapex" / "engine.log"
+    broken = f'cmd /c "{this}" ui --port 8000 >> "{log}" 2>&1'.replace('"', '""')
+    startup = autostart.launcher_path()
+    startup.parent.mkdir(parents=True, exist_ok=True)
+    startup.write_text(f'CreateObject("Wscript.Shell").Run "{broken}", 0, False\n',
+                       encoding="utf-8")
+
+    scrapex_cli._link_chrome()
+
+    repaired = startup.read_bytes()
+    assert f'.Run "cmd /c """"{this}"" ui --port 8000' in startup.read_text(encoding="utf-8")
+    assert _said(capsys)[1:3] == [SENTENCES["already"], FOLLOWED["startup repaired"]]
+
+    scrapex_cli._link_chrome()
+
+    assert startup.read_bytes() == repaired
+    assert FOLLOWED["startup repaired"] not in _said(capsys), "a right entry was rewritten"
 
 
 def test_a_moved_helper_leaves_what_starts_the_project_files_where_it_is(

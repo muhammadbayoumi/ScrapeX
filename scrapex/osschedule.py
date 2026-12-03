@@ -142,16 +142,16 @@ def install(interval_minutes: int = DEFAULT_INTERVAL_MINUTES) -> str:
     return TASK_NAME
 
 
-def move_to_this_copy() -> bool:
-    """Point an existing task at THIS copy of the installed engine. True when it moved.
+def move_to_this_copy() -> str | None:
+    """Point an existing task at THIS copy of the installed engine: "moved" when it did.
 
-    What a double-click does when it moves Chrome's helper off another copy of the
-    installed engine (`cli._link_chrome`, #839): the task follows it, at the interval it
-    had, re-created through `install` -- the task's one writer. Only a task that starts
-    another copy of the installed engine moves (`enginelaunch.other_installed_copy`,
-    which finds the command `install` gave it wherever the query prints it, in whatever
-    language). None is ever created, and one that starts the project files, this
-    program, or anything `install` did not write stays as it is.
+    What a double-click does once Chrome's helper starts this copy (`cli._link_chrome`,
+    #839, #2111): the task follows it, at the interval it had, re-created through
+    `install` -- the task's one writer. Only a task that starts another copy of the
+    installed engine moves (`enginelaunch.installed_copy`, which finds the command
+    `install` gave it wherever the query prints it, in whatever language). None, and
+    nothing written, when there is no task -- none is ever created -- and when it starts
+    the project files, this program, or anything `install` did not write.
 
     AN INTERVAL WINDOWS PRINTS IN WORDS THIS CANNOT READ IS NOT GUESSED (`status` says
     why): the task is left starting the other copy and this raises, so whoever asked can
@@ -159,10 +159,11 @@ def move_to_this_copy() -> bool:
     """
     result = _query()
     if result.returncode != 0:
-        return False
+        return None
     listed = result.stdout or ""
-    if enginelaunch.other_installed_copy(listed, "run-due") is None:
-        return False
+    copy = enginelaunch.installed_copy(listed, "run-due")
+    if copy is None or Path(copy) == enginelaunch.runner():
+        return None
     interval = _interval_from_query(listed)
     if interval is None:
         raise ScheduleTaskError(
@@ -170,7 +171,7 @@ def move_to_this_copy() -> bool:
             "often it runs in words ScrapeX can read, so it was left as it is rather "
             "than re-created with a guessed interval")
     install(interval)
-    return True
+    return "moved"
 
 
 def remove() -> bool:

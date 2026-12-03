@@ -52,7 +52,14 @@ def _command(port: int) -> str:
     directory = enginelaunch.working_directory()
     prefix = f'cd /d "{directory}" && ' if directory is not None else ""
     log = Path.home() / ".scrapex" / "engine.log"
-    return f'cmd /c {prefix}{launch} >> "{log}" 2>&1'
+    # THE WHOLE LINE IS QUOTED ONCE MORE, FOR cmd (#2110). `cmd /?`: when the text after
+    # `/c` holds more than two quotes and begins with one, cmd removes that first quote and
+    # the LAST quote on the line. Without a `cd` in front -- the installed engine's line --
+    # it began with the program's own quote, so cmd ran `<exe>" ui ... >> "<log> 2>&1`,
+    # which starts nothing and writes no log: Start with Windows never started an
+    # installed engine. This outer pair is the one cmd removes, in both shapes
+    # (tests/test_autostart.py runs a real cmd on Windows).
+    return f'cmd /c "{prefix}{launch} >> "{log}" 2>&1"'
 
 
 def install(port: int = DEFAULT_ENGINE_PORT) -> Path:
@@ -80,27 +87,31 @@ _RUNS = re.compile(r'\.Run "(?P<command>(?:[^"]|"")*)", 0, False')
 _PORT = re.compile(r" ui --port (?P<port>\d+)")
 
 
-def move_to_this_copy() -> bool:
-    """Point an existing entry at THIS copy of the installed engine. True when it moved.
+def move_to_this_copy() -> str | None:
+    """Point an existing entry at THIS copy of the installed engine, through `install`.
 
-    What a double-click does when it moves Chrome's helper off another copy of the
-    installed engine (`cli._link_chrome`, #839): the engine that starts at logon follows
-    it, on the port it had, through `install` -- this entry's one writer. Only an entry
-    that starts another copy of the installed engine moves
-    (`enginelaunch.other_installed_copy`). None is ever created, and one that starts the
-    project files, this program, or anything `install` did not write stays as it is.
+    What a double-click does once Chrome's helper starts this copy (`cli._link_chrome`,
+    #839, #2111): the engine that starts at logon follows it, on the port it had, through
+    `install` -- this entry's one writer. "moved" when the entry started another copy of
+    the installed engine (`enginelaunch.installed_copy`); "repaired" when it started this
+    copy in a line `install` no longer writes, the one cmd could not run (#2110).
+
+    None, and nothing written, when there is no entry -- none is ever created -- when it
+    starts the project files or anything `install` did not write, and when its line is
+    already the one `install` writes: it is compared before it is written.
     """
     try:
         text = launcher_path().read_text(encoding="utf-8")
     except FileNotFoundError:
-        return False
+        return None
     runs = _RUNS.search(text)
     command = runs["command"].replace('""', '"') if runs else ""
     port = _PORT.search(command)
-    if port is None or enginelaunch.other_installed_copy(command, "ui") is None:
-        return False
+    copy = enginelaunch.installed_copy(command, "ui")
+    if port is None or copy is None or command == _command(int(port["port"])):
+        return None
     install(int(port["port"]))
-    return True
+    return "repaired" if Path(copy) == enginelaunch.runner() else "moved"
 
 
 def remove() -> bool:

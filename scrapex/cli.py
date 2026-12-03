@@ -905,14 +905,16 @@ LINK_LINES = {
     "heading": "Linking Chrome to this engine...",
     "linked": "done. The ScrapeX panel can now start this engine itself.",
     "moved": "done. Chrome now starts this copy, not {old}.",
-    "moved+startup": "done. Chrome and Start with Windows now start this copy, not {old}.",
-    "moved+schedule": ("done. Chrome and the ScrapeX schedules task now start this copy, "
-                       "not {old}."),
-    "moved+startup+schedule": ("done. Chrome, Start with Windows and the ScrapeX schedules "
-                               "task now start this copy, not {old}."),
     "kept": "left as it is: Chrome starts your project files ({old}).",
     "already": "already linked to this copy.",
     "could not": "could not: {error}",
+    # One line for each entry that followed, under the outcome's: that line speaks of
+    # Chrome's helper alone, since Start with Windows or the task may have started a copy
+    # other than the one the helper did.
+    "startup moved": "Start with Windows now starts this copy too.",
+    "startup repaired": ("Start with Windows now starts this copy at logon; the line it "
+                         "held could not start it."),
+    "schedule moved": "The ScrapeX schedules task now starts this copy too.",
     "startup": "Start with Windows",
     "schedule": "the ScrapeX schedules task",
     "could not move": "could not move {entry} to this copy: {error}",
@@ -937,10 +939,12 @@ def _link_chrome() -> None:
     warehouse a second way and ran before the upgrade that could still refuse (the merge
     gate on #2032).
 
-    WHAT IT WRITES, AND WHAT IT NEVER TAKES, is `nativehost.link_installed_engine`'s. When
-    that MOVES the helper off another copy of the installed engine, Start with Windows and
-    the Scheduled Task follow, each through its own writer and only where it starts
-    another copy too, so the copy run last is the one that starts at logon as well.
+    WHAT IT WRITES, AND WHAT IT NEVER TAKES, is `nativehost.link_installed_engine`'s. Once
+    Chrome starts this copy -- "linked", "moved" or "already" (the owner's answer on
+    #2111) -- Start with Windows and the Scheduled Task follow, each through its own
+    writer and only where it starts a copy of the installed engine, so the copy run last
+    is the one that starts at logon and on the schedule as well. Start with Windows in
+    the line cmd could not run (#2110) is repaired the same way.
 
     THIS STEP ONCE CLAIMED TO REGISTER THE NATIVE HOST, AND COULD NOT: it called
     `nativehost.install()` with no extension id, raised TypeError on every machine, and a
@@ -962,23 +966,21 @@ def _link_chrome() -> None:
         say("could not", error=f"{type(exc).__name__}: {exc}")
         print(flush=True)
         return
-    followed: list[str] = []
-    refused: list[tuple[str, str]] = []
-    if outcome == "moved":
-        for entry, move in (("startup", autostart.move_to_this_copy),
-                            ("schedule", osschedule.move_to_this_copy)):
-            try:
-                if move():
-                    followed.append(entry)
-            except Exception as exc:
-                refused.append((entry, f"{type(exc).__name__}: {exc}"))
-    # The "moved" line names what followed the helper: "moved+startup", and so on.
-    say("+".join([outcome, *followed]), old=before.launcher)
-    for entry, error in refused:
-        say("could not move", entry=LINK_LINES[entry], error=error)
+    say(outcome, old=before.launcher)
     if outcome != "kept":
-        # Only where Chrome now starts THIS program: after "kept" it starts the project
-        # files, and after "could not" whatever it started before.
+        # CHROME NOW STARTS THIS PROGRAM: after "kept" it starts the project files, and
+        # after "could not" whatever it started before, so only here do the entries
+        # follow it, and only here can the panel's Start engine bring this one back.
+        for entry, follow in (("startup", autostart.move_to_this_copy),
+                              ("schedule", osschedule.move_to_this_copy)):
+            try:
+                done = follow()
+            except Exception as exc:
+                say("could not move", entry=LINK_LINES[entry],
+                    error=f"{type(exc).__name__}: {exc}")
+                continue
+            if done is not None:
+                say(f"{entry} {done}")
         say("restartable")
     print(flush=True)
 

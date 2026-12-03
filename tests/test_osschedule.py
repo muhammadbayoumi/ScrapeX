@@ -260,16 +260,16 @@ def test_the_task_install_creates_is_the_one_move_to_this_copy_reads(home, store
     osschedule.install(interval_minutes=30)
     new = copy("scrapex-engine (1).exe")
 
-    assert osschedule.move_to_this_copy() is True
+    assert osschedule.move_to_this_copy() == "moved"
     assert store.task == (f'"{new}" run-due', 30)
-    assert osschedule.move_to_this_copy() is False, "this copy's own task was re-created"
+    assert osschedule.move_to_this_copy() is None, "this copy's own task was re-created"
     assert store.created == 2
 
 
 def test_no_task_is_ever_created(home, store, copy):
     copy("scrapex-engine (1).exe")
 
-    assert osschedule.move_to_this_copy() is False
+    assert osschedule.move_to_this_copy() is None
     assert store.created == 0, "following the helper created a task nobody turned on"
 
 
@@ -280,7 +280,7 @@ def test_a_task_that_starts_the_project_files_is_never_moved(home, store, copy, 
     made = store.task
     copy("scrapex-engine (1).exe")
 
-    assert osschedule.move_to_this_copy() is False
+    assert osschedule.move_to_this_copy() is None
     assert store.task == made and store.created == 1
 
 
@@ -292,7 +292,7 @@ def test_the_project_files_never_take_over_an_installed_engines_task(home, store
     monkeypatch.setattr("sys.frozen", False, raising=False)
     monkeypatch.setattr(osschedule.sys, "executable", str(windowless.with_name("python.exe")))
 
-    assert osschedule.move_to_this_copy() is False
+    assert osschedule.move_to_this_copy() is None
     assert store.task == made and store.created == 1
 
 

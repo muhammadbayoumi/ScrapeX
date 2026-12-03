@@ -6,6 +6,9 @@ apart fail on different days in different ways.
 """
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -32,8 +35,9 @@ def test_install_writes_a_self_explaining_launcher(home):
     assert "--port 8000" in text
     assert "engine.log" in text
     # VBS escapes interior quotes by doubling; an unescaped path with spaces
-    # would break the launcher exactly on machines like this one.
-    assert '.Run "cmd /c cd /d ""' in text
+    # would break the launcher exactly on machines like this one. The whole line
+    # after `/c` is quoted once more, for cmd (#2110; the tests below).
+    assert '.Run "cmd /c ""cd /d ""' in text
     # The file tells its reader who wrote it and every way to turn it off.
     assert "scrapex autostart remove" in text
     assert autostart.status() == {"installed": True, "path": str(target)}
@@ -113,19 +117,131 @@ def test_the_entry_install_writes_is_the_one_move_to_this_copy_reads(home, copy)
     target = autostart.install(port=8123)
     new = copy("scrapex-engine (1).exe")
 
-    assert autostart.move_to_this_copy() is True
+    assert autostart.move_to_this_copy() == "moved"
     text = target.read_text(encoding="utf-8")
     assert f'""{new}"" ui --port 8123' in text, text
     assert str(old) not in text
-    assert autostart.move_to_this_copy() is False, "this copy's own entry was moved again"
+    assert autostart.move_to_this_copy() is None, "this copy's own entry was moved again"
 
 
 def test_no_entry_is_ever_created(home, copy):
     """Start with Windows is his to turn on; following the helper is not turning it on."""
     copy("scrapex-engine (1).exe")
 
-    assert autostart.move_to_this_copy() is False
+    assert autostart.move_to_this_copy() is None
     assert not autostart.launcher_path().exists()
+
+
+def _launcher_before_2110(command: str) -> str:
+    """The launcher `install` wrote before #2110: the same file, its line not quoted
+    again for cmd -- which is all that changed."""
+    return ("' ScrapeX: starts the local engine silently at Windows logon.\n"
+            "' Written by ScrapeX (scrapex autostart install / the panel toggle).\n"
+            "' To stop starting with Windows: delete this file, or run\n"
+            "' `scrapex autostart remove`, or turn the panel toggle off.\n"
+            f'CreateObject("Wscript.Shell").Run "{command.replace(chr(34), chr(34) * 2)}"'
+            ", 0, False\n")
+
+
+def test_this_copys_entry_in_the_line_cmd_could_not_run_is_repaired(home, copy):
+    """#2110: every copy of the installed engine wrote `cmd /c "<exe>" ui ...`, which cmd
+    cannot run. A double-click of this version rewrites such an entry through `install`,
+    on its port, and says it repaired it, not that it moved it."""
+    this = copy("scrapex-engine.exe")
+    log = Path.home() / ".scrapex" / "engine.log"
+    target = autostart.launcher_path()
+    target.parent.mkdir(parents=True)
+    target.write_text(_launcher_before_2110(
+        f'cmd /c "{this}" ui --port 8123 >> "{log}" 2>&1'), encoding="utf-8")
+
+    assert autostart.move_to_this_copy() == "repaired"
+    repaired = target.read_bytes()
+    assert repaired == autostart.install(port=8123).read_bytes(), (
+        "the repair is not what install writes, on the port the entry had")
+
+
+def test_an_entry_that_is_already_right_is_not_written(home, copy, monkeypatch):
+    """Compared before it is written: an entry holding the line `install` writes now is
+    left alone, and asking again changes nothing."""
+    copy("scrapex-engine.exe")
+    target = autostart.install(port=8000)
+    written = target.read_bytes()
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("an entry that was already right was written again")
+
+    monkeypatch.setattr(autostart, "install", refuse)
+
+    assert autostart.move_to_this_copy() is None
+    assert target.read_bytes() == written
+
+
+# ---- cmd runs the whole line it is given (#2110) ------------------------------
+
+def _what_cmd_runs(line: str) -> str:
+    """cmd's own rule (`cmd /?`, "If /C or /K is specified"): with more than two quote
+    characters after `/c`, cmd removes the first character when it is a quote, and the
+    last quote on the line, and runs what is left."""
+    assert line.startswith("cmd /c "), line
+    rest = line[len("cmd /c "):]
+    assert rest.count('"') > 2, "these lines always quote the program and the log"
+    if rest.startswith('"'):
+        last = rest.rindex('"')
+        rest = rest[1:last] + rest[last + 1:]
+    return rest
+
+
+@pytest.mark.parametrize("project_files", [False, True],
+                         ids=["installed-engine", "project-files"])
+def test_cmd_runs_the_whole_line_install_writes(home, copy, monkeypatch, tmp_path,
+                                                project_files):
+    """THE SHAPE, ON EVERY RUNNER. The installed engine's line has no `cd` in front, so
+    it began with the program's own quote, and cmd removed that quote and the log's last
+    one: the program ran on into the redirect, and nothing started at logon (#2110). One
+    more pair of quotes around the whole line is the pair cmd removes."""
+    if project_files:
+        interpreter = tmp_path / "my work" / ".venv" / "Scripts" / "pythonw.exe"
+        interpreter.parent.mkdir(parents=True)
+        interpreter.write_bytes(b"MZ")
+        monkeypatch.setattr("sys.frozen", False, raising=False)
+        monkeypatch.setattr("sys.executable", str(interpreter))
+        directory = autostart.enginelaunch.working_directory()
+        expected = (f'cd /d "{directory}" && "{interpreter}" -m scrapex.cli ui '
+                    f'--port 8123')
+    else:
+        program = copy("scrapex-engine (1).exe")
+        expected = f'"{program}" ui --port 8123'
+    log = Path.home() / ".scrapex" / "engine.log"
+
+    assert _what_cmd_runs(autostart._command(8123)) == f'{expected} >> "{log}" 2>&1'
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="cmd.exe is Windows'; the shape test above runs everywhere")
+@pytest.mark.parametrize("cd", [False, True], ids=["installed-engine", "project-files"])
+def test_a_real_cmd_runs_the_line_and_it_writes_the_log(tmp_path, monkeypatch, cd):
+    """THE REAL cmd, as `WScript.Shell.Run` hands it the line, with `where.exe` standing
+    in for the engine, in folders whose names have spaces and brackets: it runs, and its
+    output reaches the log -- the one record a start at logon leaves."""
+    home = tmp_path / "Some User (1)"
+    (home / ".scrapex").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    where = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "where.exe"
+    monkeypatch.setattr(autostart.enginelaunch, "engine_command",
+                        lambda *args, **kwargs: f'"{where}" cmd')
+    directory = tmp_path / "work dir (2)" if cd else None
+    if directory is not None:
+        directory.mkdir()
+    monkeypatch.setattr(autostart.enginelaunch, "working_directory", lambda: directory)
+    line = autostart._command(8000)
+
+    done = subprocess.run(line, capture_output=True, text=True, errors="replace",
+                          timeout=60, check=False)
+
+    log = home / ".scrapex" / "engine.log"
+    assert done.returncode == 0, (line, done.stdout, done.stderr)
+    assert log.exists(), f"cmd ran nothing that wrote the log: {line}"
+    assert "cmd.exe" in log.read_text(errors="replace").lower(), line
 
 
 def test_an_entry_that_starts_the_project_files_is_never_moved(home, copy, monkeypatch,
@@ -141,7 +257,7 @@ def test_an_entry_that_starts_the_project_files_is_never_moved(home, copy, monke
     written = target.read_bytes()
     copy("scrapex-engine (1).exe")
 
-    assert autostart.move_to_this_copy() is False
+    assert autostart.move_to_this_copy() is None
     assert target.read_bytes() == written
 
 
@@ -161,7 +277,7 @@ def test_an_entry_that_is_not_another_copy_of_the_engine_is_left_as_it_is(home, 
     target.write_text(launcher, encoding="utf-8")
     copy("scrapex-engine (1).exe")
 
-    assert autostart.move_to_this_copy() is False
+    assert autostart.move_to_this_copy() is None
     assert target.read_text(encoding="utf-8") == launcher
 
 
@@ -175,5 +291,5 @@ def test_the_project_files_never_take_over_an_installed_engines_entry(home, copy
     monkeypatch.setattr("sys.frozen", False, raising=False)
     monkeypatch.setattr("sys.executable", str(tmp_path / "python.exe"))
 
-    assert autostart.move_to_this_copy() is False
+    assert autostart.move_to_this_copy() is None
     assert target.read_bytes() == written
