@@ -87,3 +87,93 @@ def test_native_set_autostart_installs_and_removes(home):
         assert not Path(r["path"]).exists()
     finally:
         conn.close()
+
+
+# ---- a double-click that moves Chrome's helper takes this along (#839) ------------
+
+@pytest.fixture()
+def copy(tmp_path, monkeypatch):
+    """Become a double-clicked copy of the installed engine, by its file's name."""
+    def become(name: str) -> Path:
+        exe = tmp_path / "Downloads" / name
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b"MZ")
+        monkeypatch.setattr("sys.frozen", True, raising=False)
+        monkeypatch.setattr("sys.executable", str(exe))
+        return exe
+    return become
+
+
+def test_the_entry_install_writes_is_the_one_move_to_this_copy_reads(home, copy):
+    """ONE FORMAT, WRITTEN BY `install` AND READ BY `move_to_this_copy`, held together
+    here: the copy that turned Start with Windows on is read back out of the launcher, the
+    copy run last takes it over through `install` on the same port, and from then on it
+    is this copy's own."""
+    old = copy("scrapex-engine.exe")
+    target = autostart.install(port=8123)
+    new = copy("scrapex-engine (1).exe")
+
+    assert autostart.move_to_this_copy() is True
+    text = target.read_text(encoding="utf-8")
+    assert f'""{new}"" ui --port 8123' in text, text
+    assert str(old) not in text
+    assert autostart.move_to_this_copy() is False, "this copy's own entry was moved again"
+
+
+def test_no_entry_is_ever_created(home, copy):
+    """Start with Windows is his to turn on; following the helper is not turning it on."""
+    copy("scrapex-engine (1).exe")
+
+    assert autostart.move_to_this_copy() is False
+    assert not autostart.launcher_path().exists()
+
+
+def test_an_entry_that_starts_the_project_files_is_never_moved(home, copy, monkeypatch,
+                                                              tmp_path):
+    """Turned on from a source checkout, it runs an interpreter on `-m scrapex.cli`: a
+    choice made by hand, which a copy of the installed engine never takes over."""
+    interpreter = tmp_path / "work" / ".venv" / "Scripts" / "python.exe"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_bytes(b"MZ")
+    monkeypatch.setattr("sys.frozen", False, raising=False)
+    monkeypatch.setattr("sys.executable", str(interpreter))
+    target = autostart.install(port=8000)
+    written = target.read_bytes()
+    copy("scrapex-engine (1).exe")
+
+    assert autostart.move_to_this_copy() is False
+    assert target.read_bytes() == written
+
+
+@pytest.mark.parametrize("launcher", [
+    pytest.param(r'CreateObject("Wscript.Shell").Run "C:\tools\start-scrapex.cmd", 0, False'
+                 "\n", id="not-what-install-writes"),
+    pytest.param(r'CreateObject("Wscript.Shell").Run "cmd /c ""C:\tools\start-engine.BAT"" '
+                 r'ui --port 8000", 0, False' "\n", id="a-script"),
+    pytest.param("' nothing to run\n", id="no-run-line"),
+])
+def test_an_entry_that_is_not_another_copy_of_the_engine_is_left_as_it_is(home, copy,
+                                                                          launcher):
+    """Only what `install` writes for a copy of the installed engine is read as one, so
+    a launcher written by hand -- a script, or anything else -- is never rewritten."""
+    target = autostart.launcher_path()
+    target.parent.mkdir(parents=True)
+    target.write_text(launcher, encoding="utf-8")
+    copy("scrapex-engine (1).exe")
+
+    assert autostart.move_to_this_copy() is False
+    assert target.read_text(encoding="utf-8") == launcher
+
+
+def test_the_project_files_never_take_over_an_installed_engines_entry(home, copy,
+                                                                     monkeypatch, tmp_path):
+    """Only a copy of the installed engine takes an entry over; from source, `install`
+    would write the project files over an engine someone chose to install."""
+    copy("scrapex-engine.exe")
+    target = autostart.install(port=8000)
+    written = target.read_bytes()
+    monkeypatch.setattr("sys.frozen", False, raising=False)
+    monkeypatch.setattr("sys.executable", str(tmp_path / "python.exe"))
+
+    assert autostart.move_to_this_copy() is False
+    assert target.read_bytes() == written

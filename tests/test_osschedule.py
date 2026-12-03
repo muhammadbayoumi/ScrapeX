@@ -193,6 +193,123 @@ def test_an_unreadable_interval_is_None_rather_than_a_guess(home, monkeypatch):
     assert state["interval"] is None
 
 
+# ---- a double-click that moves Chrome's helper takes the task along (#839) --
+
+class _TaskStore:
+    """schtasks.exe for the one task, kept in memory.
+
+    `/Create` keeps what the task runs and how often; `/Query` prints them back in the
+    rows Windows prints, the command exactly as it was given (a quoted program keeps its
+    quotes in "Task To Run", as Windows prints its own tasks). `localized` prints the
+    repeat row the way a German Windows does."""
+
+    def __init__(self, *, localized: bool = False) -> None:
+        self.localized = localized
+        self.task: tuple[str, int] | None = None
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv, **kwargs):
+        argv = list(argv)
+        self.calls.append(argv)
+        if argv[1] == "/Create":
+            self.task = (argv[argv.index("/TR") + 1], int(argv[argv.index("/MO") + 1]))
+            return subprocess.CompletedProcess(argv, 0, "SUCCESS: created.\n", "")
+        if argv[1] == "/Query" and self.task is not None:
+            command, minutes = self.task
+            every = (f"Wiederholen: Alle:                    {minutes} Min.\n"
+                     if self.localized else
+                     f"Repeat: Every:                        {minutes // 60} Hour(s), "
+                     f"{minutes % 60} Minute(s)\n")
+            listed = (_QUERY_OUTPUT.split("Repeat:")[0]
+                      + f"Task To Run:                          {command}\n" + every)
+            return subprocess.CompletedProcess(argv, 0, listed, "")
+        return subprocess.CompletedProcess(
+            argv, 1, "", "ERROR: The system cannot find the file specified.\n")
+
+    @property
+    def created(self) -> int:
+        return sum(1 for call in self.calls if call[1] == "/Create")
+
+
+@pytest.fixture()
+def store(monkeypatch) -> _TaskStore:
+    fake = _TaskStore()
+    monkeypatch.setattr(osschedule.subprocess, "run", fake)
+    return fake
+
+
+@pytest.fixture()
+def copy(tmp_path, monkeypatch):
+    """Become a double-clicked copy of the installed engine, by its file's name."""
+    def become(name: str) -> Path:
+        exe = tmp_path / "Downloads" / name
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b"MZ")
+        monkeypatch.setattr("sys.frozen", True, raising=False)
+        monkeypatch.setattr("sys.executable", str(exe))
+        return exe
+    return become
+
+
+def test_the_task_install_creates_is_the_one_move_to_this_copy_reads(home, store, copy):
+    """ONE FORMAT, WRITTEN BY `install` AND READ BY `move_to_this_copy`, held together
+    here: the copy that made the task is read back off the task store, the copy run last
+    re-creates it through `install` at the interval it had, and from then on it is this
+    copy's own."""
+    copy("scrapex-engine.exe")
+    osschedule.install(interval_minutes=30)
+    new = copy("scrapex-engine (1).exe")
+
+    assert osschedule.move_to_this_copy() is True
+    assert store.task == (f'"{new}" run-due', 30)
+    assert osschedule.move_to_this_copy() is False, "this copy's own task was re-created"
+    assert store.created == 2
+
+
+def test_no_task_is_ever_created(home, store, copy):
+    copy("scrapex-engine (1).exe")
+
+    assert osschedule.move_to_this_copy() is False
+    assert store.created == 0, "following the helper created a task nobody turned on"
+
+
+def test_a_task_that_starts_the_project_files_is_never_moved(home, store, copy, windowless,
+                                                            monkeypatch):
+    monkeypatch.setattr("sys.frozen", False, raising=False)
+    osschedule.install(interval_minutes=15)
+    made = store.task
+    copy("scrapex-engine (1).exe")
+
+    assert osschedule.move_to_this_copy() is False
+    assert store.task == made and store.created == 1
+
+
+def test_the_project_files_never_take_over_an_installed_engines_task(home, store, copy,
+                                                                    windowless, monkeypatch):
+    copy("scrapex-engine.exe")
+    osschedule.install(interval_minutes=15)
+    made = store.task
+    monkeypatch.setattr("sys.frozen", False, raising=False)
+    monkeypatch.setattr(osschedule.sys, "executable", str(windowless.with_name("python.exe")))
+
+    assert osschedule.move_to_this_copy() is False
+    assert store.task == made and store.created == 1
+
+
+def test_an_interval_windows_prints_in_its_own_words_is_not_guessed(home, copy, monkeypatch):
+    """Re-creating the task every 15 minutes would quietly change his own setting, so it
+    is left starting the other copy, and the refusal says so to whoever asked."""
+    fake = _TaskStore(localized=True)
+    monkeypatch.setattr(osschedule.subprocess, "run", fake)
+    old = copy("scrapex-engine.exe")
+    osschedule.install(interval_minutes=30)
+    copy("scrapex-engine (1).exe")
+
+    with pytest.raises(osschedule.ScheduleTaskError, match="guessed"):
+        osschedule.move_to_this_copy()
+    assert fake.task == (f'"{old}" run-due', 30) and fake.created == 1
+
+
 # ---- the tick the task fires -------------------------------------------------
 
 class _Manifest:

@@ -142,6 +142,37 @@ def install(interval_minutes: int = DEFAULT_INTERVAL_MINUTES) -> str:
     return TASK_NAME
 
 
+def move_to_this_copy() -> bool:
+    """Point an existing task at THIS copy of the installed engine. True when it moved.
+
+    What a double-click does when it moves Chrome's helper off another copy of the
+    installed engine (`cli._link_chrome`, #839): the task follows it, at the interval it
+    had, re-created through `install` -- the task's one writer. Only a task that starts
+    another copy of the installed engine moves (`enginelaunch.other_installed_copy`,
+    which finds the command `install` gave it wherever the query prints it, in whatever
+    language). None is ever created, and one that starts the project files, this
+    program, or anything `install` did not write stays as it is.
+
+    AN INTERVAL WINDOWS PRINTS IN WORDS THIS CANNOT READ IS NOT GUESSED (`status` says
+    why): the task is left starting the other copy and this raises, so whoever asked can
+    say so. Re-creating it at 15 minutes would quietly change the owner's own setting.
+    """
+    result = _query()
+    if result.returncode != 0:
+        return False
+    listed = result.stdout or ""
+    if enginelaunch.other_installed_copy(listed, "run-due") is None:
+        return False
+    interval = _interval_from_query(listed)
+    if interval is None:
+        raise ScheduleTaskError(
+            "the task starts another copy of the engine, but Windows did not say how "
+            "often it runs in words ScrapeX can read, so it was left as it is rather "
+            "than re-created with a guessed interval")
+    install(interval)
+    return True
+
+
 def remove() -> bool:
     """Delete the task. True when there was one to delete.
 
@@ -179,6 +210,12 @@ def _interval_from_query(text: str) -> int | None:
     return None
 
 
+def _query() -> subprocess.CompletedProcess:
+    """The task store's own account of the task, the rows `status` and
+    `move_to_this_copy` read. A non-zero exit means "no such task"."""
+    return _run(["/Query", "/TN", TASK_NAME, "/FO", "LIST", "/V"], check=False)
+
+
 def status() -> dict:
     """{"installed": bool, "path_or_name": str, "interval": int|None}.
 
@@ -188,7 +225,7 @@ def status() -> dict:
     raises instead, because "not installed" and "cannot tell" are different
     answers and only one of them invites the owner to install again.
     """
-    result = _run(["/Query", "/TN", TASK_NAME, "/FO", "LIST", "/V"], check=False)
+    result = _query()
     if result.returncode != 0:
         return {"installed": False, "path_or_name": TASK_NAME, "interval": None}
     return {"installed": True, "path_or_name": TASK_NAME,

@@ -10,7 +10,12 @@ owner's machine the helper starts his source checkout through the `.bat` shim, a
 double-click of the downloaded engine must leave that alone. Between two copies of the
 installed engine it is the other way round: a download lands beside the old file as
 `scrapex-engine (1).exe`, the new copy upgrades the warehouse, and a helper still naming
-the old copy would start an engine that refuses it ("Needs a newer ScrapeX").
+the old copy would start an engine that refuses it ("Needs a newer ScrapeX"). Start with
+Windows and the Scheduled Task follow the helper when it moves, for the same reason.
+
+AND ONLY ONCE THIS COPY WILL SERVE. The double-click hands the link to `scrapex ui`
+(`--link-chrome`), which links after its own gate and its upgrade have passed: a copy
+that cannot open the warehouse, or whose upgrade refuses, never takes the helper.
 
 THE RE-LINK ROUTE ADDS AN ID AND NOTHING ELSE. Any extension may reach
 `/api/native-host/register` by design; it used to re-point the launcher at whichever
@@ -24,21 +29,28 @@ that does not load or names another host, or a manifest whose program does not e
 A manifest that does not list the caller is "forbidden" instead, and is checked before the
 program is looked for. `nativehost.registration` reads it the same way.
 
-No test here touches the real registry or the real manifest folder: the folder is a
-`tmp_path`, and the registry is a dict.
+No test here touches the real registry, the real manifest folder, the real Startup folder
+or the real Task Scheduler: the folders are a `tmp_path`, the registry is a dict, and
+schtasks is a fake that keeps one task in memory (the `machine` fixture).
 """
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
+import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from scrapex import nativehost
+from scrapex import autostart, enginelaunch, nativehost, osschedule
+from scrapex import cli as scrapex_cli
 from scrapex.nativehost import HOST_NAME, PANEL_EXTENSION_ID
 
 # Reads extension/manifest.json, so a change there must run it (the extension gate).
@@ -64,15 +76,56 @@ class FakeRegistry:
         self.writes.append(str(target))
 
 
+class FakeTaskScheduler:
+    """schtasks.exe for the one task ScrapeX owns, kept in memory.
+
+    `/Create` keeps what the task runs and how often; `/Query` prints them back in the
+    rows Windows prints, the command exactly as it was given -- measured on this machine's
+    own tasks, a quoted program keeps its quotes in "Task To Run". With no task, the
+    refusal Windows gives."""
+
+    def __init__(self) -> None:
+        self.task: tuple[str, int] | None = None
+        self.created: list[tuple[str, int]] = []
+
+    def __call__(self, argv, **kwargs):
+        argv = list(argv)
+        if argv[1] == "/Create":
+            self.task = (argv[argv.index("/TR") + 1], int(argv[argv.index("/MO") + 1]))
+            self.created.append(self.task)
+            return subprocess.CompletedProcess(argv, 0, "SUCCESS: created.\n", "")
+        if argv[1] == "/Query" and self.task is not None:
+            command, minutes = self.task
+            listed = (f"TaskName:                             \\{osschedule.TASK_NAME}\n"
+                      f"Task To Run:                          {command}\n"
+                      f"Repeat: Every:                        {minutes // 60} Hour(s), "
+                      f"{minutes % 60} Minute(s)\n")
+            return subprocess.CompletedProcess(argv, 0, listed, "")
+        return subprocess.CompletedProcess(
+            argv, 1, "", "ERROR: The system cannot find the file specified.\n")
+
+
 @pytest.fixture()
-def machine(tmp_path, monkeypatch):
-    """A Windows machine whose manifest folder and registry are the test's own."""
+def tasks(monkeypatch) -> FakeTaskScheduler:
+    """The machine's Task Scheduler: schtasks, faked, holding no task until one is made."""
+    store = FakeTaskScheduler()
+    monkeypatch.setattr(osschedule.subprocess, "run", store)
+    return store
+
+
+@pytest.fixture()
+def machine(tmp_path, monkeypatch, tasks):
+    """A Windows machine whose manifest folder, registry, Startup folder and Task
+    Scheduler are the test's own."""
     folder = tmp_path / "AppData-Local-ScrapeX"
     monkeypatch.setattr(nativehost, "_MANIFEST_DIRS",
                         {"win32": folder, "linux": folder, "darwin": folder})
     registry = FakeRegistry()
     monkeypatch.setattr(nativehost, "_read_windows_registry", registry.read)
     monkeypatch.setattr(nativehost, "_write_windows_registry", registry.write)
+    # Start with Windows and its log, which a moved helper takes along (`autostart`).
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData-Roaming"))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     return folder, registry
 
 
@@ -100,18 +153,19 @@ def _register(folder: Path, registry: FakeRegistry, launcher: Path | str,
 def _project_shim(folder: Path, python: str | None = None) -> Path:
     """The `.bat` `write_launcher` writes for a source checkout, naming its venv.
 
-    With no `python`, the venv is made, so the shim works; name one that is not there
+    WRITTEN BY `write_launcher`, never by hand, so what these tests judge is the shim the
+    code writes; and in the Windows format the owner runs, on every platform the suite runs
+    on. With no `python`, the venv is made, so the shim works; name one that is not there
     for a shim whose interpreter is gone."""
     if python is None:
         interpreter = folder.parent / "project" / ".venv" / "Scripts" / "python.exe"
         interpreter.parent.mkdir(parents=True, exist_ok=True)
         interpreter.write_bytes(b"MZ")
         python = str(interpreter)
-    folder.mkdir(parents=True, exist_ok=True)
-    shim = folder / "scrapex-native-host.bat"
-    shim.write_text(f'@echo off\r\n"{python}" -m scrapex.cli native-host %*\r\n',
-                    encoding="utf-8")
-    return shim
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sys, "platform", "win32")
+        patch.setattr(sys, "executable", python)
+        return nativehost.write_launcher(folder)
 
 
 def _manifest(folder: Path) -> dict:
@@ -172,6 +226,7 @@ def _as_frozen_path(tmp_path: Path) -> Path:
 @pytest.mark.parametrize("defect, works", [
     (None, True),
     ("unparseable", False),
+    ("not-utf-8", False),
     ("another-host", False),
     ("no-description", False),
     ("no-type", False),
@@ -201,10 +256,79 @@ def test_a_manifest_chrome_cannot_load_does_not_work(machine, tmp_path, defect, 
     elif defect == "an-origin-not-a-string":
         body["allowed_origins"].append(7)
     manifest = folder / f"{HOST_NAME}.json"
-    manifest.write_text("{ not json" if defect == "unparseable" else json.dumps(body),
-                        encoding="utf-8")
+    if defect == "not-utf-8":
+        manifest.write_bytes(b'{"name": "\xff\xfe"}')
+    else:
+        manifest.write_text("{ not json" if defect == "unparseable" else json.dumps(body),
+                            encoding="utf-8")
     registry.value = str(manifest)
     assert nativehost.registration("win32").works is works
+
+
+def _unreadable(monkeypatch, manifest: Path, *, after: int = 0) -> None:
+    """Reading `manifest` raises PermissionError -- a lock, a scanner holding the file --
+    once `after` reads of it have succeeded."""
+    real = Path.read_text
+    reads: list[Path] = []
+
+    def read_text(self, *args, **kwargs):
+        if self == manifest:
+            reads.append(self)
+            if len(reads) > after:
+                raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
+def test_a_manifest_that_cannot_be_read_now_is_not_one_chrome_cannot_load(
+        machine, tmp_path, monkeypatch, capsys):
+    """ONLY "NOT THERE" AND "NOT JSON" MEAN CHROME LOADS NOTHING. A manifest that cannot
+    be read NOW -- refused to this process, held by another -- may be one Chrome loads,
+    and reading it as "does not load" licensed replacing a helper that works: here the
+    project files'. It propagates instead, so the re-link route answers 500 with the
+    reason, the double-click says "could not", and nothing is written."""
+    folder, registry = machine
+    shim = _project_shim(folder)
+    manifest = _register(folder, registry, shim, [OTHER_ID])
+    written = manifest.read_bytes()
+    _as_frozen(monkeypatch, tmp_path)
+    _unreadable(monkeypatch, manifest)
+
+    with pytest.raises(PermissionError):
+        nativehost.registration("win32")
+    with pytest.raises(PermissionError):
+        nativehost.link_installed_engine("win32")
+    with pytest.raises(PermissionError):
+        nativehost.link(THIRD_ID, "win32")
+    scrapex_cli._link_chrome()
+
+    said = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert any(line.startswith("could not: PermissionError") for line in said), said
+    assert manifest.read_bytes() == written, "a manifest nobody could read was replaced"
+    assert registry.writes == []
+
+
+def test_a_manifest_is_judged_by_the_one_read_that_found_it(machine, tmp_path, monkeypatch):
+    """A SECOND READ COULD SWALLOW WHAT THE FIRST WOULD HAVE RAISED. `registration` read
+    the file, then asked `allowed_extension_ids` for its ids, which read it again and
+    answered [] on any OSError: a file that turned unreadable between the two allowed
+    nobody, so it 'did not work', and the project files' helper was taken."""
+    folder, registry = machine
+    shim = _project_shim(folder)
+    manifest = _register(folder, registry, shim, [OTHER_ID])
+    written = manifest.read_bytes()
+    _as_frozen(monkeypatch, tmp_path)
+    _unreadable(monkeypatch, manifest, after=1)
+
+    try:
+        outcome, _ = nativehost.link_installed_engine("win32")
+    except PermissionError:
+        outcome = "could not"
+
+    assert outcome in ("kept", "could not"), f"the project files' helper was {outcome}"
+    assert manifest.read_bytes() == written
+    assert registry.writes == []
 
 
 def test_a_manifest_whose_program_is_gone_does_not_work(machine, tmp_path):
@@ -242,6 +366,8 @@ def test_a_registration_chrome_can_start_works_and_says_what_it_starts(machine, 
 @pytest.mark.parametrize("launcher, project_files", [
     ("scrapex-native-host.bat", True),
     ("run-my-checkout.cmd", True),
+    # Windows names files without regard to case, and so does this rule.
+    ("RUN-MY-CHECKOUT.CMD", True),
     ("scrapex-native-host.sh", True),
     ("scrapex-engine.exe", False),
     ("scrapex-engine (1).exe", False),
@@ -275,6 +401,18 @@ def test_a_shim_whose_python_is_gone_does_not_work(machine, tmp_path):
     assert found.launcher == str(shim)
 
 
+def test_an_upper_case_shim_whose_python_is_gone_does_not_work(machine, tmp_path):
+    """`.BAT` is the same script to Windows as `.bat`, so its Python is checked too."""
+    folder, registry = machine
+    shim = _project_shim(tmp_path / "written", python=str(tmp_path / "moved" / "python.exe"))
+    folder.mkdir(parents=True, exist_ok=True)
+    upper = folder / "SCRAPEX-NATIVE-HOST.BAT"
+    upper.write_bytes(shim.read_bytes())
+    _register(folder, registry, upper, [PANEL_EXTENSION_ID])
+
+    assert nativehost.registration("win32").works is False
+
+
 def test_a_script_that_is_not_the_shim_is_judged_by_its_file_alone(machine):
     """A launcher given by hand with `--executable` names no interpreter this module can
     read, so it is believed while it exists."""
@@ -286,18 +424,43 @@ def test_a_script_that_is_not_the_shim_is_judged_by_its_file_alone(machine):
     assert nativehost.registration("win32").works is True
 
 
-def test_the_shim_write_launcher_writes_is_the_one_registration_reads(machine, tmp_path,
-                                                                      monkeypatch):
+def test_a_cmd_that_quotes_a_folder_is_believed_while_it_exists(machine, tmp_path):
+    """ONLY THE SHIM'S OWN LINE NAMES AN INTERPRETER. A launcher written by hand quotes
+    what it likes -- here the folder it changes into, which is no file -- and reading the
+    first quoted string as a Python would call it dead and hand Chrome's helper to the
+    next engine run. `_SHIM_INTERPRETER` reads only `"<python>" -m scrapex.cli
+    native-host`."""
+    folder, registry = machine
+    folder.mkdir(parents=True, exist_ok=True)
+    checkout = tmp_path / "work" / "my checkout"
+    checkout.mkdir(parents=True)
+    script = folder / "run-my-checkout.cmd"
+    script.write_text(f'@echo off\r\ncd /d "{checkout}"\r\ncall start-host.cmd %*\r\n',
+                      encoding="utf-8")
+    _register(folder, registry, script, [PANEL_EXTENSION_ID])
+
+    assert nativehost.registration("win32").works is True
+
+
+@pytest.mark.parametrize("platform, suffix", [("win32", ".bat"), ("linux", ".sh")])
+def test_the_shim_write_launcher_writes_is_the_one_registration_reads(
+        machine, tmp_path, monkeypatch, platform, suffix):
     """ONE FORMAT, WRITTEN IN ONE PLACE AND READ IN ANOTHER, held together here: the shim
-    names the interpreter that wrote it, and stops working when that interpreter goes."""
+    names the interpreter that wrote it, and stops working when that interpreter goes.
+
+    BOTH FORMATS ON EVERY RUNNER. The platform is driven, never read: CI runs on Linux
+    and wrote only the `.sh`, so the `.bat` the owner runs could drift from the reader
+    with every check green."""
     folder, registry = machine
     python = tmp_path / "venv" / "python.exe"
     python.parent.mkdir(parents=True)
     python.write_bytes(b"MZ")
     monkeypatch.setattr(sys, "executable", str(python))
-    shim = nativehost.write_launcher(folder)
+    with monkeypatch.context() as patch:
+        patch.setattr(nativehost.sys, "platform", platform)
+        shim = nativehost.write_launcher(folder)
+    assert shim.suffix == suffix
     _register(folder, registry, shim, [PANEL_EXTENSION_ID])
-    platform = "win32" if shim.suffix == ".bat" else "linux"
 
     assert nativehost.registration(platform).works is True
     python.unlink()
@@ -310,6 +473,88 @@ def test_other_platforms_read_the_manifest_from_chromes_folder(machine, tmp_path
     _register(folder, registry, exe, [PANEL_EXTENSION_ID])
     registry.value = None   # no registry outside Windows
     assert nativehost.registration("linux").works is True
+
+
+# ---- the registry read a fresh machine makes ---------------------------------------------
+
+class FakeWinreg(types.ModuleType):
+    """The standard library's `winreg`, as far as `_read_windows_registry` uses it.
+
+    Put in `sys.modules` for one test, so the read runs on every platform the suite runs
+    on. `opens` is what opening the key raises; `value` is its default value and kind,
+    or what reading that value raises."""
+
+    HKEY_CURRENT_USER = "HKEY_CURRENT_USER"
+
+    def __init__(self, *, opens=None, value=None) -> None:
+        super().__init__("winreg")
+        self.opens = opens
+        self.value = value
+        self.asked: list[tuple] = []
+
+    def OpenKey(self, root, key):
+        self.asked.append(("open", root, key))
+        if self.opens is not None:
+            raise self.opens
+        return contextlib.nullcontext("the key")
+
+    def QueryValueEx(self, key, name):
+        self.asked.append(("read", key, name))
+        if isinstance(self.value, type) and issubclass(self.value, BaseException):
+            raise self.value
+        return self.value
+
+
+MANIFEST_NAMED = r"C:\Users\Someone\AppData\Local\ScrapeX\com.scrapex.engine.json"
+
+
+@pytest.mark.parametrize("opens, value, named", [
+    pytest.param(FileNotFoundError, None, None, id="no-key"),
+    pytest.param(None, FileNotFoundError, None, id="a-key-with-no-default-value"),
+    pytest.param(None, (MANIFEST_NAMED, 1), MANIFEST_NAMED, id="a-path"),
+    pytest.param(None, (7, 4), None, id="a-number"),
+    pytest.param(None, (b"C:\\x.json", 3), None, id="bytes"),
+    pytest.param(None, ("", 1), None, id="empty"),
+])
+def test_the_registry_names_a_manifest_only_with_a_string(monkeypatch, opens, value, named):
+    """THE FRESH MACHINE'S READ, which every other test here replaces with a dict: no key
+    at all is 'nothing registered', and so is a value that names no file."""
+    winreg = FakeWinreg(opens=opens, value=value)
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+
+    assert nativehost._read_windows_registry() == named
+    assert winreg.asked[0] == (
+        "open", "HKEY_CURRENT_USER",
+        rf"Software\Google\Chrome\NativeMessagingHosts\{HOST_NAME}"), (
+        "the read asked somewhere other than the key Chrome reads first")
+    if opens is None:
+        assert winreg.asked[1] == ("read", "the key", None), "it read a named value"
+
+
+def test_a_registry_key_that_cannot_be_read_now_is_not_a_key_that_is_not_there(monkeypatch):
+    """Only 'no such key' means nothing is registered; a refusal to read it says nothing
+    about what Chrome finds, and propagates."""
+    monkeypatch.setitem(sys.modules, "winreg", FakeWinreg(opens=PermissionError))
+
+    with pytest.raises(PermissionError):
+        nativehost._read_windows_registry()
+
+
+def test_the_helper_asks_the_one_frozen_test_the_engine_has(machine, tmp_path, monkeypatch):
+    """`sys.frozen` IS ASKED IN ONE PLACE, `enginelaunch.frozen`, so that every caller
+    agrees on what the installed engine is. `nativehost` spelled the test out twice."""
+    folder, _ = machine
+    exe = tmp_path / "Downloads" / "scrapex-engine.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"MZ")
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    monkeypatch.setattr(enginelaunch, "frozen", lambda: True)
+
+    assert nativehost.resolve_launcher(None, tmp_path / "shim") == str(exe)
+    outcome, _ = nativehost.link_installed_engine("win32")
+    assert outcome == "linked"
+    assert _manifest(folder)["path"] == str(exe)
 
 
 # ---- the double-clicked engine ----------------------------------------------------------
@@ -554,11 +799,8 @@ def test_relinking_writes_the_registry_key_a_working_manifest_was_missing(
     assert nativehost.registration("win32").works is True
 
 
-def test_the_route_keeps_the_launcher_a_working_registration_starts(
-        machine, tmp_path, monkeypatch):
-    """The same, through the route the panel calls, from an extension the helper does
-    not list yet: Origin is any extension by design (`RefuseForeignOrigins`). It runs
-    on this machine's own platform, Windows through the fake registry."""
+def _route_client(tmp_path):
+    """The panel's re-link route, on a warehouse of the test's own."""
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
@@ -572,12 +814,19 @@ def test_the_route_keeps_the_launcher_a_working_registration_starts(
     conn.close()
     sources = tmp_path / "sources.yaml"
     sources.write_bytes(Path(MANIFEST_FILE).read_bytes())
+    return TestClient(create_app(warehouse, manifest_path=sources))
 
+
+def test_the_route_keeps_the_launcher_a_working_registration_starts(
+        machine, tmp_path, monkeypatch):
+    """The same, through the route the panel calls, from an extension the helper does
+    not list yet: Origin is any extension by design (`RefuseForeignOrigins`). It runs
+    on this machine's own platform, Windows through the fake registry."""
     folder, registry = machine
     shim = _project_shim(folder)
     _register(folder, registry, shim, [OTHER_ID])
     _as_frozen(monkeypatch, tmp_path)
-    client = TestClient(create_app(warehouse, manifest_path=sources))
+    client = _route_client(tmp_path)
 
     reply = client.post("/api/native-host/register", json={"extension_id": THIRD_ID},
                         headers={"Origin": f"chrome-extension://{THIRD_ID}"})
@@ -587,7 +836,28 @@ def test_the_route_keeps_the_launcher_a_working_registration_starts(
     assert _manifest(folder)["path"] == str(shim)
 
 
-# ---- the double-click, step by step ------------------------------------------------------
+def test_the_route_answers_with_the_reason_when_the_manifest_cannot_be_read(
+        machine, tmp_path, monkeypatch):
+    """A 500 that says why, and nothing written: the panel's repair must not replace a
+    helper it could not read."""
+    folder, registry = machine
+    shim = _project_shim(folder)
+    manifest = _register(folder, registry, shim, [OTHER_ID])
+    written = manifest.read_bytes()
+    _as_frozen(monkeypatch, tmp_path)
+    client = _route_client(tmp_path)
+    _unreadable(monkeypatch, manifest)
+
+    reply = client.post("/api/native-host/register", json={"extension_id": THIRD_ID},
+                        headers={"Origin": f"chrome-extension://{THIRD_ID}"})
+
+    assert reply.status_code == 500, reply.text
+    assert "Permission denied" in reply.json()["detail"]
+    assert manifest.read_bytes() == written
+    assert registry.writes == []
+
+
+# ---- the double-click hands the link to `ui` --------------------------------------------
 
 class _Registry:
     """`DatabaseRegistry.defaults()` with a report the test chooses."""
@@ -613,86 +883,34 @@ def _entry_module():
 
 @pytest.fixture()
 def double_click(monkeypatch, tmp_path):
-    """`_set_up_then_serve` with the database, the helper and the server recorded."""
-    from scrapex import cli as scrapex_cli
+    """`_set_up_then_serve`, with its database stubbed and what it hands `ui` recorded."""
     from scrapex.databases import registry as registry_module
 
     module = _entry_module()
     said: list[str] = []
-    seen: list[str] = []
+    handed: list[list[str]] = []
     monkeypatch.setattr(module, "_say", lambda line="": said.append(line))
-    monkeypatch.setattr(scrapex_cli, "main", lambda: seen.append("serve") or 0)
-
-    def arrange(statuses, link=None):
-        monkeypatch.setattr(registry_module.DatabaseRegistry, "defaults",
-                            classmethod(lambda cls: _Registry(tmp_path / "w.db", statuses)))
-
-        def linked(platform=None):
-            seen.append("link")
-            if isinstance(link, Exception):
-                raise link
-            return link or ("linked", None)
-        monkeypatch.setattr(nativehost, "link_installed_engine", linked)
-        code = module._set_up_then_serve()
-        return code, said, seen
-    return arrange
+    monkeypatch.setattr(scrapex_cli, "main", lambda: handed.append(list(sys.argv)) or 0)
+    monkeypatch.setattr(sys, "argv", ["scrapex-engine.exe"])
+    monkeypatch.setattr(registry_module.DatabaseRegistry, "defaults",
+                        classmethod(lambda cls: _Registry(tmp_path / "w.db",
+                                                          [(True, "Healthy")])))
+    code = module._set_up_then_serve()
+    return code, said, handed
 
 
-def test_the_double_click_links_the_helper_after_the_database_and_before_serving(double_click):
-    code, said, seen = double_click([(True, "Healthy")])
+def test_the_double_click_counts_three_steps_and_hands_ui_the_link(double_click):
+    """THE LINK IS `ui`'s NOW, decided by `ui`'s own gate. The double-click's own step 3
+    judged the warehouse a second way and moved the helper before the upgrade `ui` would
+    still try -- and that upgrade can refuse (the merge gate on #2032)."""
+    code, said, handed = double_click
     assert code == 0
-    assert seen == ["link", "serve"]
-    text = "\n".join(said)
-    assert text.index("Preparing your database") < text.index("Linking Chrome") \
-        < text.index("Starting the engine")
-
-
-def test_a_database_that_is_only_behind_still_lets_the_engine_take_the_helper(double_click):
-    """`scrapex ui` upgrades a database that is only behind (`cli._cmd_ui`), so this
-    engine is about to serve it."""
-    from scrapex.dbupgrade import BEHIND
-
-    _, _, seen = double_click([(False, BEHIND)])
-    assert seen == ["link", "serve"]
-
-
-def test_an_engine_that_cannot_open_the_warehouse_does_not_take_the_helper(double_click):
-    """AN OLDER COPY RUN AFTER A NEWER ONE. It cannot serve the upgraded warehouse, and a
-    helper moved to it would make Start engine fail for the copy that can."""
-    _, said, seen = double_click([(False, "Needs a newer ScrapeX")])
-    assert seen == ["serve"], "an engine that cannot open the warehouse took the helper"
-    assert any("Needs a newer ScrapeX" in line for line in said)
-
-
-def test_a_helper_that_cannot_be_written_does_not_stop_the_engine(double_click):
-    """The data path is plain HTTP and needs no helper: a refused registry write is said,
-    and the engine still starts."""
-    code, said, seen = double_click([(True, "Healthy")],
-                                    link=PermissionError("Access is denied"))
-    assert code == 0
-    assert seen == ["link", "serve"]
-    assert any("Access is denied" in line for line in said)
-
-
-@pytest.mark.parametrize("outcome, link, db, says", [
-    ("linked", ("linked", None), (True, "Healthy"), True),
-    ("moved", ("moved", None), (True, "Healthy"), True),
-    ("already", ("already", None), (True, "Healthy"), True),
-    ("kept", ("kept", None), (True, "Healthy"), False),
-    ("skipped", ("linked", None), (False, "Needs a newer ScrapeX"), False),
-    ("could not", PermissionError("Access is denied"), (True, "Healthy"), False),
-])
-def test_the_window_says_start_engine_brings_it_back_only_when_chrome_starts_this_copy(
-        double_click, tmp_path, outcome, link, db, says):
-    """After "kept" Chrome starts the PROJECT FILES, and after a refusal it starts
-    nothing: telling him the panel brings THIS engine back would be false in both."""
-    if isinstance(link, tuple):
-        link = (link[0], nativehost.Registration(tmp_path / "m.json", str(tmp_path / "x"),
-                                                 (PANEL_EXTENSION_ID,), True))
-    _, said, _ = double_click([db], link=link)
-    promised = any("Start engine in the ScrapeX panel starts it again" in line
-                   for line in said)
-    assert promised is says, f"after {outcome!r} the window promised a restart: {promised}"
+    assert handed == [["scrapex-engine.exe", "ui", "--no-open", "--link-chrome"]]
+    steps = [line.strip() for line in said if line.strip().startswith("[")]
+    assert steps == ["[1/3] Unpacking...", "[2/3] Preparing your database...",
+                     "[3/3] Starting the engine..."]
+    assert not any("Linking Chrome" in line for line in said), (
+        "the double-click links Chrome's helper before `ui` has decided to serve")
 
 
 def test_the_window_names_the_check_again_control_the_panel_draws(double_click):
@@ -700,21 +918,401 @@ def test_the_window_names_the_check_again_control_the_panel_draws(double_click):
     window said 'Check ScrapeX-Engine again', which no control in the panel is called."""
     import re
 
-    _, said, _ = double_click([(True, "Healthy")])
+    _, said, _ = double_click
     markup = (ROOT / "extension" / "app.html").read_text(encoding="utf-8")
     label = re.search(r'<button id="setup-recheck"[^>]*>([^<]+)</button>', markup).group(1)
     assert any(f'press "{label.strip()}"' in line for line in said), (
         f"the window tells him to press something Run's card does not call {label!r}")
 
 
-@pytest.mark.parametrize("outcome", ["linked", "moved", "kept", "already"])
-def test_every_outcome_of_the_link_is_said(double_click, tmp_path, outcome):
-    before = nativehost.Registration(tmp_path / "m.json", str(tmp_path / "old.bat"),
-                                     (PANEL_EXTENSION_ID,), True)
-    _, said, _ = double_click([(True, "Healthy")], link=(outcome, before))
-    step = "\n".join(said)
-    step = step[step.index("Linking Chrome"):step.index("Starting the engine")]
-    assert step.strip().count("\n") >= 1, f"the {outcome!r} outcome printed no result line"
-    if outcome in ("moved", "kept"):
-        assert str(tmp_path / "old.bat") in step, (
-            f"the {outcome!r} line does not name the program Chrome started before")
+def test_only_the_double_click_asks_ui_to_link_the_helper(monkeypatch, tmp_path):
+    """`--link-chrome` IS THE DOUBLE-CLICK'S ALONE. Chrome's helper starts `ui` when the
+    panel presses Start engine, the Startup entry at logon, a Restart through `relaunch`,
+    and the Scheduled Task runs `run-due`; none of them is a person who just ran this
+    copy, so none of them may move Chrome's helper to it."""
+    from scrapex import native, relaunch
+
+    launched: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "Popen", lambda command, **kw: launched.append(command))
+    monkeypatch.setattr(relaunch, "engine_log", lambda: tmp_path / "engine.log")
+    for frozen in (False, True):
+        monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+        native._spawn_engine(8199)
+        starts = {
+            "Chrome's helper (native._spawn_engine)": " ".join(launched[-1]),
+            "the Startup entry (autostart._command)": autostart._command(8199),
+            "the Scheduled Task (osschedule.task_command)": osschedule.task_command(),
+            "a Restart (relaunch._engine_command)": " ".join(relaunch._engine_command(8199)),
+        }
+        for who, command in starts.items():
+            assert "ui" in command or "run-due" in command, f"{who} starts nothing: {command}"
+            assert "--link-chrome" not in command, (
+                f"{who} asks `ui` to move Chrome's helper (frozen={frozen}): {command}")
+
+    naming = {path.relative_to(ROOT).as_posix()
+              for folder in ("scrapex", "packaging")
+              for path in (ROOT / folder).rglob("*.py")
+              if "--link-chrome" in path.read_text(encoding="utf-8")}
+    assert naming == {"scrapex/cli.py", "packaging/engine_entry.py"}, (
+        f"something other than the double-click names --link-chrome: {sorted(naming)}")
+
+
+def test_the_link_flag_is_hidden_from_help():
+    """No person types it, and help that offered it would invite one to."""
+    import argparse
+
+    parser = scrapex_cli.build_parser()
+    (subparsers,) = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    assert "--link-chrome" not in subparsers.choices["ui"].format_help()
+    assert parser.parse_args(["ui", "--link-chrome"]).link_chrome is True
+    assert parser.parse_args(["ui"]).link_chrome is False
+
+
+# ---- `ui` links only once it will serve ---------------------------------------------------
+
+@pytest.fixture()
+def served(monkeypatch, capsys):
+    """`scrapex ui` up to `uvicorn.run`, with the order of what it did recorded."""
+    import uvicorn
+
+    from scrapex.webui import app as webapp
+
+    done: list[str] = []
+    monkeypatch.setattr(scrapex_cli, "_bind_log_streams", lambda: None)
+    monkeypatch.setattr(scrapex_cli, "_opt_out_of_eco_qos", lambda: None)
+    monkeypatch.setattr(webapp, "create_app", lambda *a, **k: done.append("app") or object())
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: done.append("serve"))
+
+    def run(*flags: str) -> tuple[int, list[str]]:
+        code = scrapex_cli.main(["ui", "--no-open", "--port", "8199", *flags])
+        return code, capsys.readouterr().out.splitlines()
+
+    return SimpleNamespace(run=run, done=done)
+
+
+@pytest.fixture()
+def healthy(tmp_path, monkeypatch):
+    """A warehouse this build opens as it is."""
+    from scrapex.databases import DatabaseRegistry
+    from scrapex.databases.domain import EngineDatabase
+
+    registry = DatabaseRegistry(EngineDatabase(tmp_path / "engine" / "scrapex-engine.db"),
+                                pointer_file=tmp_path / "databases.json")
+    registry.initialize()
+    monkeypatch.setattr(DatabaseRegistry, "defaults", classmethod(lambda cls, **kw: registry))
+    return registry
+
+
+@pytest.fixture()
+def behind(tmp_path, monkeypatch):
+    """A warehouse that is only behind: built on the real migration stream with its
+    newest file held back, which then lands. Each `defaults()` is a fresh registry, so
+    the start reads the plan from disk."""
+    from scrapex import db as dbmod
+    from scrapex.databases import DatabaseRegistry
+    from scrapex.databases.domain import EngineDatabase
+
+    real = sorted(dbmod.MIGRATIONS_DIR.glob("*.sql"))
+    assert real, "the real stream has no migration above the baseline; nothing can be behind"
+    held = tmp_path / "migrations"
+    held.mkdir()
+    for file in real[:-1]:
+        shutil.copy2(file, held / file.name)
+    monkeypatch.setattr(dbmod, "MIGRATIONS_DIR", held)
+    path = tmp_path / "engine" / "scrapex-engine.db"
+    pointer = tmp_path / "databases.json"
+    DatabaseRegistry(EngineDatabase(path), pointer_file=pointer).initialize()
+    shutil.copy2(real[-1], held / real[-1].name)
+    monkeypatch.setattr(DatabaseRegistry, "defaults", classmethod(
+        lambda cls, **kw: cls(EngineDatabase(path), pointer_file=pointer)))
+    return path
+
+
+def _before(launcher: str) -> nativehost.Registration:
+    return nativehost.Registration(Path(r"C:\m\com.scrapex.engine.json"), launcher,
+                                   (PANEL_EXTENSION_ID,), True)
+
+
+def _link_answers(monkeypatch, answer, *, startup=False, schedule=False,
+                  record: list[str] | None = None) -> list[str]:
+    """`_link_chrome` with what Chrome's helper, Start with Windows and the Scheduled Task
+    answer -- each a result or an exception -- and a record of which was asked."""
+    asked = record if record is not None else []
+
+    def asks(name, result):
+        def answered(*args, **kwargs):
+            asked.append(name)
+            if isinstance(result, BaseException):
+                raise result
+            return result
+        return answered
+
+    monkeypatch.setattr(nativehost, "link_installed_engine", asks("link", answer))
+    monkeypatch.setattr(autostart, "move_to_this_copy", asks("startup", startup))
+    monkeypatch.setattr(osschedule, "move_to_this_copy", asks("schedule", schedule))
+    return asked
+
+
+def _said(capsys) -> list[str]:
+    return [line.strip() for line in capsys.readouterr().out.splitlines() if line.strip()]
+
+
+def test_ui_links_the_helper_after_its_gate_and_just_before_it_serves(
+        served, healthy, monkeypatch):
+    _link_answers(monkeypatch, ("linked", _before("x")), record=served.done)
+
+    code, said = served.run("--link-chrome")
+
+    assert code == 0
+    assert served.done == ["app", "link", "serve"]
+    heading = said.index("  Linking Chrome to this engine...")
+    serving = next(i for i, line in enumerate(said) if line.startswith("ScrapeX UI → "))
+    assert [line for line in said[heading:serving] if line.strip()] == [
+        "  Linking Chrome to this engine...",
+        "        done. The ScrapeX panel can now start this engine itself.",
+        "        Once it is closed, Start engine in the ScrapeX panel starts it again.",
+    ], "the link's lines are not the last thing said before the engine serves"
+
+
+def test_ui_started_any_other_way_never_links(served, healthy, monkeypatch):
+    """Start engine, Start with Windows and Restart all run `ui` without the flag."""
+    _link_answers(monkeypatch, ("linked", _before("x")), record=served.done)
+
+    code, said = served.run()
+
+    assert code == 0
+    assert served.done == ["app", "serve"]
+    assert not any("Linking Chrome" in line for line in said)
+
+
+def test_an_engine_whose_start_refuses_the_warehouse_never_links(served, healthy, monkeypatch):
+    """AN OLDER COPY RUN AFTER A NEWER ONE meets a warehouse it refuses ("Needs a newer
+    ScrapeX"), and a helper moved to it would make Start engine fail for the copy that
+    can serve it."""
+    import sqlite3
+
+    conn = sqlite3.connect(str(healthy.engine.path))
+    try:
+        conn.execute(f"PRAGMA user_version = {healthy.engine.latest_schema_version + 1}")
+        conn.commit()
+    finally:
+        conn.close()
+    _link_answers(monkeypatch, ("linked", _before("x")), record=served.done)
+
+    code, said = served.run("--link-chrome")
+
+    assert code == 1
+    assert served.done == [], "an engine that cannot open the warehouse took the helper"
+    assert not any("Linking Chrome" in line for line in said)
+
+
+def test_a_warehouse_that_is_only_behind_is_upgraded_before_the_helper_moves(
+        served, behind, machine, tmp_path, monkeypatch):
+    """`ui` backs up and upgrades a warehouse that is only behind, and only then links:
+    the copy run last takes the helper once it has shown it can serve."""
+    folder, registry = machine
+    old = _as_frozen(monkeypatch, tmp_path, "scrapex-engine.exe")
+    _register(folder, registry, old, [PANEL_EXTENSION_ID])
+    new = _as_frozen(monkeypatch, tmp_path, "scrapex-engine (1).exe")
+
+    code, said = served.run("--link-chrome")
+
+    assert code == 0
+    assert _manifest(folder)["path"] == str(new)
+    upgraded = next(i for i, line in enumerate(said) if line.startswith("upgraded the "))
+    assert upgraded < said.index("  Linking Chrome to this engine..."), (
+        "the helper moved before the upgrade that could still refuse")
+
+
+def test_an_upgrade_that_refuses_leaves_the_helper_on_the_copy_that_can_serve(
+        served, behind, machine, tmp_path, monkeypatch):
+    """THE GATE'S PROBE, KEPT AS A GUARD (#2032). A warehouse that is only behind let the
+    double-click's own step move the helper, on the promise that `ui` would upgrade it --
+    and the upgrade refuses when the drive has no room for the backup it takes first.
+    This copy then serves nothing, and Chrome's helper must still start the old one."""
+    from scrapex import storage
+
+    folder, registry = machine
+    old = _as_frozen(monkeypatch, tmp_path, "scrapex-engine.exe")
+    manifest = _register(folder, registry, old, [PANEL_EXTENSION_ID])
+    written = manifest.read_bytes()
+    _as_frozen(monkeypatch, tmp_path, "scrapex-engine (1).exe")
+    monkeypatch.setattr(storage, "free_space_or_why", lambda folder: (0, ""))
+
+    code, said = served.run("--link-chrome")
+
+    assert code == 1, "an engine whose upgrade refused started anyway"
+    assert manifest.read_bytes() == written, "the helper moved to a copy that serves nothing"
+    assert registry.writes == []
+    assert not any("Linking Chrome" in line for line in said)
+    assert served.done == []
+
+
+def test_a_helper_that_cannot_be_written_does_not_stop_the_engine(
+        served, healthy, monkeypatch):
+    """SAID, NEVER FATAL: the panel's data path is plain HTTP and needs no helper."""
+    _link_answers(monkeypatch, PermissionError("Access is denied"), record=served.done)
+
+    code, said = served.run("--link-chrome")
+
+    assert code == 0
+    assert served.done == ["app", "link", "serve"]
+    assert "        could not: PermissionError: Access is denied" in said
+
+
+def test_one_that_cannot_follow_is_said_and_the_engine_still_starts(
+        served, healthy, monkeypatch):
+    _link_answers(monkeypatch, ("moved", _before(OLD)),
+                  startup=PermissionError("Access is denied"), schedule=True,
+                  record=served.done)
+
+    code, said = served.run("--link-chrome")
+
+    assert code == 0
+    assert served.done == ["app", "link", "startup", "schedule", "serve"]
+    lines = [line.strip() for line in said if line.strip()]
+    heading = lines.index("Linking Chrome to this engine...")
+    assert lines[heading + 1:heading + 3] == [
+        f"done. Chrome and the ScrapeX schedules task now start this copy, not {OLD}.",
+        "could not move Start with Windows to this copy: PermissionError: Access is denied",
+    ]
+
+
+# ---- what the window says, one line per outcome ----------------------------------------
+
+OLD = r"C:\Users\Someone\Downloads\scrapex-engine.exe"
+SHIM = r"C:\Users\Someone\ScrapeX\scrapex-native-host.bat"
+
+#: Each outcome's own sentence, written out HERE so that swapping two in the one table
+#: that holds the words (`cli.LINK_LINES`) fails. When #839 redraws them, these follow.
+SENTENCES = {
+    "linked": "done. The ScrapeX panel can now start this engine itself.",
+    "moved": f"done. Chrome now starts this copy, not {OLD}.",
+    "moved, Start with Windows too":
+        f"done. Chrome and Start with Windows now start this copy, not {OLD}.",
+    "moved, the schedule too":
+        f"done. Chrome and the ScrapeX schedules task now start this copy, not {OLD}.",
+    "moved, both too":
+        f"done. Chrome, Start with Windows and the ScrapeX schedules task now start this "
+        f"copy, not {OLD}.",
+    "kept": f"left as it is: Chrome starts your project files ({SHIM}).",
+    "already": "already linked to this copy.",
+    "could not": "could not: PermissionError: Access is denied",
+}
+
+ARRANGED = {
+    "linked": (("linked", _before(OLD)), False, False),
+    "moved": (("moved", _before(OLD)), False, False),
+    "moved, Start with Windows too": (("moved", _before(OLD)), True, False),
+    "moved, the schedule too": (("moved", _before(OLD)), False, True),
+    "moved, both too": (("moved", _before(OLD)), True, True),
+    "kept": (("kept", _before(SHIM)), False, False),
+    "already": (("already", _before(OLD)), False, False),
+    "could not": (PermissionError("Access is denied"), False, False),
+}
+
+
+@pytest.mark.parametrize("case", SENTENCES)
+def test_each_outcome_says_its_own_sentence(monkeypatch, capsys, case):
+    """ONE SENTENCE PER OUTCOME, so 'moved' and 'kept' cannot trade places unnoticed: each
+    case is told by its own line, and by no other case's."""
+    answer, startup, schedule = ARRANGED[case]
+    _link_answers(monkeypatch, answer, startup=startup, schedule=schedule)
+
+    scrapex_cli._link_chrome()
+
+    said = _said(capsys)
+    assert said[0] == "Linking Chrome to this engine..."
+    assert said[1] == SENTENCES[case]
+    others = [line for other, line in SENTENCES.items() if other != case and line in said]
+    assert others == [], f"the {case!r} outcome also said another's line: {others}"
+
+
+@pytest.mark.parametrize("case, promised", [
+    ("linked", True), ("moved", True), ("already", True),
+    ("kept", False), ("could not", False),
+])
+def test_the_window_promises_start_engine_only_where_chrome_starts_this_copy(
+        monkeypatch, capsys, case, promised):
+    """After "kept" Chrome starts the PROJECT FILES, and after a refusal it starts
+    nothing: telling him the panel brings THIS engine back would be false in both."""
+    answer, startup, schedule = ARRANGED[case]
+    _link_answers(monkeypatch, answer, startup=startup, schedule=schedule)
+
+    scrapex_cli._link_chrome()
+
+    said = _said(capsys)
+    restart = "Once it is closed, Start engine in the ScrapeX panel starts it again."
+    assert (restart in said) is promised, f"after {case!r} the promise was {not promised}"
+
+
+@pytest.mark.parametrize("case", ["linked", "kept", "already", "could not"])
+def test_only_a_moved_helper_takes_start_with_windows_and_the_schedule_along(
+        monkeypatch, capsys, case):
+    answer, _, _ = ARRANGED[case]
+    asked = _link_answers(monkeypatch, answer, startup=True, schedule=True)
+
+    scrapex_cli._link_chrome()
+
+    assert asked == ["link"], f"after {case!r} the others were asked to follow: {asked}"
+
+
+def test_a_moved_helper_asks_start_with_windows_and_the_schedule_to_follow(
+        monkeypatch, capsys):
+    asked = _link_answers(monkeypatch, ("moved", _before(OLD)))
+
+    scrapex_cli._link_chrome()
+
+    assert asked == ["link", "startup", "schedule"]
+
+
+# ---- what follows a moved helper, end to end --------------------------------------------
+
+def test_a_double_click_that_moves_the_helper_takes_start_with_windows_and_the_schedule(
+        machine, tasks, tmp_path, monkeypatch, capsys):
+    """THE COLD READ'S TWIN (#2032). 'Moved' pointed Chrome's helper at the copy run last
+    and left Start with Windows and the Scheduled Task starting the old one: after the
+    next logon the old copy came up against a warehouse the new one had upgraded, and
+    refused it. Each follows now, through its own writer, on the port and the interval
+    it had."""
+    folder, registry = machine
+    old = _as_frozen(monkeypatch, tmp_path, "scrapex-engine.exe")
+    _register(folder, registry, old, [PANEL_EXTENSION_ID])
+    startup = autostart.install(port=8123)          # both turned on while the old copy ran
+    osschedule.install(interval_minutes=30)
+    new = _as_frozen(monkeypatch, tmp_path, "scrapex-engine (1).exe")
+
+    scrapex_cli._link_chrome()
+
+    assert _manifest(folder)["path"] == str(new)
+    launcher = startup.read_text(encoding="utf-8")
+    assert f'""{new}"" ui --port 8123' in launcher and str(old) not in launcher, launcher
+    assert tasks.task == (f'"{new}" run-due', 30)
+    assert (f"done. Chrome, Start with Windows and the ScrapeX schedules task now start "
+            f"this copy, not {old}.") in _said(capsys)
+
+
+def test_a_moved_helper_leaves_what_starts_the_project_files_where_it_is(
+        machine, tasks, tmp_path, monkeypatch, capsys):
+    """Start with Windows and the Scheduled Task turned on from the project files are a
+    choice made by hand, like the helper that starts them: a copy of the installed engine
+    taking Chrome's helper from another copy leaves both on the project files."""
+    folder, registry = machine
+    interpreter = tmp_path / "work" / ".venv" / "Scripts" / "python.exe"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_bytes(b"MZ")
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.setattr(sys, "executable", str(interpreter))
+    startup = autostart.install(port=8000)
+    osschedule.install(interval_minutes=15)
+    startup_bytes, task = startup.read_bytes(), tasks.task
+    old = _as_frozen(monkeypatch, tmp_path, "scrapex-engine.exe")
+    _register(folder, registry, old, [PANEL_EXTENSION_ID])
+    new = _as_frozen(monkeypatch, tmp_path, "scrapex-engine (1).exe")
+
+    scrapex_cli._link_chrome()
+
+    assert _manifest(folder)["path"] == str(new)
+    assert startup.read_bytes() == startup_bytes, "Start with Windows left the project files"
+    assert tasks.task == task and len(tasks.created) == 1, "the task left the project files"
+    assert f"done. Chrome now starts this copy, not {old}." in _said(capsys)

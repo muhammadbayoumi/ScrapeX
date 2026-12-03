@@ -13,6 +13,7 @@ says in its own header who wrote it and how to remove it.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from . import enginelaunch
@@ -69,6 +70,37 @@ def install(port: int = DEFAULT_ENGINE_PORT) -> Path:
         f'CreateObject("Wscript.Shell").Run "{command}", 0, False\n',
         encoding="utf-8")
     return target
+
+
+#: The launcher `install` writes, read back by `move_to_this_copy`: the one command it
+#: runs, its quotes doubled the way VBS escapes them, and the port the engine serves on,
+#: which a move keeps. One format in two places, held together by a test that installs
+#: and reads back (tests/test_autostart.py).
+_RUNS = re.compile(r'\.Run "(?P<command>(?:[^"]|"")*)", 0, False')
+_PORT = re.compile(r" ui --port (?P<port>\d+)")
+
+
+def move_to_this_copy() -> bool:
+    """Point an existing entry at THIS copy of the installed engine. True when it moved.
+
+    What a double-click does when it moves Chrome's helper off another copy of the
+    installed engine (`cli._link_chrome`, #839): the engine that starts at logon follows
+    it, on the port it had, through `install` -- this entry's one writer. Only an entry
+    that starts another copy of the installed engine moves
+    (`enginelaunch.other_installed_copy`). None is ever created, and one that starts the
+    project files, this program, or anything `install` did not write stays as it is.
+    """
+    try:
+        text = launcher_path().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    runs = _RUNS.search(text)
+    command = runs["command"].replace('""', '"') if runs else ""
+    port = _PORT.search(command)
+    if port is None or enginelaunch.other_installed_copy(command, "ui") is None:
+        return False
+    install(int(port["port"]))
+    return True
 
 
 def remove() -> bool:

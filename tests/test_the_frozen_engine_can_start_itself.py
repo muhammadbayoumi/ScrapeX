@@ -272,3 +272,81 @@ def test_relaunch_is_reachable_because_the_engine_spawns_it_by_name():
     assert asked, (
         f"the engine spawns {positional} and the entry point recognises none of "
         f"it, so the child becomes a silent native host: {argv}")
+
+
+# --------------------------------------------------------------------- #839
+
+OLD = r"C:\Users\Someone\Downloads\scrapex-engine.exe"
+NEW = r"C:\Users\Someone\Downloads\scrapex-engine (1).exe"
+
+
+@pytest.mark.parametrize("subcommand, rest", [
+    ("ui", ("--port", "8000")),
+    ("run-due", ()),
+])
+def test_a_command_engine_command_wrote_is_read_back_as_the_copy_it_starts(
+        monkeypatch, subcommand, rest):
+    """ONE FORMAT, WRITTEN BY `engine_command` AND READ BY `other_installed_copy`: the
+    Startup entry and the Scheduled Task both hold such a line, and a copy of the
+    installed engine reads which copy it starts -- a program whose name has a space and
+    brackets in it, as the second download's does."""
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys.executable", OLD)
+    written = enginelaunch.engine_command(subcommand, *rest)
+    monkeypatch.setattr("sys.executable", NEW)
+
+    assert enginelaunch.other_installed_copy(written, subcommand) == OLD
+    logged = rf'cmd /c {written} >> "C:\Users\Someone\.scrapex\engine.log" 2>&1'
+    assert enginelaunch.other_installed_copy(logged, subcommand) == OLD
+    assert enginelaunch.other_installed_copy(written, "export") is None, (
+        "a line that runs another subcommand was read as this one")
+    monkeypatch.setattr("sys.executable", OLD)
+    assert enginelaunch.other_installed_copy(written, subcommand) is None, (
+        "this program's own line was read as another copy's")
+
+
+def test_the_project_files_and_a_script_are_never_another_copy(monkeypatch):
+    """What starts the project files -- an interpreter on `-m scrapex.cli`, or a script --
+    is a choice made by hand, and is never read as a copy of the installed engine."""
+    monkeypatch.setattr("sys.frozen", False, raising=False)
+    monkeypatch.setattr("sys.executable", r"C:\work\.venv\Scripts\python.exe")
+    source = enginelaunch.engine_command("ui", "--port", "8000")
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys.executable", NEW)
+
+    assert enginelaunch.other_installed_copy(
+        rf'cmd /c cd /d "C:\work" && {source}', "ui") is None
+    assert enginelaunch.other_installed_copy(
+        r'"C:\work\start-engine.CMD" ui --port 8000', "ui") is None
+    assert enginelaunch.other_installed_copy("start the engine somehow", "ui") is None
+    assert enginelaunch.other_installed_copy("", "ui") is None
+
+
+def test_only_a_copy_of_the_installed_engine_has_another_copy_to_take_over(monkeypatch):
+    """From source there is no installed engine here to move anything to: the project
+    files write their own entries, by hand."""
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys.executable", OLD)
+    written = enginelaunch.engine_command("ui", "--port", "8000")
+    monkeypatch.setattr("sys.frozen", False, raising=False)
+    monkeypatch.setattr("sys.executable", r"C:\work\.venv\Scripts\python.exe")
+
+    assert enginelaunch.other_installed_copy(written, "ui") is None
+
+
+def test_one_list_says_which_launchers_are_the_project_files(monkeypatch, tmp_path):
+    """Chrome's helper, the Startup entry and the Scheduled Task judge a launcher by ONE
+    list, so a launcher that means the project files means them everywhere: change the
+    list and all three follow."""
+    from scrapex import nativehost
+
+    monkeypatch.setattr(enginelaunch, "SCRIPT_SUFFIXES", frozenset({".ps1"}))
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys.executable", NEW)
+
+    helper = nativehost.Registration(None, str(tmp_path / "start-host.ps1"), (), True)
+    assert helper.starts_project_files is True, "Chrome's helper reads a list of its own"
+    assert enginelaunch.other_installed_copy(
+        r'"C:\work\start-engine.ps1" ui --port 8000', "ui") is None
+    assert enginelaunch.other_installed_copy(
+        r'"C:\work\start-engine.bat" ui --port 8000', "ui") == r"C:\work\start-engine.bat"

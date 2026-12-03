@@ -896,6 +896,93 @@ def _upgrade_what_is_only_behind(registry, report: dict) -> dict:
     return report
 
 
+#: What the double-click's window says about Chrome's helper (#839): each outcome's own
+#: line, HERE AND NOWHERE ELSE, because the words wait on the owner's stage-6 answer on
+#: #839 and changing one must be changing this table. tests/test_the_helper_links_itself.py
+#: pins each sentence to its outcome, so two cannot trade places. `{old}` is the program
+#: Chrome started before, `{error}` what refused, `{entry}` the one that could not follow.
+LINK_LINES = {
+    "heading": "Linking Chrome to this engine...",
+    "linked": "done. The ScrapeX panel can now start this engine itself.",
+    "moved": "done. Chrome now starts this copy, not {old}.",
+    "moved+startup": "done. Chrome and Start with Windows now start this copy, not {old}.",
+    "moved+schedule": ("done. Chrome and the ScrapeX schedules task now start this copy, "
+                       "not {old}."),
+    "moved+startup+schedule": ("done. Chrome, Start with Windows and the ScrapeX schedules "
+                               "task now start this copy, not {old}."),
+    "kept": "left as it is: Chrome starts your project files ({old}).",
+    "already": "already linked to this copy.",
+    "could not": "could not: {error}",
+    "startup": "Start with Windows",
+    "schedule": "the ScrapeX schedules task",
+    "could not move": "could not move {entry} to this copy: {error}",
+    "restartable": "Once it is closed, Start engine in the ScrapeX panel starts it again.",
+}
+
+
+def _link_chrome() -> None:
+    """Point Chrome's helper at THIS copy of the installed engine, and say so (#839).
+
+    THE DOUBLE-CLICK'S, AND ONLY ITS. `packaging/engine_entry.py` asks `ui` for it with
+    `--link-chrome`; Chrome's helper starting the engine, the Startup entry, a Restart and
+    the Scheduled Task never pass it. A person who has just run this copy is the one
+    reason to move the helper to it.
+
+    ONLY ONCE THIS START WILL SERVE. `_cmd_ui` calls this after its own gate, its upgrade
+    and building the app, just before it serves. An older copy run after a newer one meets
+    a warehouse it refuses ("Needs a newer ScrapeX"), an upgrade refuses too when there is
+    no room for the backup it takes first, and a build that cannot make its app (0.3.0)
+    serves nothing either; a helper moved to any of them would make Start engine fail for
+    the copy that can. The link was the double-click's own step, which judged the
+    warehouse a second way and ran before the upgrade that could still refuse (the merge
+    gate on #2032).
+
+    WHAT IT WRITES, AND WHAT IT NEVER TAKES, is `nativehost.link_installed_engine`'s. When
+    that MOVES the helper off another copy of the installed engine, Start with Windows and
+    the Scheduled Task follow, each through its own writer and only where it starts
+    another copy too, so the copy run last is the one that starts at logon as well.
+
+    THIS STEP ONCE CLAIMED TO REGISTER THE NATIVE HOST, AND COULD NOT: it called
+    `nativehost.install()` with no extension id, raised TypeError on every machine, and a
+    bare `except` swallowed it. The id IS known: `extension/manifest.json`'s `key` pins it
+    (`nativehost.PANEL_EXTENSION_ID`).
+
+    SAID, NEVER FATAL: the panel's data path is plain HTTP and needs no helper, so nothing
+    that goes wrong here may stop the engine starting.
+    """
+    from . import autostart, nativehost, osschedule
+
+    def say(key: str, **values: object) -> None:
+        print("        " + LINK_LINES[key].format(**values), flush=True)
+
+    print("  " + LINK_LINES["heading"], flush=True)
+    try:
+        outcome, before = nativehost.link_installed_engine()
+    except Exception as exc:
+        say("could not", error=f"{type(exc).__name__}: {exc}")
+        print(flush=True)
+        return
+    followed: list[str] = []
+    refused: list[tuple[str, str]] = []
+    if outcome == "moved":
+        for entry, move in (("startup", autostart.move_to_this_copy),
+                            ("schedule", osschedule.move_to_this_copy)):
+            try:
+                if move():
+                    followed.append(entry)
+            except Exception as exc:
+                refused.append((entry, f"{type(exc).__name__}: {exc}"))
+    # The "moved" line names what followed the helper: "moved+startup", and so on.
+    say("+".join([outcome, *followed]), old=before.launcher)
+    for entry, error in refused:
+        say("could not move", entry=LINK_LINES[entry], error=error)
+    if outcome != "kept":
+        # Only where Chrome now starts THIS program: after "kept" it starts the project
+        # files, and after "could not" whatever it started before.
+        say("restartable")
+    print(flush=True)
+
+
 def _cmd_ui(args: argparse.Namespace) -> int:
     # THE ENGINE FIRST OF ALL. Launched from the Startup folder it runs
     # under pythonw, which hands the process no stdout and no stderr at
@@ -959,6 +1046,11 @@ def _cmd_ui(args: argparse.Namespace) -> int:
         start_worker=True,
         databases=registry,
     )
+    # THE DOUBLE-CLICK'S LINK, HERE AND NOT EARLIER: this start has passed its gate and
+    # its upgrade, and its app is built, so it will serve (`_link_chrome`). `getattr`
+    # because a Namespace built by hand, as several tests build one, has no such attribute.
+    if getattr(args, "link_chrome", False):
+        _link_chrome()
     url = f"http://{args.host}:{args.port}"
     # `flush=True`, AND IT IS LOAD-BEARING. This is the last thing printed before
     # uvicorn takes the process for as long as the engine runs, so nothing after
@@ -1405,6 +1497,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=8000, help="port (default: 8000)")
     p.add_argument("--db", help="database path")
     p.add_argument("--no-open", action="store_true", help="do not auto-open the browser")
+    # The double-click's alone (`packaging/engine_entry.py`): point Chrome's helper at
+    # this copy once the start has passed its gate (`_link_chrome`). Hidden, because no
+    # person types it and nothing else may pass it.
+    p.add_argument("--link-chrome", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(func=_cmd_ui)
 
     p = sub.add_parser("relaunch",

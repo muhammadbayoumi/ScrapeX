@@ -24,6 +24,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import enginelaunch
+
 HOST_NAME = "com.scrapex.engine"
 
 #: THE PANEL'S EXTENSION ID, AS IT SHIPS. `extension/manifest.json`'s `key` pins it,
@@ -37,11 +39,6 @@ PANEL_EXTENSION_ID = "ekcgggphcfdbjgfkcmjagehfjhijeang"
 # Where HKCU names the manifest. Chrome looks here first, then HKLM, and HKCU wins
 # (chromium/src@4b0844bf launch_context_win.cc:183-201); ScrapeX writes only HKCU.
 _REGISTRY_KEY = rf"Software\Google\Chrome\NativeMessagingHosts\{HOST_NAME}"
-
-#: A source checkout is started through an interpreter, so its launcher is a SCRIPT:
-#: the shim `write_launcher` writes, or one given by hand with `--executable`. The
-#: installed engine is one compiled program and is its own launcher.
-_SCRIPT_SUFFIXES = frozenset({".bat", ".cmd", ".sh"})
 
 # Chrome looks for the manifest in a per-OS location.
 _MANIFEST_DIRS = {
@@ -88,7 +85,7 @@ def resolve_launcher(executable: str | None, directory: Path) -> str:
     """An executable Chrome can actually start."""
     if executable:
         return executable
-    if getattr(sys, "frozen", False):        # the PyInstaller build: run ourselves
+    if enginelaunch.frozen():                # the PyInstaller build: run ourselves
         return sys.executable
     return str(write_launcher(directory))
 
@@ -130,8 +127,13 @@ def allowed_extension_ids(platform: str | None = None,
         manifest = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
+    return _ids_in(manifest.get("allowed_origins") or [])
+
+
+def _ids_in(origins) -> list[str]:
+    """The extension id in each allowed origin, once each, in the manifest's order."""
     ids: list[str] = []
-    for origin in manifest.get("allowed_origins") or []:
+    for origin in origins:
         candidate = str(origin).removeprefix("chrome-extension://").rstrip("/")
         if candidate.isalnum() and candidate not in ids:
             ids.append(candidate)
@@ -201,7 +203,7 @@ class Registration:
     @property
     def starts_project_files(self) -> bool:
         return (self.launcher is not None
-                and Path(self.launcher).suffix.lower() in _SCRIPT_SUFFIXES)
+                and Path(self.launcher).suffix.lower() in enginelaunch.SCRIPT_SUFFIXES)
 
 
 def registration(platform: str | None = None) -> Registration:
@@ -213,7 +215,14 @@ def registration(platform: str | None = None) -> Registration:
         manifest = manifest_path(platform)
     try:
         body = json.loads(manifest.read_text(encoding="utf-8")) if manifest else None
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
+        # NOT THERE, OR NOT JSON (a decoding error is a ValueError too): what Chrome
+        # reports as "not found". ANY OTHER OSError PROPAGATES. A manifest that cannot be
+        # read NOW -- refused to this process, held by another -- may be one Chrome loads,
+        # and reading it as "does not load" would license replacing a helper that works:
+        # the re-link route answers 500 with the reason instead, the double-click says
+        # "could not", and nothing is written. The file is read once, here, for the same
+        # reason: a second read that swallowed what this one would raise is the same hole.
         body = None
     # What Chrome's loader requires before it reads `path`
     # (native_messaging_host_manifest.cc:77-118): one entry that is not a string
@@ -227,9 +236,9 @@ def registration(platform: str | None = None) -> Registration:
     program = Path(body["path"])
     if not program.is_absolute() and platform == "win32":
         program = manifest.parent / program      # Chrome's rule on Windows (:224-234)
-    ids = tuple(allowed_extension_ids(platform, manifest))
+    ids = tuple(_ids_in(origins))
     works = bool(ids) and program.is_absolute() and program.is_file()
-    if works and program.suffix.lower() in _SCRIPT_SUFFIXES:
+    if works and program.suffix.lower() in enginelaunch.SCRIPT_SUFFIXES:
         # A SHIM WHOSE PYTHON IS GONE STARTS NOTHING, though every file Chrome looks
         # for is there: Chrome starts the script and it exits at once ("Native host
         # has exited."). Measured 2026-11-28, when OneDrive moved the project folder.
@@ -266,7 +275,8 @@ def link_installed_engine(platform: str | None = None) -> tuple[str, Registratio
         linked    none worked, or the panel was missing from this program's own:
                   Chrome now starts this program for the panel
         moved     it started another copy of the installed engine: it starts this
-                  one now, and every extension it allowed is still allowed
+                  one now, and every extension it allowed is still allowed; Start
+                  with Windows and the Scheduled Task follow (`cli._link_chrome`)
         kept      it starts the project files, which are never moved by this
         already   it already starts this program for the panel; nothing written
 
@@ -280,7 +290,7 @@ def link_installed_engine(platform: str | None = None) -> tuple[str, Registratio
     which Chrome would start as a REPL on its pipe; the project files are registered
     by `install-native-host`, which writes the shim.
     """
-    if not getattr(sys, "frozen", False):
+    if not enginelaunch.frozen():
         raise RuntimeError("only the installed engine registers itself when it is "
                            "double-clicked; the project files use install-native-host")
     found = registration(platform)
