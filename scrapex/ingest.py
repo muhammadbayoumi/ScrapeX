@@ -276,9 +276,14 @@ def _get_product(conn, source_id: int, r: dict, run_id: int | None = None,
     this, a product renamed at the source kept its first-seen name forever —
     the change was neither stored as history nor reflected in current state.
     """
+    # Every stored column of TRACKED_PRODUCT_FIELDS, or the diff below compares the
+    # incoming value with '' and records a change that never happened on every crawl.
+    # parent_sku was missing: 80,628 false events on his warehouse (#1902).
+    # tests/test_a_parent_sku_change_that_never_happened_is_not_kept.py holds this
+    # list to the tuple.
     row = conn.execute(
         "SELECT source_product_id, curation, product_name_ar, product_link, brand, brand_ar, "
-        "       external_sku, status, category_path_ar, category_external_id, "
+        "       external_sku, parent_sku, status, category_path_ar, category_external_id, "
         "       product_name, product_name_lang, category_path, display_method "
         "FROM source_product WHERE source_id = ? AND external_product_id = ?",
         (source_id, r["external_product_id"]),

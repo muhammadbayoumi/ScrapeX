@@ -1,5 +1,5 @@
 {
-  "version": "0.4.97",
+  "version": "0.4.98",
   "schema": [
     "schema.sql v17",
     "0018_a_job_may_interpret_what_a_crawl_stored.sql",
@@ -11,7 +11,8 @@
     "0024_one_switch_for_scheduled_runs.sql",
     "0025_tenders_kept_as_ocds_releases.sql",
     "0026_tender_history_kept_as_jsonb.sql",
-    "0027_a_job_may_crawl_a_tender_source.sql"
+    "0027_a_job_may_crawl_a_tender_source.sql",
+    "0028_a_parent_sku_change_that_never_happened_is_not_kept.sql"
   ],
   "protocol": "1",
   "endpoints": [
