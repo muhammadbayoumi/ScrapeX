@@ -1202,3 +1202,203 @@ def test_a_header_carries_the_grid_header_label(page):
     assert labels["brand"] == "Brand", labels
     assert labels["country_code_alpha2"] == "Country code", labels
     assert all(v is not None for v in labels.values()), labels
+
+
+# ---- #1828: what Choose Columns lists, what a key does there, what a moved line reads --
+#
+# Round 7's review measured each of these on his rows, and no test caught one of them.
+
+def _open_chooser(page, ready):
+    page.click("#grid-columns-button")
+    page.wait_for_selector(ready, timeout=3000)
+
+
+def _drawn(page, zone):
+    """The rows a zone of Choose Columns draws, top to bottom."""
+    return page.eval_on_selector_all(
+        f'[data-zone-body="{zone}"] .column-chooser-row',
+        "rows => rows.map(row => row.dataset.field)")
+
+
+def _orders(page):
+    return [post["body"]["order"] for post in page.evaluate("() => window.__posts")
+            if (post["body"] or {}).get("order")]
+
+
+def test_one_arrow_press_moves_a_row_past_the_row_drawn_beside_it(page_factory):
+    """A key the dialog does not draw sits between two it does in the saved order, because
+    a publish registers every column it exported. Arrow Down stepped to that key, so a
+    press saved an order and moved nothing he could see: on MADAR, 80 presses and 80
+    saves moved «Brand» one row."""
+    fields = {"fields": [
+        {"field_key": key, "display_name": label, "is_hidden": False}
+        for key, label in [("product_name", "Product name"),
+                           ("kept_for_the_export", "Kept for the export"),
+                           ("price", "Price"), ("unit", "Unit")]]}
+    page, context = page_factory(fields=fields)
+    try:
+        _open_chooser(page, '.column-chooser-row[data-field="unit"]')
+        assert _drawn(page, "table") == ["product_name", "price", "unit"]
+
+        page.focus('.column-chooser-row[data-field="product_name"] .column-chooser-handle')
+        page.keyboard.press("ArrowDown")
+        page.wait_for_function("() => window.__posts.length === 1", timeout=3000)
+        assert _drawn(page, "table") == ["price", "product_name", "unit"]
+        # The key he cannot see keeps its place among the others.
+        assert _orders(page) == [["kept_for_the_export", "price", "product_name", "unit"]]
+        focused = page.evaluate(
+            "() => document.activeElement.closest('.column-chooser-row').dataset.field")
+        assert focused == "product_name", "focus left the row it moved"
+
+        page.keyboard.press("ArrowUp")
+        page.wait_for_function("() => window.__posts.length === 2", timeout=3000)
+        assert _drawn(page, "table") == ["product_name", "price", "unit"]
+        assert _orders(page)[1] == ["kept_for_the_export", "product_name", "price", "unit"]
+
+        # At either end of the list there is no row to pass, and nothing is saved.
+        page.keyboard.press("ArrowUp")
+        page.focus('.column-chooser-row[data-field="unit"] .column-chooser-handle')
+        page.keyboard.press("ArrowDown")
+        page.wait_for_timeout(300)
+        assert len(_orders(page)) == 2, _orders(page)
+    finally:
+        context.close()
+
+
+def test_a_promoted_detail_he_hid_stays_listed_under_the_details(page_factory):
+    """He ticked a detail, a publish registered it, and he unticked «Keep … in the
+    table». It is still a column of the table, and the record still shows it as a detail,
+    so the dialog lists it under «In the details», where ticking it brings it back. It
+    was in neither list; main lists it there. A key kept only for the export stays out,
+    hidden or not: its control is the panel's Columns list."""
+    payload = _payload()
+    payload["hidden_promoted"] = [{"key": "Colour", "label": "Colour"}]
+    fields = _fields()
+    fields["fields"] += [
+        {"field_key": "Colour", "display_name": None, "original_name": "Colour",
+         "label": "Colour", "is_hidden": True},
+        {"field_key": "kept_for_the_export", "display_name": None,
+         "original_name": "kept_for_the_export", "label": "kept_for_the_export",
+         "is_hidden": True},
+    ]
+    page, context = page_factory(payload, fields=fields)
+    try:
+        _open_chooser(page, '.column-chooser-row[data-field="Colour"]')
+        assert _drawn(page, "details") == ["Colour"]
+        box = '.column-chooser-row[data-field="Colour"] input[type=checkbox]'
+        assert page.get_attribute(box, "aria-label") == "Keep Colour in the table"
+        page.check(box)
+        page.wait_for_function("() => window.__posts.length === 1", timeout=3000)
+        assert page.evaluate("() => window.__posts[0].body") == {
+            "field_key": "Colour", "hidden": False}
+        assert "Colour" in _drawn(page, "table") and _drawn(page, "details") == []
+    finally:
+        context.close()
+
+
+def test_a_moved_line_reads_what_its_cell_reads(page_factory):
+    """Each line of «Moved out of the table» is drawn by its column's own cell formatter,
+    so it reads what the cell reads: «In stock», not the stored «in_stock»; the country
+    beside its code; the price with its currency and unit; the tax state Tax prints in
+    place of its empty field. A blank cell reads «—» on the card."""
+    moved = [{"key": "availability", "label": "Availability"},
+             {"key": "country_code_alpha2", "label": "Country code"},
+             {"key": "price", "label": "Price"},
+             {"key": "tax", "label": "Tax"},
+             {"key": "brand", "label": "Brand"}]
+    keys = [column["key"] for column in moved]
+
+    drawn = _payload()
+    drawn["columns"] = [c for c in drawn["columns"] if c["key"] not in keys] + moved
+    page, context = page_factory(drawn)
+    try:
+        cells = page.evaluate("""(keys) => Object.fromEntries(keys.map((key) => [key,
+            document.querySelector(`#grid .dg-body .dg-row[data-index="0"]
+                                    .dg-cell[data-field="${key}"]`).innerText]))""", keys)
+    finally:
+        context.close()
+
+    hidden = _payload()
+    hidden["columns"] = [c for c in hidden["columns"] if c["key"] not in keys]
+    hidden["moved_to_details"] = moved
+    page, context = page_factory(hidden, offer=OFFER_WITH_HISTORY)
+    try:
+        page.evaluate("""() => document.querySelector(
+            '#grid .dg-body .dg-row[data-index="0"] .dg-select').click()""")
+        page.click('#offer-panel [data-inspector-view="details"]')
+        page.wait_for_selector("#offer-panel .spec-row", timeout=5000)
+        lines = page.evaluate("""() => {
+            const card = [...document.querySelectorAll('#offer-panel .record-card')]
+              .find((box) => /moved out of the table/i.test(box.textContent));
+            return Object.fromEntries([...card.querySelectorAll('.spec-row')].map((row) =>
+              [row.querySelector('dt').textContent, row.querySelector('dd').innerText]));
+        }""")
+    finally:
+        context.close()
+
+    assert lines["Availability"] == "In stock", lines
+    for column in moved:
+        cell = cells[column["key"]]
+        expected = cell if cell.strip() else "—"
+        assert lines[column["label"]] == expected, (column["key"], cell, lines)
+
+
+def _promotable(*rows):
+    return {"attributes": [
+        {"attribute_code": code, "label": label, "products": 2, "of_products": 3,
+         "promoted": False, **extra}
+        for code, label, extra in rows]}
+
+
+def _promote_heads(page):
+    """Each promotable row's name, and the heading and sentence of the list it sits in."""
+    return page.evaluate("""() => Object.fromEntries(
+        [...document.querySelectorAll('.column-chooser-promote-row')].map((row) => {
+          const zone = row.closest('[data-zone="promote"]');
+          return [row.querySelector('.column-chooser-name').textContent,
+                  zone.querySelector('h3').textContent + ' | ' +
+                  zone.querySelector('p').textContent];
+        }))""")
+
+
+def test_each_kind_of_fact_he_can_promote_sits_under_its_own_sentence(page_factory):
+    """A tick does a different thing to each kind, so each has its own list and the one
+    sentence true of its rows: a detail becomes a column of the table and the export; a
+    filter the shop offers is a column of the export already and joins the table; an
+    axis joins the export only. One sentence for all three promised a filter the export
+    it already had, and an axis a table column it never gets."""
+    promotable = _promotable(
+        ("colour", "Colour", {"by_the_site": False, "kind": "detail"}),
+        ("shipping", "Shipping Method", {"by_the_site": True, "kind": "detail"}),
+        ("axis:Size", "Size", {"by_the_site": False, "kind": "axis"}))
+    page, context = page_factory(promotable=promotable)
+    try:
+        _open_chooser(page, ".column-chooser-promote-row")
+        page.wait_for_function(
+            "() => document.querySelectorAll('.column-chooser-promote-row').length === 3")
+        heads = _promote_heads(page)
+        assert heads["Colour"].startswith("Details you can promote | "), heads
+        assert "a column of the table and the export" in heads["Colour"], heads
+        assert heads["Shipping Method"].startswith("Site filters you can promote | "), heads
+        assert "The export has each as a column already" in heads["Shipping Method"], heads
+        assert "take it out of the table, and the export keeps it" in heads["Shipping Method"]
+        assert heads["Size"].startswith("Variation axes you can promote | "), heads
+        assert "a column of the export" in heads["Size"], heads
+        assert "The table draws no axis as a column" in heads["Size"], heads
+    finally:
+        context.close()
+
+
+def test_a_source_with_one_kind_of_fact_draws_one_list(page_factory):
+    """SIKA publishes details and no filter or axis, so the dialog draws one list. A row
+    without `kind`, as an older engine answers, is a detail."""
+    page, context = page_factory(
+        promotable=_promotable(("colour", "Colour", {"by_the_site": False})))
+    try:
+        _open_chooser(page, ".column-chooser-promote-row")
+        shown = page.eval_on_selector_all(
+            '[data-zone="promote"]', "zones => zones.filter(z => !z.hidden)"
+            ".map(z => z.querySelector('h3').textContent)")
+        assert shown == ["Details you can promote"], shown
+    finally:
+        context.close()

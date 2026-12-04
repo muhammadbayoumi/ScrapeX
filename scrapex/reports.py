@@ -2425,6 +2425,12 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                              # never a real offer for it.
                              if key in present and key in hidden
                              and key != "product_link"],
+        # A DETAIL HE PROMOTED AND THEN HID is still a column of this table, so Choose
+        # Columns lists it under «In the details», where showing it brings it back. It is
+        # not in `moved_to_details`: the record already shows it as a detail in its own
+        # group, and a line on the card would print the one fact twice (#1828).
+        "hidden_promoted": [{"key": label, "label": label}
+                            for label in extra if label in hidden],
     }
 
 

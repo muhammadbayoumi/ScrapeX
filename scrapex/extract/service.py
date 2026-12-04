@@ -1421,6 +1421,9 @@ def dataset_table_payload(conn: sqlite3.Connection, dataset_key: str,
         # of `REQ-32`, and the card is the other half.
         "moved_to_details": [column for column in site_columns
                              if column["key"] in hidden],
+        # A dataset promotes no detail to a column: every column it hides is above, in
+        # `moved_to_details`. Answered rather than omitted, as the price table's key.
+        "hidden_promoted": [],
     }
 
 
