@@ -61,6 +61,12 @@ def _cmd_init_db(args: argparse.Namespace) -> int:
         registry = DatabaseRegistry.defaults()
         if not _make_ready(registry, integrity=True):
             return 1
+        # AND THE POINTER, as `registry.initialize()` wrote it. `ensure_ready` writes one
+        # only for a file it has just created, and `database-status`, `backup-databases`
+        # and `restore-database` answer a missing pointer by sending the reader here: on a
+        # current warehouse with none, the two would send him back and forth for ever.
+        # `write` scans the file once more before it names it (`verify`).
+        registry.write()
         print(f"Engine database at {registry.engine.path}: up to date")
         return 0
     db_path = Path(args.db)

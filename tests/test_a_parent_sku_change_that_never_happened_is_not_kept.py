@@ -15,6 +15,7 @@ on #1902: «احذفها بعد نسخة احتياطية (موصى به)».
 from __future__ import annotations
 
 import contextlib
+import json
 import sqlite3
 import time
 
@@ -388,3 +389,93 @@ def test_init_db_copies_a_behind_warehouse_before_it_upgrades_it(tmp_path, monke
     with contextlib.closing(sqlite3.connect(db.path)) as live:
         assert live.execute("PRAGMA user_version").fetchone()[0] == whole[-1].number
         assert live.execute(parent_events).fetchone()[0] == 0
+    assert _pointed_at(tmp_path / "databases.json") == str(db.path)
+
+
+# ---- init-db in every other state its default file can be in (#2113, second gate) ----
+
+def _init_db_reads(tmp_path, monkeypatch, live):
+    """`defaults()` as init-db reads it: `live`, and a pointer beside it that does not
+    exist yet. Returns the pointer's path."""
+    pointer = tmp_path / "databases.json"
+    registry = DatabaseRegistry(EngineDatabase(live), pointer_file=pointer)
+    monkeypatch.setattr(DatabaseRegistry, "defaults", classmethod(lambda cls, **kw: registry))
+    return pointer
+
+
+def _pointed_at(pointer) -> str:
+    return json.loads(pointer.read_text(encoding="utf-8"))["engine_path"]
+
+
+def test_init_db_creates_a_missing_warehouse_says_so_and_points_at_it(
+        tmp_path, monkeypatch, capsys):
+    live = tmp_path / "engine" / "scrapex-engine.db"
+    pointer = _init_db_reads(tmp_path, monkeypatch, live)
+
+    code = cli.main(["init-db"])
+
+    out, err = capsys.readouterr()
+    assert (code, err) == (0, ""), out
+    assert out.splitlines() == ["created the engine database",
+                                f"Engine database at {live}: up to date"]
+    assert _pointed_at(pointer) == str(live)
+    assert cli.main(["database-status", "--registry", str(pointer)]) == 0, \
+        capsys.readouterr()
+
+
+def test_init_db_points_at_a_current_warehouse_that_has_no_pointer(
+        tmp_path, monkeypatch, capsys):
+    """`database-status`, `backup-databases` and `restore-database` answer a missing
+    pointer by sending the reader to init-db, and init-db wrote one only for a file it
+    had just created. On a current warehouse it said "up to date", wrote nothing, and
+    the next command sent him back again."""
+    live = tmp_path / "engine" / "scrapex-engine.db"
+    EngineDatabase(live).initialize()
+    pointer = _init_db_reads(tmp_path, monkeypatch, live)
+    assert cli.main(["database-status", "--registry", str(pointer)]) == 1
+    assert "run 'scrapex init-db'" in capsys.readouterr().err
+
+    code = cli.main(["init-db"])
+
+    out, err = capsys.readouterr()
+    assert (code, err, out.splitlines()) == (
+        0, "", [f"Engine database at {live}: up to date"])
+    assert _pointed_at(pointer) == str(live)
+    assert not list(tmp_path.rglob("*.pre-upgrade-*")), \
+        "a current warehouse was copied as if it were behind"
+    assert cli.main(["database-status", "--registry", str(pointer)]) == 0, \
+        capsys.readouterr()
+
+
+def test_init_db_names_the_damage_in_its_warehouse_and_points_at_nothing(
+        tmp_path, monkeypatch, capsys):
+    """Why init-db asks for the corruption scan. A damaged page reads as Healthy to the
+    identity check the engine's start asks for, so without the scan init-db would say
+    "up to date" over a file `database-status` calls Failed."""
+    live = tmp_path / "engine" / "scrapex-engine.db"
+    db = EngineDatabase(live)
+    db.initialize()
+    with contextlib.closing(sqlite3.connect(live)) as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        page = conn.execute("PRAGMA page_size").fetchone()[0]
+        root = conn.execute("SELECT rootpage FROM sqlite_master "
+                            "WHERE type = 'table' AND name = 'absence_period'").fetchone()[0]
+    with open(live, "r+b") as handle:
+        handle.seek((root - 1) * page)
+        handle.write(b"\x00" * page)
+    fault = db.health(integrity=True)
+    assert (db.health(integrity=False).ok, fault.status) == (True, "Failed")
+    pointer = _init_db_reads(tmp_path, monkeypatch, live)
+
+    code = cli.main(["init-db"])
+
+    out, err = capsys.readouterr()
+    assert code == 1 and "up to date" not in out, out
+    assert err.splitlines() == [
+        "error: the database was not upgraded because its fault is not a pending "
+        f"migration: engine: Failed. {fault.action}",
+        f"error: the engine database is failed — {fault.action}",
+    ]
+    assert not pointer.exists(), "a damaged warehouse was recorded as the live one"
+    assert not list(tmp_path.rglob("*.pre-upgrade-*")), \
+        "a damaged warehouse was copied to be upgraded"
