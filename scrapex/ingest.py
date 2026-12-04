@@ -278,7 +278,7 @@ def _get_product(conn, source_id: int, r: dict, run_id: int | None = None,
     """
     # Every stored column of TRACKED_PRODUCT_FIELDS, or the diff below compares the
     # incoming value with '' and records a change that never happened on every crawl.
-    # parent_sku was missing: 80,628 false events on his warehouse (#1902).
+    # parent_sku was missing (#1902): migration 0028 counts what that wrote on his warehouse.
     # tests/test_a_parent_sku_change_that_never_happened_is_not_kept.py holds this
     # list to the tuple.
     row = conn.execute(
