@@ -144,7 +144,6 @@ from ..reports import (
     browse_google_finance_rates,
     browse_observations,
     column_presence,
-    chooser_fields,
     column_seed,
     crawl_history,
     data_model_report,
@@ -3228,8 +3227,15 @@ def create_app(
             # committed these rows without the write lock; the POST that first
             # changes a column registers the same `column_seed`, in the same
             # agreed order, so the list he saw is the list that is written.
+            #
+            # EVERY REGISTERED COLUMN, the export's own included: the panel's Columns
+            # list reads this route too, and a publish registers what it wrote so he
+            # can hide it there. Choose Columns lists only what the table draws
+            # (design/grid.js), which is the screen's question, not this route's.
+            seed = column_seed(column_presence(conn, source_key))
             return {"source_key": source_key,
-                    "fields": chooser_fields(conn, source_key),
+                    "fields": with_card_columns(conn, source_key,
+                                                fields_as_seeded(conn, source_key, seed)),
                     "views": list_views(conn, source_key),
                     # Whose order this is. The panel says it out loud, because an
                     # owner who arranged his columns should never have to wonder

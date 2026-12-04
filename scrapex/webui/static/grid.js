@@ -908,8 +908,8 @@
     const promoteHint = document.createElement("p");
     promoteHint.className = "muted";
     promoteHint.textContent =
-      "Facts this source publishes that are not columns yet. Tick one to make it " +
-      "a real column, in the table and the export. Untick to send it back.";
+      "Facts this source publishes that the table does not show yet. Tick one to make " +
+      "it a column of the table and the export. Untick to send it back.";
     const promoteBody = document.createElement("div");
     promoteBody.className = "column-chooser-zone-body";
     promoteZone.append(promoteTitle, promoteHint, promoteBody);
@@ -989,10 +989,18 @@
       return raw.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
     }
 
+    // The chooser lists what the table draws and what the record shows. A key kept only
+    // for the export (a publish registers every column it wrote) is the panel's Columns
+    // list's to offer: here it sat under «In the table», which does not draw it (#1828).
+    const onScreen = new Set([...payload.columns, ...(payload.moved_to_details || [])]
+      .map((column) => column.key));
+    const listed = () => fields.filter((field) => onScreen.has(field.field_key));
+
     function syncMasterCheckbox() {
-      const visible = fields.filter((field) => !field.is_hidden).length;
-      selectAll.checked = fields.length > 0 && visible === fields.length;
-      selectAll.indeterminate = visible > 0 && visible < fields.length;
+      const shown = listed();
+      const visible = shown.filter((field) => !field.is_hidden).length;
+      selectAll.checked = shown.length > 0 && visible === shown.length;
+      selectAll.indeterminate = visible > 0 && visible < shown.length;
     }
 
     function saySaving(promise) {
@@ -1037,7 +1045,7 @@
     function render() {
       const query = search.value.trim().toLocaleLowerCase();
       Object.values(zones).forEach((body) => body.replaceChildren());
-      const matching = fields.filter((field) =>
+      const matching = listed().filter((field) =>
         !query || fieldLabel(field).toLocaleLowerCase().includes(query));
       matching.forEach((field) => {
         const row = document.createElement("div");
@@ -1189,7 +1197,7 @@
     search.addEventListener("input", render);
     selectAll.addEventListener("change", () => {
       const hidden = !selectAll.checked;
-      fields.filter((field) => field.is_hidden !== hidden).forEach((field) => {
+      listed().filter((field) => field.is_hidden !== hidden).forEach((field) => {
         field.is_hidden = hidden;
         dirty = true;
         saySaving(updateFields({field_key: field.field_key, hidden: hidden}));
@@ -1202,7 +1210,7 @@
       .then((data) => {
         if (!document.body.contains(panel)) return;
         fields = (data.fields || []).map((field) => Object.assign({}, field));
-        status.textContent = fields.length ? "Drag columns to reorder them." : "No columns are available.";
+        status.textContent = listed().length ? "Drag columns to reorder them." : "No columns are available.";
         render();
         search.focus();
       })
@@ -2731,17 +2739,19 @@
     // blank: Studio's read-only record lists every property and marks an empty one
     // (UserOverview.tsx@86c813ec:485-505). The engine sends only the columns this source
     // fills on some row (column_presence), so no line lists a fact the shop never states.
-    const hasValue = (column) => text(openOfferRow[column.key]).trim() !== "";
-    const movedColumns = openOfferRow ? (payload.moved_to_details || []) : [];
+    // Each line reads what its cell shows, through the grid's one reader: Tax's own field
+    // is empty on every row, and its cell prints the row's tax state (#1828).
+    const cellText = (column) => {
+      const reader = DISPLAY_VALUE[column.key];
+      return reader ? reader(openOfferRow) : text(openOfferRow[column.key]);
+    };
+    const hasValue = (column) => cellText(column).trim() !== "";
+    const moved = openOfferRow ? (payload.moved_to_details || []) : [];
     // A moved column whose key the record also holds as a detail is one fact in two
-    // places (SIKA's stock count). The column is the one shown: it is the latest
-    // observation, and the stored detail can be older, reading 7 where the shop now
-    // states 0 (#100). Where the column is blank and the detail is not, the detail shows
-    // instead, so the card never reads "—" over a fact the record holds.
-    const detailCodes = new Set(details.filter((d) => text(d.value).trim() !== "")
-      .map((d) => d.code));
-    const moved = movedColumns.filter((column) => hasValue(column) || !detailCodes.has(column.key));
-    const movedKeys = new Set(moved.filter(hasValue).map((column) => column.key));
+    // places (SIKA's stock count). The column is the one shown, "—" and all: it is the
+    // latest observation, and the stored detail can be older, reading 7 where the shop
+    // now states 0 (#100).
+    const movedKeys = new Set(moved.map((column) => column.key));
     if (details.length) {
       const groups = new Map();
       details.forEach((d) => {
@@ -2838,7 +2848,7 @@
         value: PRICE_FACTS.has(column.key)
           ? money(openOfferRow[column.key], openOfferRow.currency,
                   basisOf(openOfferRow, offer)).textContent
-          : (hasValue(column) ? text(openOfferRow[column.key]) : "—"),
+          : (hasValue(column) ? cellText(column) : "—"),
       }))));
       sections.get(key).push(box);
     };

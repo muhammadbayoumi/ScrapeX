@@ -873,20 +873,6 @@ def browse_columns() -> list[tuple[str, str]]:
 COLUMN_RANK: dict[str, int] = {key: rank for rank, (key, _) in enumerate(browse_columns())}
 
 
-def chooser_fields(conn: sqlite3.Connection, source_key: str) -> list[dict]:
-    """What Choose Columns lists for a price source: the columns this table can draw.
-
-    A key stays registered after it stops being a column, so MADAR's list held 112 names
-    under "In the table" where the table draws 58, and 29 with the agreed columns on the
-    card. A list that says a column is in the table when it is not is worse than a short one.
-    """
-    seed = column_seed(column_presence(conn, source_key))
-    columns = {*seed, *_filter_groups(conn, source_key, site_filters=False)}
-    listed = fields.with_card_columns(conn, source_key,
-                                      fields.fields_as_seeded(conn, source_key, seed))
-    return [field for field in listed if field["field_key"] in columns]
-
-
 def column_seed(present, touching: str | None = None) -> list[str]:
     """The columns a PRICE source's column list starts from, in registration order.
 
