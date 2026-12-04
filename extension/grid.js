@@ -903,7 +903,9 @@
     // and the export. A site filter is a column of the export already
     // (reports._with_axis_columns prints every one) and becomes a column of the table
     // too. An axis becomes a column of the export only: the table's site-named columns
-    // are read from the details alone (reports._filter_values).
+    // are read from the details alone (reports._filter_values). The engine offers an
+    // axis only where a tick prints it (fields.promotable_axes asks the export), so the
+    // axis sentence holds for every row it heads.
     const PROMOTE_KINDS = [
       {kind: "detail", title: "Details you can promote",
        hint: "Facts this source publishes. Tick one to make it a column of the table and " +

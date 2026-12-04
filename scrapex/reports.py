@@ -1320,6 +1320,18 @@ def _or_blank(value):
     return value if value is not None else ""
 
 
+def printed_axes(axes_en: str | None, axes_ar: str | None) -> dict[str, str]:
+    """A variant's axes as the export prints them: its English ones whenever it has
+    any, and its Arabic ones only when it has none.
+
+    English is the primary display language, so the English axis NAMES head the
+    columns when the source publishes them. Choose Columns asks this too
+    (`fields.promotable_axes`), so it offers only an axis name a tick can print: on
+    his warehouse, 57 Arabic twins such as «المقاس» beside «Size» never could (#1828).
+    """
+    return option_axes_from(axes_en) or option_axes_from(axes_ar)
+
+
 def export_source_table(conn: sqlite3.Connection, source_key: str,
                         limit: int = 40_000) -> tuple[list[str], list[list]]:
     """Flat current-price table for one source (header + rows), ready to write to
@@ -1358,11 +1370,7 @@ def export_source_table(conn: sqlite3.Connection, source_key: str,
         # attribute describes the family, and letting it win would print the
         # family's thickness on every one of its variants.
         merged = dict(filters.get(row["source_product_id"], {}))
-        # The axes in the language the export is written in — English is the
-        # primary display language, so the English axis NAMES head the columns
-        # when the source publishes them, and the Arabic ones when it does not.
-        merged.update(option_axes_from(row["option_axes_en"])
-                      or option_axes_from(row["option_axes"]))
+        merged.update(printed_axes(row["option_axes_en"], row["option_axes"]))
         parsed.append(merged)
     return _with_axis_columns(list(EXPORT_HEADER), table, parsed,
                               _filter_groups(conn, source_key),

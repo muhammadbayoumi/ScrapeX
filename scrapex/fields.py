@@ -358,7 +358,8 @@ AXIS_PREFIX = "axis:"
 
 
 def promotable_axes(conn: sqlite3.Connection, source_key: str) -> list[dict]:
-    """Every variation axis this source publishes, with how many products carry it.
+    """Every variation axis a tick can make a column of the export, with how many
+    listed products carry it.
 
     An axis is what the SHOP varies a product by — a 20mm blade against a 30mm
     one. Until now every axis became a main-table column the moment it was
@@ -368,23 +369,32 @@ def promotable_axes(conn: sqlite3.Connection, source_key: str) -> list[dict]:
 
     Counted per PRODUCT rather than per variant, so the number means the same
     thing as the attribute counts beside it in the chooser.
+
+    ONLY WHERE A TICK PRINTS IT (#1828). What an axis promotion changes is the
+    export's to decide, so this asks the export rather than restating it: the rows
+    it prints (`reports._LATEST_PER_OFFER`), the axes it prints for each
+    (`reports.printed_axes`, English whenever a variant has any), and the names it
+    prints whether promoted or not (`reports._filter_groups`, every site filter
+    and promoted detail). Reading both languages from every variant offered 71 of
+    181 axes on his warehouse whose tick changed nothing: 57 Arabic twins such as
+    «المقاس» beside «Size», and 14 names a site filter already prints.
     """
-    rows = conn.execute(
-        "SELECT sv.variant_axes, sv.variant_axes_ar, sp.source_product_id "
-        "FROM source_variant sv "
-        "JOIN source_product sp ON sp.source_product_id = sv.source_product_id "
-        "JOIN source_site ss ON ss.source_id = sp.source_id "
-        "WHERE ss.source_key = ? AND sv.status = 'active' AND sp.status = 'active'",
-        (source_key,)).fetchall()
+    from . import reports
+
+    already = reports._filter_groups(conn, source_key)
     seen: dict[str, set] = {}
-    for axes_en, axes_ar, product in rows:
-        for blob in (axes_en, axes_ar):
-            try:
-                parsed = json.loads(blob or "{}") or {}
-            except (TypeError, ValueError):
+    for product, status, axes_en, axes_ar in conn.execute(
+            "SELECT DISTINCT sp.source_product_id, sp.status, sv.variant_axes, "
+            "       sv.variant_axes_ar " + reports._LATEST_PER_OFFER,
+            (source_key,)):
+        for name in reports.printed_axes(axes_en, axes_ar):
+            if name in already:
                 continue
-            for name in parsed:
-                seen.setdefault(name, set()).add(product)
+            products = seen.setdefault(name, set())
+            # Counted over the products the shop lists, as `of_products` is: one it
+            # no longer lists keeps its row in the export, not a place in the count.
+            if status == "active":
+                products.add(product)
     total = conn.execute(
         "SELECT COUNT(*) FROM source_product sp "
         "JOIN source_site ss ON ss.source_id = sp.source_id "
