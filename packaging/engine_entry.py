@@ -209,9 +209,10 @@ def _set_up_then_serve() -> int:
     #
     # `--link-chrome` because a person who has just run this copy is the one reason
     # to point Chrome's helper at it (#839), and `ui` does that only once its own gate
-    # and upgrade have passed and its app is built, so a copy that cannot serve never takes
-    # the helper from one that can (`scrapex/cli.py` `_link_chrome`). Nothing else
-    # passes it; the link's own lines come from `ui`, just before it serves.
+    # and upgrade have passed, so a copy that cannot serve never takes the helper from one
+    # that can, and before it builds the app, which reads the allowlist the link writes
+    # (`scrapex/cli.py` `_link_chrome`). Nothing else passes it; the link's own lines come
+    # from `ui`, before the line that says it serves.
     sys.argv = [sys.argv[0], "ui", "--no-open", "--link-chrome"]
     return cli_main()
 

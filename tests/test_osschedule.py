@@ -198,10 +198,12 @@ def test_an_unreadable_interval_is_None_rather_than_a_guess(home, monkeypatch):
 class _TaskStore:
     """schtasks.exe for the one task, kept in memory.
 
-    `/Create` keeps what the task runs and how often; `/Query` prints them back in the
-    rows Windows prints, the command exactly as it was given (a quoted program keeps its
-    quotes in "Task To Run", as Windows prints its own tasks). `localized` prints the
-    repeat row the way a German Windows does."""
+    `/Create` keeps what the task runs and how often; `/Query /FO LIST /V` prints them
+    back in the rows Windows prints, the command exactly as it was given (a quoted program
+    keeps its quotes in "Task To Run", as Windows prints its own tasks). Without `/V`, or
+    in another format, Windows prints neither row (measured: `schtasks /Query /FO LIST`),
+    and neither does this. `localized` prints the repeat row the way a German Windows
+    does."""
 
     def __init__(self, *, localized: bool = False) -> None:
         self.localized = localized
@@ -215,6 +217,9 @@ class _TaskStore:
             self.task = (argv[argv.index("/TR") + 1], int(argv[argv.index("/MO") + 1]))
             return subprocess.CompletedProcess(argv, 0, "SUCCESS: created.\n", "")
         if argv[1] == "/Query" and self.task is not None:
+            if not ("/V" in argv and "/FO" in argv and argv[argv.index("/FO") + 1] == "LIST"):
+                return subprocess.CompletedProcess(
+                    argv, 0, _QUERY_OUTPUT.split("Schedule Type:")[0], "")
             command, minutes = self.task
             every = (f"Wiederholen: Alle:                    {minutes} Min.\n"
                      if self.localized else

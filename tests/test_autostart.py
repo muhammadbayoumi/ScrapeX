@@ -7,8 +7,10 @@ apart fail on different days in different ways.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -29,7 +31,10 @@ def test_install_writes_a_self_explaining_launcher(home):
     assert target.exists()
     assert target.name == "ScrapeX Engine.vbs"
     assert "Startup" in str(target.parent)
-    text = target.read_text(encoding="utf-8")
+    # UTF-16 by its mark, the encoding the Windows Script Host reads as written (the
+    # Arabic-folder tests below).
+    assert target.read_bytes()[:2] == b"\xff\xfe"
+    text = target.read_text(encoding="utf-16")
     # The command is the native host's spawn, verbatim in cmd form.
     assert "-m scrapex.cli ui" in text
     assert "--port 8000" in text
@@ -49,7 +54,7 @@ def test_install_is_idempotent_and_honours_the_port(home):
 
     launchers = list(target.parent.glob("*.vbs"))
     assert len(launchers) == 1, "re-installing must never stack launchers"
-    assert "--port 8123" in target.read_text(encoding="utf-8")
+    assert "--port 8123" in target.read_text(encoding="utf-16")
 
 
 def test_remove_deletes_and_reports_honestly(home):
@@ -118,7 +123,7 @@ def test_the_entry_install_writes_is_the_one_move_to_this_copy_reads(home, copy)
     new = copy("scrapex-engine (1).exe")
 
     assert autostart.move_to_this_copy() == "moved"
-    text = target.read_text(encoding="utf-8")
+    text = target.read_text(encoding="utf-16")
     assert f'""{new}"" ui --port 8123' in text, text
     assert str(old) not in text
     assert autostart.move_to_this_copy() is None, "this copy's own entry was moved again"
@@ -158,6 +163,51 @@ def test_this_copys_entry_in_the_line_cmd_could_not_run_is_repaired(home, copy):
     repaired = target.read_bytes()
     assert repaired == autostart.install(port=8123).read_bytes(), (
         "the repair is not what install writes, on the port the entry had")
+
+
+def test_a_launcher_that_cannot_be_read_now_is_not_taken_for_no_entry(home, copy):
+    """Only a launcher that is not there is "no entry". One this process cannot read now
+    raises, so whoever asked says so, and nothing is written over it (#2032's merge gate,
+    pass 2)."""
+    copy("scrapex-engine (1).exe")
+    autostart.launcher_path().mkdir(parents=True)        # a folder where the file goes
+
+    with pytest.raises(OSError):
+        autostart.move_to_this_copy()
+    assert autostart.launcher_path().is_dir()
+
+
+def test_a_utf8_launcher_whose_line_has_arabic_letters_is_repaired(home, copy, tmp_path,
+                                                                   monkeypatch):
+    """The Windows Script Host reads a .vbs without a byte-order mark in the ANSI code
+    page, so a UTF-8 launcher naming an Arabic folder starts nothing, though its line is
+    the one `install` writes. It is rewritten as `install` writes it now, in UTF-16."""
+    this = tmp_path / "تنزيلات (1)" / "scrapex-engine.exe"
+    this.parent.mkdir(parents=True)
+    this.write_bytes(b"MZ")
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys.executable", str(this))
+    target = autostart.launcher_path()
+    target.parent.mkdir(parents=True)
+    target.write_text(_launcher_before_2110(autostart._command(8000)), encoding="utf-8")
+
+    assert autostart.move_to_this_copy() == "repaired"
+    assert target.read_bytes() == autostart.install(port=8000).read_bytes()
+
+
+def test_a_utf8_launcher_of_ascii_alone_that_is_right_is_not_written(home, copy,
+                                                                     monkeypatch):
+    """ASCII reads the same in every code page: such a launcher with the line `install`
+    writes now starts as it is, and is left alone."""
+    copy("scrapex-engine.exe")
+    target = autostart.launcher_path()
+    target.parent.mkdir(parents=True)
+    target.write_text(_launcher_before_2110(autostart._command(8000)), encoding="utf-8")
+    written = target.read_bytes()
+    monkeypatch.setattr(autostart, "install", lambda *a, **k: pytest.fail("rewritten"))
+
+    assert autostart.move_to_this_copy() is None
+    assert target.read_bytes() == written
 
 
 def test_an_entry_that_is_already_right_is_not_written(home, copy, monkeypatch):
@@ -214,6 +264,42 @@ def test_cmd_runs_the_whole_line_install_writes(home, copy, monkeypatch, tmp_pat
     log = Path.home() / ".scrapex" / "engine.log"
 
     assert _what_cmd_runs(autostart._command(8123)) == f'{expected} >> "{log}" 2>&1'
+
+
+@pytest.mark.skipif(sys.platform != "win32" or shutil.which("cscript") is None,
+                    reason="the Windows Script Host is Windows' own")
+def test_the_script_host_runs_the_launcher_install_writes_from_arabic_folders(tmp_path,
+                                                                              monkeypatch):
+    """THE WHOLE START AT LOGON, as Windows runs it: the Script Host reads the launcher
+    `install` writes and hands its line to cmd. The program sits in a folder named in
+    Arabic, and so does the profile the log is under: written as UTF-8, the Script Host
+    read the file in the ANSI code page and named paths that do not exist (#2032's merge
+    gate, pass 2). `where.exe`, copied, stands in for the engine."""
+    home = tmp_path / "مستخدم (1)"
+    (home / ".scrapex").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    program = tmp_path / "برامج & أدوات (2)" / "where.exe"
+    program.parent.mkdir(parents=True)
+    shutil.copy2(system / "where.exe", program)
+    monkeypatch.setattr(autostart.enginelaunch, "engine_command",
+                        lambda *args, **kwargs: f'"{program}" cmd')
+    monkeypatch.setattr(autostart.enginelaunch, "working_directory", lambda: None)
+    launcher = autostart.install(port=8000)
+    log = home / ".scrapex" / "engine.log"
+
+    subprocess.run([shutil.which("cscript"), "//nologo", str(launcher)], check=True,
+                   capture_output=True, timeout=60)
+
+    # The launcher hands the line to cmd without waiting (`, 0, False`), so wait for its
+    # log, with a bound.
+    deadline = time.monotonic() + 30
+    while not (log.exists() and "cmd.exe" in log.read_text(errors="replace").lower()):
+        assert time.monotonic() < deadline, (
+            f"the Script Host ran nothing that wrote {log}: "
+            f"{log.read_text(errors='replace') if log.exists() else 'no log'}")
+        time.sleep(0.2)
 
 
 @pytest.mark.skipif(sys.platform != "win32",

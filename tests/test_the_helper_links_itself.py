@@ -79,10 +79,11 @@ class FakeRegistry:
 class FakeTaskScheduler:
     """schtasks.exe for the one task ScrapeX owns, kept in memory.
 
-    `/Create` keeps what the task runs and how often; `/Query` prints them back in the
-    rows Windows prints, the command exactly as it was given -- measured on this machine's
-    own tasks, a quoted program keeps its quotes in "Task To Run". With no task, the
-    refusal Windows gives."""
+    `/Create` keeps what the task runs and how often; `/Query /FO LIST /V` prints them back
+    in the rows Windows prints, the command exactly as it was given -- measured on this
+    machine's own tasks, a quoted program keeps its quotes in "Task To Run". Without `/V`,
+    or in another format, Windows prints neither row (measured: `schtasks /Query /FO
+    LIST`), and neither does this. With no task, the refusal Windows gives."""
 
     def __init__(self) -> None:
         self.task: tuple[str, int] | None = None
@@ -96,10 +97,11 @@ class FakeTaskScheduler:
             return subprocess.CompletedProcess(argv, 0, "SUCCESS: created.\n", "")
         if argv[1] == "/Query" and self.task is not None:
             command, minutes = self.task
-            listed = (f"TaskName:                             \\{osschedule.TASK_NAME}\n"
-                      f"Task To Run:                          {command}\n"
-                      f"Repeat: Every:                        {minutes // 60} Hour(s), "
-                      f"{minutes % 60} Minute(s)\n")
+            listed = f"TaskName:                             \\{osschedule.TASK_NAME}\n"
+            if "/V" in argv and "/FO" in argv and argv[argv.index("/FO") + 1] == "LIST":
+                listed += (f"Task To Run:                          {command}\n"
+                           f"Repeat: Every:                        {minutes // 60} "
+                           f"Hour(s), {minutes % 60} Minute(s)\n")
             return subprocess.CompletedProcess(argv, 0, listed, "")
         return subprocess.CompletedProcess(
             argv, 1, "", "ERROR: The system cannot find the file specified.\n")
@@ -1058,7 +1060,7 @@ def _said(capsys) -> list[str]:
     return [line.strip() for line in capsys.readouterr().out.splitlines() if line.strip()]
 
 
-def test_ui_links_the_helper_after_its_gate_and_just_before_it_serves(
+def test_ui_links_the_helper_after_its_gate_and_before_it_builds_the_app(
         served, healthy, monkeypatch):
     _link_answers(monkeypatch, ("linked", _before("x")), startup="moved",
                   record=served.done)
@@ -1066,7 +1068,7 @@ def test_ui_links_the_helper_after_its_gate_and_just_before_it_serves(
     code, said = served.run("--link-chrome")
 
     assert code == 0
-    assert served.done == ["app", "link", "startup", "schedule", "serve"]
+    assert served.done == ["link", "startup", "schedule", "app", "serve"]
     heading = said.index("  Linking Chrome to this engine...")
     serving = next(i for i, line in enumerate(said) if line.startswith("ScrapeX UI → "))
     assert [line for line in said[heading:serving] if line.strip()] == [
@@ -1159,7 +1161,7 @@ def test_a_helper_that_cannot_be_written_does_not_stop_the_engine(
     code, said = served.run("--link-chrome")
 
     assert code == 0
-    assert served.done == ["app", "link", "serve"]
+    assert served.done == ["link", "app", "serve"]
     assert "        could not: PermissionError: Access is denied" in said
 
 
@@ -1172,7 +1174,7 @@ def test_one_that_cannot_follow_is_said_and_the_engine_still_starts(
     code, said = served.run("--link-chrome")
 
     assert code == 0
-    assert served.done == ["app", "link", "startup", "schedule", "serve"]
+    assert served.done == ["link", "startup", "schedule", "app", "serve"]
     lines = [line.strip() for line in said if line.strip()]
     heading = lines.index("Linking Chrome to this engine...")
     assert lines[heading + 1:heading + 5] == [
@@ -1181,6 +1183,73 @@ def test_one_that_cannot_follow_is_said_and_the_engine_still_starts(
         "The ScrapeX schedules task now starts this copy too.",
         "Once it is closed, Start engine in the ScrapeX panel starts it again.",
     ]
+
+
+def test_a_schedule_that_cannot_follow_is_said_and_the_engine_still_starts(
+        served, healthy, monkeypatch):
+    """The task's own refusal is a ScheduleTaskError, not an OSError (`osschedule`): it is
+    said under its own name, and the engine still serves (#2032's merge gate, pass 2)."""
+    refusal = osschedule.ScheduleTaskError("Windows did not say how often it runs")
+    _link_answers(monkeypatch, ("moved", _before(OLD)), startup="moved", schedule=refusal,
+                  record=served.done)
+
+    code, said = served.run("--link-chrome")
+
+    assert code == 0
+    assert served.done[-2:] == ["app", "serve"], served.done
+    lines = [line.strip() for line in said if line.strip()]
+    assert ("could not move the ScrapeX schedules task to this copy: ScheduleTaskError: "
+            "Windows did not say how often it runs") in lines, lines
+    assert not any(line.startswith("could not move Start with Windows") for line in lines)
+
+
+def test_a_link_that_fails_in_any_way_does_not_stop_the_engine(served, healthy,
+                                                               monkeypatch):
+    """Not only an OSError: whatever the link raises is said, and the engine serves."""
+    _link_answers(monkeypatch, RuntimeError("the helper's folder is not a folder"),
+                  record=served.done)
+
+    code, said = served.run("--link-chrome")
+
+    assert code == 0
+    assert served.done == ["link", "app", "serve"]
+    assert "        could not: RuntimeError: the helper's folder is not a folder" in said
+
+
+STRANGER = "chrome-extension://" + "k" * 32      # any other extension in that Chrome
+
+
+def test_a_fresh_machine_serves_the_panel_alone_from_the_session_that_links(
+        machine, tasks, healthy, tmp_path, monkeypatch):
+    """`create_app` reads the extension allowlist once, from the manifest the link writes
+    (`webui.app.extension_origin_regex`). Built before the link, a fresh machine's first
+    session answered ANY extension on every route until a restart (#2032's merge gate,
+    pass 2, the adversary's probe). The link comes first, so it answers the panel alone."""
+    pytest.importorskip("fastapi")
+    import uvicorn
+    from fastapi.testclient import TestClient
+
+    from scrapex.webui import app as webapp
+
+    real = webapp.create_app
+    served_app = {}
+    monkeypatch.setattr(scrapex_cli, "_bind_log_streams", lambda: None)
+    monkeypatch.setattr(scrapex_cli, "_opt_out_of_eco_qos", lambda: None)
+    monkeypatch.setattr(webapp, "create_app",
+                        lambda *a, **k: real(*a, **{**k, "start_worker": False}))
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: served_app.setdefault("app", app))
+    _as_frozen(monkeypatch, tmp_path, "scrapex-engine.exe")
+    assert not nativehost.manifest_path().exists(), "not a fresh machine"
+
+    assert scrapex_cli.main(["ui", "--no-open", "--port", "8199", "--link-chrome"]) == 0
+
+    assert nativehost.allowed_extension_ids() == [PANEL_EXTENSION_ID]
+    with TestClient(served_app["app"]) as client:
+        stranger = client.get("/api/health", headers={"Origin": STRANGER}).status_code
+        panel = client.get("/api/health", headers={
+            "Origin": f"chrome-extension://{PANEL_EXTENSION_ID}"}).status_code
+    assert (stranger, panel) == (403, 200), (
+        f"the session that linked answers another extension {stranger}, the panel {panel}")
 
 
 # ---- what the window says, one line per outcome ----------------------------------------
@@ -1315,7 +1384,7 @@ def test_a_double_click_that_moves_the_helper_takes_start_with_windows_and_the_s
     scrapex_cli._link_chrome()
 
     assert _manifest(folder)["path"] == str(new)
-    launcher = startup.read_text(encoding="utf-8")
+    launcher = startup.read_text(encoding="utf-16")
     assert f'""{new}"" ui --port 8123' in launcher and str(old) not in launcher, launcher
     assert tasks.task == (f'"{new}" run-due', 30)
     said = _said(capsys)
@@ -1339,7 +1408,7 @@ def test_a_double_click_after_the_old_copy_was_deleted_takes_both_along(
     scrapex_cli._link_chrome()
 
     assert _manifest(folder)["path"] == str(new)
-    launcher = startup.read_text(encoding="utf-8")
+    launcher = startup.read_text(encoding="utf-16")
     assert f'""{new}"" ui --port 8123' in launcher and str(old) not in launcher, launcher
     assert tasks.task == (f'"{new}" run-due', 30)
     assert _said(capsys)[1:4] == [SENTENCES["linked"], FOLLOWED["startup moved"],
@@ -1362,10 +1431,29 @@ def test_a_double_click_of_the_copy_already_linked_takes_what_another_started(
     scrapex_cli._link_chrome()
 
     assert _manifest(folder) == manifest, "the helper that already worked was written"
-    launcher = startup.read_text(encoding="utf-8")
+    launcher = startup.read_text(encoding="utf-16")
     assert f'""{this}"" ui --port 8000' in launcher and str(other) not in launcher, launcher
     assert tasks.task is None, "a task nobody turned on was created"
     assert _said(capsys)[1:3] == [SENTENCES["already"], FOLLOWED["startup moved"]]
+
+
+def test_a_start_with_windows_that_cannot_be_read_is_said_not_taken_for_none(
+        machine, tasks, tmp_path, monkeypatch, capsys):
+    """A launcher this process cannot read now is not "no entry": the follow says why it
+    could not, and the window goes on (#2032's merge gate, pass 2)."""
+    folder, registry = machine
+    old = _as_frozen(monkeypatch, tmp_path, "scrapex-engine.exe")
+    _register(folder, registry, old, [PANEL_EXTENSION_ID])
+    autostart.launcher_path().mkdir(parents=True)        # a folder where the file goes
+    _as_frozen(monkeypatch, tmp_path, "scrapex-engine (1).exe")
+
+    scrapex_cli._link_chrome()
+
+    said = _said(capsys)
+    assert any(line.startswith("could not move Start with Windows to this copy: ")
+               for line in said), said
+    assert said[-1] == "Once it is closed, Start engine in the ScrapeX panel starts it again."
+    assert autostart.launcher_path().is_dir(), "the follow wrote over what it could not read"
 
 
 def test_a_double_click_repairs_this_copys_start_with_windows_once(
@@ -1386,7 +1474,7 @@ def test_a_double_click_repairs_this_copys_start_with_windows_once(
     scrapex_cli._link_chrome()
 
     repaired = startup.read_bytes()
-    assert f'.Run "cmd /c """"{this}"" ui --port 8000' in startup.read_text(encoding="utf-8")
+    assert f'.Run "cmd /c """"{this}"" ui --port 8000' in startup.read_text(encoding="utf-16")
     assert _said(capsys)[1:3] == [SENTENCES["already"], FOLLOWED["startup repaired"]]
 
     scrapex_cli._link_chrome()

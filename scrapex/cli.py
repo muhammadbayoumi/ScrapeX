@@ -964,14 +964,18 @@ def _link_chrome() -> None:
     the Scheduled Task never pass it. A person who has just run this copy is the one
     reason to move the helper to it.
 
-    ONLY ONCE THIS START WILL SERVE. `_cmd_ui` calls this after its own gate, its upgrade
-    and building the app, just before it serves. An older copy run after a newer one meets
-    a warehouse it refuses ("Needs a newer ScrapeX"), an upgrade refuses too when there is
-    no room for the backup it takes first, and a build that cannot make its app (0.3.0)
-    serves nothing either; a helper moved to any of them would make Start engine fail for
-    the copy that can. The link was the double-click's own step, which judged the
-    warehouse a second way and ran before the upgrade that could still refuse (the merge
-    gate on #2032).
+    ONLY ONCE THIS START WILL SERVE THE WAREHOUSE. `_cmd_ui` calls this after its own gate
+    and its upgrade (`_make_ready`). An older copy run after a newer one meets a warehouse
+    it refuses ("Needs a newer ScrapeX"), and an upgrade refuses too when there is no room
+    for the backup it takes first; either way this copy serves nothing, and a helper moved
+    to it would make Start engine fail for the copy that can. The link was the
+    double-click's own step, which judged the warehouse a second way and ran before the
+    upgrade that could still refuse (the merge gate on #2032).
+
+    AND BEFORE THE APP IS BUILT: `create_app` reads which extensions may drive this engine
+    from the manifest this writes (`webui.app.extension_origin_regex`), so the session that
+    links already answers the panel alone. A build that cannot make its app at all is the
+    release gate's to stop (`ScrapeX UI`, .github/workflows/release-engine.yml).
 
     WHAT IT WRITES, AND WHAT IT NEVER TAKES, is `nativehost.link_installed_engine`'s. Once
     Chrome starts this copy -- "linked", "moved" or "already" (the owner's answer on
@@ -1063,6 +1067,14 @@ def _cmd_ui(args: argparse.Namespace) -> int:
             print(f"no database at {db_path} — run: python -m scrapex.cli init-db",
                   file=sys.stderr)
             return 1
+    # THE DOUBLE-CLICK'S LINK, HERE: after the gate and the upgrade (`_make_ready`), so a
+    # copy that cannot serve this warehouse never takes the helper, and BEFORE the app is
+    # built, because `create_app` reads which extensions may drive this engine from the
+    # manifest the link writes: built first, a fresh machine's first session answered any
+    # extension until a restart (#2032's merge gate, pass 2). `getattr` because a
+    # Namespace built by hand, as several tests build one, has no such attribute.
+    if getattr(args, "link_chrome", False):
+        _link_chrome()
     # start_worker: the local runtime owns job execution, so a queued job runs
     # (and keeps running) whether or not the side panel is open (spec 4/23).
     app = create_app(
@@ -1070,11 +1082,6 @@ def _cmd_ui(args: argparse.Namespace) -> int:
         start_worker=True,
         databases=registry,
     )
-    # THE DOUBLE-CLICK'S LINK, HERE AND NOT EARLIER: this start has passed its gate and
-    # its upgrade, and its app is built, so it will serve (`_link_chrome`). `getattr`
-    # because a Namespace built by hand, as several tests build one, has no such attribute.
-    if getattr(args, "link_chrome", False):
-        _link_chrome()
     url = f"http://{args.host}:{args.port}"
     # `flush=True`, AND IT IS LOAD-BEARING. This is the last thing printed before
     # uvicorn takes the process for as long as the engine runs, so nothing after

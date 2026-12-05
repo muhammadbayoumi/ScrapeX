@@ -12,6 +12,7 @@ says in its own header who wrote it and how to remove it.
 """
 from __future__ import annotations
 
+import codecs
 import os
 import re
 from pathlib import Path
@@ -69,13 +70,18 @@ def install(port: int = DEFAULT_ENGINE_PORT) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     (Path.home() / ".scrapex").mkdir(parents=True, exist_ok=True)
     command = _command(port).replace('"', '""')     # VBS escapes quotes by doubling
+    # UTF-16, WITH ITS BYTE-ORDER MARK: the Windows Script Host reads a .vbs without one in
+    # the ANSI code page, so a program or a profile folder named in Arabic -- any letter
+    # outside ASCII -- turned into a path that does not exist, and nothing started at
+    # logon. It reads UTF-16 by its mark (#2032's merge gate, pass 2;
+    # tests/test_autostart.py runs the real Script Host on Windows).
     target.write_text(
         "' ScrapeX: starts the local engine silently at Windows logon.\n"
         "' Written by ScrapeX (scrapex autostart install / the panel toggle).\n"
         "' To stop starting with Windows: delete this file, or run\n"
         "' `scrapex autostart remove`, or turn the panel toggle off.\n"
         f'CreateObject("Wscript.Shell").Run "{command}", 0, False\n',
-        encoding="utf-8")
+        encoding="utf-16")
     return target
 
 
@@ -94,21 +100,31 @@ def move_to_this_copy() -> str | None:
     #839, #2111): the engine that starts at logon follows it, on the port it had, through
     `install` -- this entry's one writer. "moved" when the entry started another copy of
     the installed engine (`enginelaunch.installed_copy`); "repaired" when it started this
-    copy in a line `install` no longer writes, the one cmd could not run (#2110).
+    copy in a line `install` no longer writes, the one cmd could not run (#2110), or in a
+    file the Script Host cannot read as written: UTF-8 with letters outside ASCII.
 
     None, and nothing written, when there is no entry -- none is ever created -- when it
-    starts the project files or anything `install` did not write, and when its line is
-    already the one `install` writes: it is compared before it is written.
+    starts the project files or anything `install` did not write, and when it is already
+    right: it is compared before it is written. A launcher that cannot be read now raises,
+    so whoever asked can say why.
     """
     try:
-        text = launcher_path().read_text(encoding="utf-8")
+        raw = launcher_path().read_bytes()
     except FileNotFoundError:
         return None
+    # `install` marks the file as UTF-16; one without the mark was written before, in UTF-8.
+    marked = raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    text = raw.decode("utf-16" if marked else "utf-8")
     runs = _RUNS.search(text)
     command = runs["command"].replace('""', '"') if runs else ""
     port = _PORT.search(command)
     copy = enginelaunch.installed_copy(command, "ui")
-    if port is None or copy is None or command == _command(int(port["port"])):
+    if port is None or copy is None:
+        return None
+    # RIGHT AS IT IS only when it holds the line `install` writes now, in a file the
+    # Script Host reads as written: UTF-16 by its mark, or ASCII alone, which reads the
+    # same in every code page.
+    if command == _command(int(port["port"])) and (marked or command.isascii()):
         return None
     install(int(port["port"]))
     return "repaired" if Path(copy) == enginelaunch.runner() else "moved"
