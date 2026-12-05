@@ -40,8 +40,12 @@ it cannot know, and nothing else.
   them from a copy, never the live file, and reaches the copy through a data root of its
   own: `SCRAPEX_DATA_ROOT` set to a scratch folder before Python starts (it is read at
   import), the copy placed at `engine/scrapex-engine.db` inside it, and no other
-  `SCRAPEX_` path variable inherited. Every command then resolves the copy, including
-  those with no `--db`.
+  `SCRAPEX_` path variable inherited. The root holds no `databases.json` or
+  `location.json`: both name a database by absolute path, and a root copied from his
+  `~/.scrapex` leads every command back to his warehouse. Every command then resolves the
+  copy, including those with no `--db`. The copy carries his saved settings, his Apps
+  Script deployment URL and its token among them, so the loop clears `funnel_url` and
+  `funnel_token` in it before anything else runs.
   - `python -m scrapex.cli peek <source>` shows what landed for a price source.
   - `python -m scrapex.cli contractors --approve --run-ref <ref>` interprets the pages a
     directory crawl stored, with no request: it is what the panel's "Interpret stored
@@ -51,9 +55,13 @@ it cannot know, and nothing else.
   client, under the scratch root. `create_app` starts no job worker unless asked;
   `scrapex.cli ui` always starts one, and on a copy that worker requeues the jobs that
   were running, fires due schedules and refreshes currency rates from the web, so it is
-  a live run, not a loop. A loop that needs a real port serves that app on a free one,
-  never 8000: the panel takes whatever holds that port for his engine and draws his
-  pages from its database.
+  a live run, not a loop. Without the worker the app still reaches out on request, a
+  `GET` among them: capturing a source, probing a URL, reading a source's robots.txt,
+  refreshing rates, testing or sending to Apps Script, and restarting the engine, which
+  ends the loop's process and starts `ui` on port 8000. A loop calls only the routes its
+  symptom needs, and reads first what each one fetches. A loop that needs a real port
+  serves the app on a free one, never 8000: the panel takes whatever holds that port for
+  his engine and draws his pages from its database.
 
 ## 2. What a loop never runs against
 
@@ -67,19 +75,21 @@ it cannot know, and nothing else.
   Drive and the backups uploaded to it, the configuration workbook the panel's Console
   reads and edits, and the Apps Script staging inbox `funnel-test` posts to. They hold his
   data and others read them. The extension reaches them under a token Chrome holds, which
-  a loop never borrows. The engine reaches three Google services itself, with what its
-  environment gives it: Places enrichment (`SCRAPEX_GOOGLE_PLACES_API_KEY`, billed),
-  `funnel-test` (`SCRAPEX_FUNNEL_URL`, `SCRAPEX_FUNNEL_TOKEN`), and the currency-rate
-  refresh, which reads Google Finance. A loop runs with those variables unset, and runs
-  none of the three.
+  a loop never borrows. The engine reaches three Google services itself: Places
+  enrichment, with `SCRAPEX_GOOGLE_PLACES_API_KEY`, billed; the Apps Script funnel, with
+  the deployment URL and token saved in the warehouse, or `SCRAPEX_FUNNEL_URL` and
+  `SCRAPEX_FUNNEL_TOKEN` when none is saved; and the currency-rate refresh, which reads
+  Google Finance. A loop runs with those variables unset, on a copy whose funnel
+  settings are cleared (§1), and runs none of the three.
 - **His warehouse.** A command run without a data root of its own resolves his, and
   `--db` is not enough: `contractors` and the commands that take `--registry` have none,
   and `restore-database` replaces the database the registry names. `init-db` migrates
   it, `ingest` and `wipe-source` write to it, and his engine holds its write lock, so a
   loop that writes it is the second writer `CLAUDE.md` calls a defect. A loop sets the
   scratch root (§1), every time.
-- **His running engine.** A `GET` is evidence, read once (§3); a loop never drives it, and
-  a job started on it holds the lock and outlasts the session.
+- **His running engine.** Its `/api/health` and `/api/version` are evidence, read once
+  (§3); a loop never drives it, since even a `GET` there can fetch a live site, and a job
+  started on it holds the lock and outlasts the session.
 - **His engine log.** `engine.log` lives in `~/.scrapex`, and no data root moves it. A loop
   that starts an engine through the native host or the restart helper appends to the file
   every panel failure sends him to, and can rotate it from under his engine.
