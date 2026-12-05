@@ -373,8 +373,18 @@ def test_the_relink_route_stays_reachable_to_the_extension_it_would_repair(
     fault it repairs — a dead panel with no route back."""
     client = _client_trusting_only(tmp_path, monkeypatch, db_path, manifest_copy, "b" * 32)
     new_id = "d" * 32
-    monkeypatch.setattr("scrapex.nativehost.install",
-                        lambda ids, **kw: tmp_path / "written.json")
+    monkeypatch.setattr("scrapex.nativehost.link",
+                        lambda extension_id, platform=None: tmp_path / "written.json")
+    # AND NOTHING OF HIS UNDER IT. A route that wrote through anything but the stub above
+    # -- `install`, as it did before #839 -- would point the real HKCU key at a file of
+    # this test's, so the registry and the manifest folder are this test's own too.
+    def refuse(target):
+        pytest.fail(f"the re-link route wrote the real registry, naming {target}")
+
+    monkeypatch.setattr("scrapex.nativehost._write_windows_registry", refuse)
+    monkeypatch.setattr("scrapex.nativehost._read_windows_registry", lambda: None)
+    monkeypatch.setattr("scrapex.nativehost._MANIFEST_DIRS",
+                        {"win32": tmp_path, "linux": tmp_path, "darwin": tmp_path})
 
     r = client.post("/api/native-host/register", json={"extension_id": new_id},
                     headers={"Origin": f"chrome-extension://{new_id}"})

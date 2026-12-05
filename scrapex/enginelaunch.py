@@ -31,20 +31,29 @@ sit in, and those are the same question asked twice more. One place that answers
 
 NOTHING HERE IMPORTS FROM `scrapex` ITSELF. Every caller is low in the stack —
 `autostart` and `osschedule` are reached while the engine is still coming up — so
-this module stays at `sys` and `pathlib` and can never be part of an import cycle.
+this module stays at the standard library and can never be part of an import cycle.
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
+
+#: What starts the PROJECT FILES rather than an installed engine. A source checkout is
+#: started through an interpreter, so its launcher is a script: the shim
+#: `nativehost.write_launcher` writes, or one given by hand. The installed engine is one
+#: compiled program and is its own launcher. One list for every launcher this engine
+#: reads back -- Chrome's helper (`nativehost.registration`), the Startup entry and the
+#: Scheduled Task (`installed_copy`) -- so a launcher that means the project files
+#: means them everywhere (#839).
+SCRIPT_SUFFIXES = frozenset({".bat", ".cmd", ".sh"})
 
 
 def frozen() -> bool:
     """Are we the one-file executable rather than a Python running our source?
 
-    `sys.frozen` is what PyInstaller sets and what `scrapex/nativehost.py:57`
-    already tested; this is that test, named once so the other callers stop
-    forgetting to make it.
+    `sys.frozen` is what PyInstaller sets; this is the one test for it, named once so
+    no caller spells it inline or forgets to make it.
     """
     return bool(getattr(sys, "frozen", False))
 
@@ -96,6 +105,42 @@ def engine_command(*args: str, windowless: bool = True) -> str:
     parts = [f'"{program}"']
     parts += [f'"{arg}"' if " " in arg else arg for arg in rest]
     return " ".join(parts)
+
+
+#: `engine_command`'s line, read back by `installed_copy`: the program it quotes, then
+#: `-m scrapex.cli` where that program is an interpreter running the project files, then
+#: the subcommand. One format in two places, held together by the tests that write a
+#: Startup entry and a Scheduled Task and read each back (tests/test_autostart.py,
+#: tests/test_osschedule.py, tests/test_the_frozen_engine_can_start_itself.py).
+_ENGINE_COMMAND = re.compile(
+    r'"(?P<program>[^"]+)" (?P<interpreter>-m scrapex\.cli )?(?P<subcommand>[\w-]+)')
+
+
+def installed_copy(line: str, subcommand: str) -> str | None:
+    """The copy of the installed engine that `line` starts for `subcommand`: its program.
+
+    `line` holds a command `engine_command(subcommand, ...)` wrote, wherever it was
+    stored: the Startup entry's launcher, the Scheduled Task's "Task To Run". Once
+    Chrome's helper starts a copy of the installed engine, such an entry follows it
+    (#839, #2111), so this answers which copy the entry starts. That copy may be THIS
+    program; whether it is, is the caller's question, asked of `runner()`.
+
+    None, and nothing is taken over, when it starts the project files -- an interpreter
+    running `-m scrapex.cli`, or a script -- which are a choice made by hand; when no part
+    of `line` is a command `engine_command` wrote, so an entry this cannot read is never
+    taken for an engine; and when this process is not the installed engine at all, since
+    only a copy of it moves an entry to itself.
+    """
+    if not frozen():
+        return None
+    for command in _ENGINE_COMMAND.finditer(line):
+        if command["subcommand"] != subcommand:
+            continue
+        program = Path(command["program"])
+        if command["interpreter"] or program.suffix.lower() in SCRIPT_SUFFIXES:
+            return None
+        return command["program"]
+    return None
 
 
 def working_directory() -> Path | None:

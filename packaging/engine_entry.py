@@ -189,22 +189,12 @@ def _set_up_then_serve() -> int:
          f"{registry.engine.path}")
     _say()
 
-    # THIS STEP USED TO CLAIM TO REGISTER THE NATIVE HOST, AND COULD NOT.
-    #
-    # It called `scrapex.nativehost.install()` with no arguments, whose first
-    # parameter `extension_ids` is required — so it raised TypeError on every
-    # machine, was swallowed by a bare `except`, and printed a failure line under
-    # a heading that promised Chrome had been told something. The promise was not
-    # merely unfulfilled, it was unfulfillable: Chrome only lets a native host
-    # talk to extension ids named in its manifest, and THIS PROGRAM CANNOT KNOW
-    # THE ID of an extension it has never spoken to. The panel registers itself,
-    # over HTTP, once it can reach us (see the `forbidden` repair in app.js).
-    #
-    # So the step became the one thing a double-click genuinely can do, and the
-    # one thing the person wanted: start the engine. The panel's DATA path is
-    # plain HTTP to 127.0.0.1 and needs no native host at all.
+    # The panel's DATA path is plain HTTP to 127.0.0.1 and needs no native host
+    # at all, so this starts the engine whatever `ui` then says of Chrome's helper.
     _say("  [3/3] Starting the engine...")
-    _say('        Open ScrapeX in Chrome and press "Check ScrapeX-Engine again".')
+    # The control as the panel names it: Run's card and the Engine page both say
+    # "Check again". This said "Check ScrapeX-Engine again", an icon's old label.
+    _say('        Open ScrapeX in Chrome and press "Check again".')
     _say()
     _say("  LEAVE THIS WINDOW OPEN while you work — closing it stops the engine.")
     _say("  Ctrl+C stops it too.")
@@ -216,7 +206,14 @@ def _set_up_then_serve() -> int:
     # streams, upgrades a database that is merely behind, starts the worker, and
     # serves. `--no-open` because the control room is the Chrome panel; opening a
     # browser window here would offer a second, competing face.
-    sys.argv = [sys.argv[0], "ui", "--no-open"]
+    #
+    # `--link-chrome` because a person who has just run this copy is the one reason
+    # to point Chrome's helper at it (#839), and `ui` does that only once its own gate
+    # and upgrade have passed, so a copy that cannot serve never takes the helper from one
+    # that can, and before it builds the app, which reads the allowlist the link writes
+    # (`scrapex/cli.py` `_link_chrome`). Nothing else passes it; the link's own lines come
+    # from `ui`, before the line that says it serves.
+    sys.argv = [sys.argv[0], "ui", "--no-open", "--link-chrome"]
     return cli_main()
 
 
