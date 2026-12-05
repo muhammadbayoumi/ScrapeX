@@ -46,9 +46,10 @@ it cannot know, and nothing else.
 
 - **The live sites ScrapeX collects from**, every source in `sources.yaml` and every
   contractor directory: `crawl`, `contractors --plan`, `--crawl` or `--details`, a run
-  started from the panel, and the `Scrape (scheduled)` workflow, which crawls a live source each time it
-  is dispatched. A site changes under the loop, so its verdict drifts, and a loop's
-  repeats are a crawl that breaks the politeness budget `CLAUDE.md` sets.
+  started from the panel, and the `Scrape (scheduled)` workflow, which crawls a live
+  source each time it is dispatched. A site changes under the loop, so its verdict
+  drifts, and a loop's repeats are a crawl that breaks the politeness budget `CLAUDE.md`
+  sets.
 - **The Google targets.** The spreadsheet the panel creates and publishes to, the owner's
   Drive and the backups uploaded to it, the configuration workbook the panel's Console
   reads and edits, and the Apps Script staging inbox `funnel-test` posts to. They hold his
