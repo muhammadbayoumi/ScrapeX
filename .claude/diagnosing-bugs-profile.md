@@ -45,8 +45,8 @@ it cannot know, and nothing else.
 ## 2. What a loop never runs against
 
 - **The live sites ScrapeX collects from**, every source in `sources.yaml` and every
-  contractor directory: `crawl`, `contractors --crawl` or `--details`, a run started from
-  the panel, and the `Scrape (scheduled)` workflow, which crawls a live source each time it
+  contractor directory: `crawl`, `contractors --plan`, `--crawl` or `--details`, a run
+  started from the panel, and the `Scrape (scheduled)` workflow, which crawls a live source each time it
   is dispatched. A site changes under the loop, so its verdict drifts, and a loop's
   repeats are a crawl that breaks the politeness budget `CLAUDE.md` sets.
 - **The Google targets.** The spreadsheet the panel creates and publishes to, the owner's
