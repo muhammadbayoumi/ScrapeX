@@ -210,6 +210,24 @@ def test_a_utf8_launcher_of_ascii_alone_that_is_right_is_not_written(home, copy,
     assert target.read_bytes() == written
 
 
+def test_a_launcher_install_wrote_from_an_arabic_folder_is_right_as_it_is(home, tmp_path,
+                                                                         monkeypatch):
+    """The other half of "right as it is": a launcher `install` wrote, in UTF-16 by its
+    mark, whose line names a folder in Arabic, starts as it is, so asking again writes
+    nothing -- not a "repaired" on every double-click (#2032's merge gate, pass 3)."""
+    this = tmp_path / "تنزيلات (1)" / "scrapex-engine.exe"
+    this.parent.mkdir(parents=True)
+    this.write_bytes(b"MZ")
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys.executable", str(this))
+    target = autostart.install(port=8000)
+    written = target.read_bytes()
+    monkeypatch.setattr(autostart, "install", lambda *a, **k: pytest.fail("rewritten"))
+
+    assert autostart.move_to_this_copy() is None
+    assert target.read_bytes() == written
+
+
 def test_an_entry_that_is_already_right_is_not_written(home, copy, monkeypatch):
     """Compared before it is written: an entry holding the line `install` writes now is
     left alone, and asking again changes nothing."""
