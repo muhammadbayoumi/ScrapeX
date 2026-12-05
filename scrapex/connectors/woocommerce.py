@@ -307,10 +307,10 @@ class WooCommerceConnector:
     # A product moved across a page edge mid-walk repeats on one page and is never met on
     # the other, and one removed from a page already read lowers the total every later
     # page states, so a walk that missed the product it shifted would meet that lower
-    # total. So every page must state the same total. A removal before the edge and an
-    # addition after it, both between the same two page reads, still balance, and no
-    # response shows them. Read by capture, which marks what the walk did not find
-    # (#1841).
+    # total. So every page must state the same total. A removal from a page already read
+    # and an addition anywhere, both between the same two page reads, still balance, and
+    # no response shows them: the walk misses the added product, or the one the removal
+    # shifted. Read by capture, which marks what the walk did not find (#1841).
     census_proven = False
 
     connector_id = "woocommerce-storeapi"
