@@ -53,10 +53,21 @@ def _engine_path(args: argparse.Namespace) -> Path:
 
 def _cmd_init_db(args: argparse.Namespace) -> int:
     if not args.db:
+        # A BACKUP FIRST, AS AT THE ENGINE'S START (#2113). The registry's own errors send
+        # a reader here ("delete it and run 'scrapex init-db'"), and `defaults()` names his
+        # warehouse, so a bare `registry.initialize()` migrated it with no copy beside it,
+        # and a migration may delete rows (0028 does). The corruption scan stays on: this
+        # is a command run on purpose, not a start that must answer fast.
         registry = DatabaseRegistry.defaults()
-        applied = registry.initialize()
-        print(f"Engine database at {registry.engine.path}: "
-              f"applied {applied[registry.engine.kind] or 'none'}")
+        if not _make_ready(registry, integrity=True):
+            return 1
+        # AND THE POINTER, as `registry.initialize()` wrote it. `ensure_ready` writes one
+        # only for a file it has just created, and `database-status`, `backup-databases`
+        # and `restore-database` answer a missing pointer by sending the reader here: on a
+        # current warehouse with none, the two would send him back and forth for ever.
+        # `write` scans the file once more before it names it (`verify`).
+        registry.write()
+        print(f"Engine database at {registry.engine.path}: up to date")
         return 0
     db_path = Path(args.db)
     with dbmod.write_lock(db_path):
@@ -896,6 +907,29 @@ def _upgrade_what_is_only_behind(registry, report: dict) -> dict:
     return report
 
 
+def _make_ready(registry, *, integrity: bool) -> bool:
+    """The one way a command readies the warehouse at its default path: create it when
+    it is missing, back it up and migrate it when it is only behind, and otherwise name
+    every fault. `scrapex ui` and `scrapex init-db` both come through here, so neither
+    can advance a file the other would have copied first (#2113).
+
+    `integrity` is `registry.ensure_ready`'s: the engine's start asks identity only.
+    """
+    report = registry.ensure_ready(integrity=integrity)
+    for kind in report["created"]:
+        print(f"created the {kind} database")
+    if not report["ok"]:
+        # A schema that is merely behind is setup, not a fault the owner must go and fix.
+        report = _upgrade_what_is_only_behind(registry, report)
+    if not report["ok"]:
+        for state in report["databases"].values():
+            if not state["ok"]:
+                print(f"error: the {state['kind']} database is "
+                      f"{state['status'].lower()} — {state['action']}",
+                      file=sys.stderr)
+    return report["ok"]
+
+
 #: What the double-click's window says about Chrome's helper (#839): each outcome's own
 #: line, HERE AND NOWHERE ELSE, because the words wait on the owner's stage-6 answer on
 #: #839 and changing one must be changing this table. tests/test_the_helper_links_itself.py
@@ -1020,19 +1054,7 @@ def _cmd_ui(args: argparse.Namespace) -> int:
         # page's Check integrity still runs it, and an upgrade still scans after it
         # migrates. All three skip it together: a pre-check that passed a file the
         # engine then refused would start a process that exits at once.
-        report = registry.ensure_ready(integrity=False)
-        for kind in report["created"]:
-            print(f"created the {kind} database")
-        if not report["ok"]:
-            # Starting the engine IS the setup, and a schema that is merely
-            # behind is setup rather than a fault the owner must go and fix.
-            report = _upgrade_what_is_only_behind(registry, report)
-        if not report["ok"]:
-            for state in report["databases"].values():
-                if not state["ok"]:
-                    print(f"error: the {state['kind']} database is "
-                          f"{state['status'].lower()} — {state['action']}",
-                          file=sys.stderr)
+        if not _make_ready(registry, integrity=False):
             return 1
         db_path = registry.engine.path
     else:
