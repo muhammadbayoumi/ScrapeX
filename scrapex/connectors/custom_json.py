@@ -99,7 +99,7 @@ from ..normalize import brand_pair, selling_unit_from
 from ..rowspec import ENRICHMENT, PRODUCT_PRICES, RowBuilder
 from ..units import Charter, Resolution, charter_for
 from ..vocab import Availability, DetailGroup, ExtractKind, group_for_code
-from .base import CrawlBlocked, HttpFetcher, ScrapedTable
+from .base import CrawlBlocked, HttpFetcher, ScrapedTable, census_met
 
 # A page is 12 products; 8 pages today. This cap is a runaway guard, not a
 # limit — it sits far above the real page count so a pagination bug cannot spin.
@@ -282,6 +282,11 @@ def _total_pages(payload) -> int:
         return 1
 
 
+def _stated_total(payload) -> object:
+    """The total a page says the catalogue holds, as written; base.census_met reads it."""
+    return (payload.get("pagination") or {}).get("total") if isinstance(payload, dict) else None
+
+
 def _charter_fields(product: dict) -> dict[str, str | None]:
     """Expose family fields under the names declared by a source charter."""
     fields: dict[str, str | None] = {
@@ -346,9 +351,12 @@ def _listed_id(product: dict) -> str:
 
 
 class CustomJsonConnector:
-    # True once fetch has walked every page and met the total the API stated.
-    # Read by capture, which marks what the walk did not find (#1841).
+    # True once fetch has walked every page, every page stated the same total, and the
+    # walk met that many products (base.census_met). Read by capture, which marks what
+    # the walk did not find (#1841).
     census_proven = False
+    # «met N of M stated», from base.census_met, which capture logs on every run (#2136).
+    census_count = ""
 
     connector_id = "custom-json-api"
 
@@ -378,13 +386,13 @@ class CustomJsonConnector:
                 f"changed (top level: {keys})")
 
         pages = min(_total_pages(first), _MAX_PAGES)
+        totals = [_stated_total(first)]   # the total each page stated, first to last
         for page in range(2, pages + 1):
-            products += _items(self._fetcher.get(f"{endpoint}?page={page}").json())
-        stated = (first.get("pagination") or {}).get("total") if isinstance(first, dict) else None
-        # Distinct, because the catalogue shifting mid-crawl can repeat one across a page
-        # edge, and a repeat would meet the stated total while another product went unmet.
-        self.census_proven = (pages == _total_pages(first)
-                              and stated == len({_listed_id(p) for p in products}))
+            body = self._fetcher.get(f"{endpoint}?page={page}").json()
+            products += _items(body)
+            totals.append(_stated_total(body))
+        met_all, self.census_count = census_met((_listed_id(p) for p in products), totals)
+        self.census_proven = pages == _total_pages(first) and met_all
 
         rows: list[list[str]] = []
         seen: set[str] = set()

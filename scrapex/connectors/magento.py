@@ -37,7 +37,7 @@ from ..normalize import option_axes_json, option_fingerprint, selling_unit_from,
 from ..rowspec import ENRICHMENT, PRODUCT_PRICES, RowBuilder
 from ..units import charter_for
 from ..vocab import Availability, DisplayMethod, ExtractKind, group_for_code
-from .base import CrawlBlocked, HttpFetcher, ScrapedTable, declare_frontier
+from .base import CrawlBlocked, HttpFetcher, ScrapedTable, census_met, declare_frontier
 
 PAGE_SIZE = 100
 
@@ -86,6 +86,7 @@ _QUANTITY_FACTS = ("is_qty_decimal min_sale_qty qty_increments "
 
 _QUERY_TEMPLATE = """query($pageSize:Int!,$currentPage:Int!){{
   products(filter:{{price:{{from:"0"}}}},pageSize:$pageSize,currentPage:$currentPage){{
+    total_count
     page_info{{current_page total_pages}}
     items{{
       __typename uid sku name url_key stock_status
@@ -516,9 +517,12 @@ def _apply_charter(row: list[str], charter, product: dict | None = None) -> None
 
 
 class MagentoGraphqlConnector:
-    # True once fetch has walked every listing page the store said it has. Read
-    # by capture, which marks what the walk did not find (#1841).
+    # True once fetch has walked every listing page the store said it has, every page
+    # stated the same total_count, and the walk met that many products (base.census_met).
+    # Read by capture, which marks what the walk did not find (#1841, #2136).
     census_proven = False
+    # «met N of M stated», from base.census_met, which capture logs on every run (#2136).
+    census_count = ""
 
     connector_id = "magento-graphql"
 
@@ -605,6 +609,9 @@ class MagentoGraphqlConnector:
         ctx["axis_values_en"] = english["axis_values"]
         query = _QUERY_ENRICHED if wants_enrichment else _QUERY
         fetched: list[dict] = []      # kept so enrichment needs no second fetch
+        met: list[str] = []           # every uid the walk met, priced or not
+        totals: list = []             # the total_count each page stated, first to last
+        reached = False               # the last page the store stated was read
         page = 1
         while True:
             token = f"page-{page}"
@@ -640,6 +647,7 @@ class MagentoGraphqlConnector:
             page_rows: list[list[str]] = []
             page_refused: list[str] = []
             for product in items:
+                met.append(str(product.get("uid") or ""))
                 made = self._product_rows(builder, product, ctx)
                 if not made:
                     page_refused.append(str(product.get("uid") or ""))
@@ -666,6 +674,7 @@ class MagentoGraphqlConnector:
                 page_token=token,
                 refused_products=page_refused,
             )
+            totals.append(products.get("total_count"))
             stated_pages = (products.get("page_info") or {}).get("total_pages")
             total_pages = stated_pages or page
             # The store has just told us how many listing pages there are, so
@@ -679,9 +688,11 @@ class MagentoGraphqlConnector:
             if page >= total_pages:
                 # The last page the STORE said it has. One that states no count has
                 # not said this page was its last.
-                self.census_proven = bool(stated_pages)
+                reached = bool(stated_pages)
                 break
             page += 1
+        met_all, self.census_count = census_met(met, totals)
+        self.census_proven = reached and met_all
         # The details the same responses already carried — descriptions and
         # per-variant weights — cost no extra request. Only when the manifest
         # asks (same gate as the woo connector).

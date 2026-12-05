@@ -380,6 +380,16 @@ def capture_source(conn: sqlite3.Connection, entry: SourceEntry,
         if (hasattr(connector, "census_proven")
                 and any(spec.kind == ExtractKind.PRODUCT_PRICES
                         and spec.scope == ExtractScope.CENSUS for spec in entry.extract)):
+            # How close the walk came to the total the site states (base.census_met), on
+            # every run, proven or not: a source that never meets it shows by how much. A
+            # resume skips the pages the paused attempt read, so its count says so rather
+            # than read as products missing.
+            count = getattr(connector, "census_count", "")
+            if count and getattr(connector, "skip_tokens", None):
+                count = ("this resume counted only the pages the paused attempt had not "
+                         f"read: {count}")
+            if count:
+                result.notices.append(count)
             if (connector.census_proven and not resume and not history
                     and result.status == RunStatus.SUCCESS):
                 mark_unlisted_products(conn, entry, payloads,

@@ -298,8 +298,10 @@ def _ranged(uid):
 
 
 class _MagentoFetcher:
-    def __init__(self, pages):
+    def __init__(self, pages, total=None):
+        # total_count as the store states it: every item on every page, unless told.
         self.pages = pages
+        self.total = sum(len(page) for page in pages) if total is None else total
 
     def post(self, url, json=None, **kwargs):
         query = (json or {}).get("query", "")
@@ -313,7 +315,8 @@ class _MagentoFetcher:
             return _MagentoResponse(none)
         items = self.pages[page - 1] if page <= len(self.pages) else []
         return _MagentoResponse({"data": {"products": {
-            "items": items, "page_info": {"current_page": page, "total_pages": len(self.pages)}}}})
+            "items": items, "total_count": self.total,
+            "page_info": {"current_page": page, "total_pages": len(self.pages)}}}})
 
     def close(self): pass
 
