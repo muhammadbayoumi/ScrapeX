@@ -57,12 +57,15 @@ it cannot know, and nothing else.
   were running, fires due schedules and refreshes currency rates from the web, so it is
   a live run, not a loop. Without the worker the app still has routes that reach out,
   a `GET` among them: capturing a source, probing a URL, reading a source's robots.txt,
-  refreshing rates, testing or sending to Apps Script, and restarting the engine, which
-  ends the loop's process and starts `ui` on port 8000. A loop never calls such a route
-  as it is: a symptom in one loops on that route with the function that fetches replaced,
-  as the suite replaces `capture_source` and `probe_url`. A loop that needs a real port
-  serves the app on a free one, never 8000: the panel takes whatever holds that port for
-  his engine and draws his pages from its database.
+  refreshing rates, testing or sending to Apps Script, and restarting the engine. A loop
+  never calls one of them as it is. A symptom in any but the restart loops on its route
+  with the function that fetches replaced, as the suite replaces `capture_source` and
+  `probe_url`. The restart fetches nothing: it starts a helper that writes his engine log
+  and starts `ui` on port 8000, then ends the loop's process with exit code 0, a false
+  green. A restart symptom loops only with the helper, the thread and the process exit
+  replaced, as the suite's restart fixture does. A loop that needs a real port serves the
+  app on a free one, never 8000: the panel takes whatever holds that port for his engine
+  and draws his pages from its database.
 
 ## 2. What a loop never runs against
 
