@@ -132,3 +132,128 @@ def test_the_fact_is_still_on_the_row(conn):
 
     assert any("Thickness (mm): 3" == row[at] for row in rows)
     assert any("Thickness (mm): 3" == row[at_ar] for row in rows)
+
+
+# ---- offered only where a tick prints it (#1828) ------------------------------
+#
+# Choose Columns offered every name either language of any variant carried. On
+# his warehouse 71 of 181 changed nothing when ticked: 57 Arabic twins the export
+# never prints, because it prints a variant's English axes whenever it has any,
+# and 14 names a site filter already prints. Each state below is one the export
+# can be in, and the chooser is held to what a tick actually does to the export.
+
+
+def _offer(c, pid, *, axes_en="", axes_ar=None, product_status="active",
+           offer_status="active"):
+    """One product with one variant, one offer and one observed price."""
+    c.execute("INSERT INTO source_product (source_product_id, source_id, "
+              " external_product_id, product_name, product_name_ar, status) "
+              "VALUES (?,1,?,'P','ب',?)", (pid, str(pid), product_status))
+    en = json.dumps(axes_en, ensure_ascii=False) if axes_en else ""
+    ar = json.dumps(axes_ar, ensure_ascii=False) if axes_ar is not None else None
+    c.execute("INSERT INTO source_variant (source_variant_id, source_product_id, "
+              " external_variant_id, variant, variant_ar, variant_axes, "
+              " variant_axes_ar, status) VALUES (?,?,?,'v','v',?,?,'active')",
+              (pid, pid, str(pid), en, ar))
+    c.execute("INSERT INTO source_offer (offer_id, source_variant_id, "
+              " country_code_alpha2, customer_segment, basis_quantity, currency, "
+              " tax_included, status) VALUES (?,?,'SA','retail',1,'SAR',1,?)",
+              (pid, pid, offer_status))
+    c.execute("INSERT INTO price_observation (offer_id, run_id, observed_at, "
+              " business_date, price, currency, tax_included, availability, "
+              " record_hash, price_hash, price_fields, provenance) "
+              "VALUES (?,1,'2026-08-04T00:00:00Z','2026-08-04',10,'SAR',1,'in_stock',"
+              "?,?,'effective','observed')", (pid, f"rh{pid}", f"ph{pid}"))
+
+
+def _detail(c, pid, code, label, value, *, site_filter=False):
+    c.execute("INSERT INTO source_product_attribute (source_product_id, attribute_code, "
+              " attribute_label, raw_value, is_site_filter) VALUES (?,?,?,?,?)",
+              (pid, code, label, value, int(site_filter)))
+
+
+@pytest.fixture()
+def twins(tmp_path):
+    c = dbmod.connect(tmp_path / "w.db")
+    dbmod.migrate(c)
+    c.execute("INSERT INTO source_site (source_id, source_key, source_name_ar, source_name,"
+              " base_url, platform, currency, timezone, authority, lifecycle) "
+              "VALUES (1,'SHOP','م','Shop','http://s','magento-graphql','SAR','UTC','shop','active')")
+    c.execute("INSERT INTO crawl_run (run_id, source_id, started_at, status) "
+              "VALUES (1,1,'2026-08-04T00:00:00Z','success')")
+    # An English axis and its Arabic twin, as MADAR's «Size» and «المقاس».
+    _offer(c, 1, axes_en={"Size": "10"}, axes_ar={"المقاس": "10"})
+    # Arabic axes only: the export prints the Arabic name, so it is offered.
+    _offer(c, 2, axes_ar={"اللون": "أحمر"})
+    # An axis named like a site filter, as MADAR's «Gangs» and «عدد الخطوط».
+    _offer(c, 3, axes_en={"Gangs": "2"}, axes_ar={"عدد الخطوط": "2"})
+    _detail(c, 3, "gangs", "Gangs", "2", site_filter=True)
+    # An axis named like a detail he can promote.
+    _offer(c, 4, axes_en={"Finish": "Matte"})
+    _detail(c, 4, "finish", "Finish", "Matte")
+    # An axis only a superseded offer carries: no row of it reaches the export.
+    _offer(c, 5, axes_en={"Voltage": "220"}, offer_status="superseded")
+    # An axis only a product the shop no longer lists carries: its row still does.
+    _offer(c, 6, axes_en={"Grade": "B"}, product_status="vanished")
+    # An axis whose only value is blank.
+    _offer(c, 7, axes_en={"Blank": ""})
+    c.commit()
+    return c
+
+
+def _what_a_tick_adds(c) -> dict[str, list[str]]:
+    """Every axis name any variant carries, in either language, mapped to the
+    export columns that ticking it alone adds."""
+    names = set()
+    for en, ar in c.execute("SELECT variant_axes, variant_axes_ar FROM source_variant"):
+        for blob in (en, ar):
+            names.update(json.loads(blob or "{}"))
+    before, _ = reports.export_source_table(c, "SHOP")
+    adds = {}
+    for name in sorted(names):
+        code = fields.AXIS_PREFIX + name
+        fields.set_promotion(c, "SHOP", code, True)
+        after, _ = reports.export_source_table(c, "SHOP")
+        fields.set_promotion(c, "SHOP", code, False)
+        adds[name] = [column for column in after if column not in before]
+    return adds
+
+
+def test_every_axis_offered_is_one_a_tick_prints_and_no_other_is_offered(twins):
+    """THE SENTENCE OVER THE LIST. «Tick one to make it a column of the export»
+    is true of a row only if the export prints it on a tick, so the list is held
+    to the export itself, name by name, rather than to a copy of its rules."""
+    adds = _what_a_tick_adds(twins)
+    offered = {a["label"] for a in fields.promotable_axes(twins, "SHOP")}
+
+    assert len(adds) == 9  # every name the fixture writes, so nothing passes unasked
+    assert all(added in ([], [name]) for name, added in adds.items()), adds
+    assert offered == {name for name, added in adds.items() if added == [name]}
+
+
+def test_the_chooser_offers_the_names_the_export_prints_with_their_listed_products(twins):
+    """Each state by name. «المقاس» sits beside «Size» on product 1 and the export
+    prints «Size»; product 2 has only Arabic axes, so «اللون» prints. «Gangs» is a
+    site filter's column already. «Voltage» reaches no exported row and «Blank»
+    has no value. «Grade» prints on a product the shop no longer lists, so a tick
+    adds its column, and the count, over the products it lists, is 0."""
+    offered = _axes_offered(twins)
+
+    assert offered == {"Size": 1, "اللون": 1, "Finish": 1, "Grade": 0}
+    assert {a["of_products"] for a in fields.promotable_axes(twins, "SHOP")} == {6}
+
+
+def test_an_axis_named_like_a_detail_he_promotes_leaves_the_list_and_comes_back(twins):
+    """A promoted detail prints its column whatever the axis says, so while the
+    detail «Finish» is promoted the axis «Finish» is a checkbox that changes
+    nothing, and is not offered. Sending the detail back offers it again."""
+    fields.set_promotion(twins, "SHOP", "finish", True)
+    header, _ = reports.export_source_table(twins, "SHOP")
+
+    assert "Finish" in header
+    assert "Finish" not in _axes_offered(twins)
+    assert _what_a_tick_adds(twins)["Finish"] == []
+
+    fields.set_promotion(twins, "SHOP", "finish", False)
+
+    assert _axes_offered(twins)["Finish"] == 1
