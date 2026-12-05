@@ -217,10 +217,15 @@ def enrichment_rows(builder: RowBuilder, product: dict,
 
 
 class HybrisOccConnector:
-    # True once fetch has walked to the last page the API stated (totalPages) and met
-    # as many products as it said it holds (totalResults): a product moved across a
-    # page edge mid-walk repeats on one page and is never met on the other. Read by
-    # capture, which marks what the walk did not find (#1841).
+    # True once fetch has walked to the last page the API stated (totalPages), every
+    # page stated the same total (totalResults), and the walk met that many products.
+    # A product moved across a page edge mid-walk repeats on one page and is never met on
+    # the other, and one removed from a page already read lowers the total every later
+    # page states, so a walk that missed the product it shifted would meet that lower
+    # total. So every page must state the same total. A removal before the edge and an
+    # addition after it, both between the same two page reads, still balance, and no
+    # response shows them. Read by capture, which marks what the walk did not find
+    # (#1841).
     census_proven = False
 
     connector_id = "hybris-occ"
@@ -256,6 +261,7 @@ class HybrisOccConnector:
         page = 0
         skipped = 0
         met: set[str] = set()       # every code the walk met, priced or not
+        totals: list = []           # the totalResults each page stated, first to last
         refused: list[str] = []     # met and unpriced: still on the site
         while True:
             token = f"page-{page}"
@@ -310,13 +316,14 @@ class HybrisOccConnector:
                     source_url=endpoint, header=page_detail.header,
                     rows=page_detail_rows, page_token=token)
             total_pages = (body.get("pagination") or {}).get("totalPages")
+            totals.append((body.get("pagination") or {}).get("totalResults"))
             page += 1
             if not products:
                 break
             if total_pages is not None:
                 if page >= int(total_pages):
-                    stated = (body.get("pagination") or {}).get("totalResults")
-                    self.census_proven = len(met) == stated
+                    self.census_proven = (all(total == totals[0] for total in totals)
+                                          and totals[0] == len(met))
                     break
             elif len(products) < PAGE_SIZE:  # safety net if pagination block is absent
                 break

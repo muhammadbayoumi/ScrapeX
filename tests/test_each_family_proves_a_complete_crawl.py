@@ -191,6 +191,45 @@ def test_hybris_names_a_refusal_from_a_page_that_yields_no_table():
     assert _refused(tables) == ["2"]
 
 
+class _OccShifting(_Occ):
+    """Each page states its own totalResults: the catalogue changed while the walk read it."""
+
+    def __init__(self, pages, totals):
+        super().__init__(pages)
+        self.totals = totals
+
+    def get(self, url, params=None, **kwargs):
+        answer = super().get(url, params=params, **kwargs)
+        pagination = answer.json().get("pagination")
+        if pagination is not None:
+            pagination["totalResults"] = self.totals[int((params or {}).get("currentPage", 0))]
+        return answer
+
+
+# 1002 leaves after page 0 is read, so 1004 shifts onto page 0 and is never met. Page 1
+# then states 5, the five codes met. Page 0 stated 6.
+SHIFTED = [[_occ("1001"), _occ("1002"), _occ("1003")], [_occ("1005"), _occ("1006")]]
+
+
+def test_hybris_a_product_removed_from_a_page_already_read_proves_nothing():
+    connector, _tables = _masdar_walk(_OccShifting(SHIFTED, [6, 5]))
+    assert connector.census_proven is False
+
+
+def test_hybris_a_total_that_dips_on_a_middle_page_proves_nothing():
+    """2 leaves after page 0 and 7 arrives before page 2: the first and last totals agree
+    with the six met, 3 was never met, and only the middle page shows the change."""
+    connector, _tables = _masdar_walk(_OccShifting(
+        [[_occ("1"), _occ("2")], [_occ("4"), _occ("5")], [_occ("6"), _occ("7")]], [6, 5, 6]))
+    assert connector.census_proven is False
+
+
+def test_hybris_proves_a_walk_whose_every_page_stated_the_same_total():
+    connector, _tables = _masdar_walk(_OccShifting(
+        [[_occ("1"), _occ("2")], [_occ("3"), _occ("4")], [_occ("5"), _occ("6")]], [6, 6, 6]))
+    assert connector.census_proven is True
+
+
 MASDAR = ["1001", "1002", "1003", "1004", "1005"]
 
 
@@ -224,6 +263,20 @@ def test_masdar_keeps_a_product_that_lost_its_price(warehouse):
 
     assert _vanished(path) == ["1005"]
     assert _status(conn)["1004"] == "active"
+
+
+def test_masdar_marks_nothing_when_a_product_left_a_page_already_read(warehouse):
+    """The gate's case: 1004 is still listed, and the walk never met it."""
+    path, conn = warehouse
+    entry = _manifest("MASDAR")
+    seed = ["1001", "1002", "1003", "1004", "1005", "1006"]
+    _real(_Occ([[_occ(c) for c in seed[:3]], [_occ(c) for c in seed[3:]]]),
+          HybrisOccConnector, conn, entry)
+
+    _result, connector = _real(_OccShifting(SHIFTED, [6, 5]), HybrisOccConnector, conn, entry)
+
+    assert connector.census_proven is False
+    assert _vanished(path) == []
 
 
 # ---- woocommerce (SAMEHGABRIEL), the Store API ---------------------------------------
@@ -301,6 +354,42 @@ def test_woo_a_product_with_no_id_leaves_the_total_unmet():
     assert _refused(tables) == []
 
 
+class _StoreShifting(_Store):
+    """Each response states its own X-WP-Total: the catalogue changed while the walk read it."""
+
+    def __init__(self, pages, totals):
+        super().__init__(pages)
+        self.totals = totals
+
+    def get_dropping(self, url, optional=(), params=None, **kwargs):
+        answer = super().get_dropping(url, optional=optional, params=params, **kwargs)
+        page = (params or {}).get("page", 1)
+        answer.headers = {**answer.headers, "X-WP-Total": str(self.totals[page - 1])}
+        return answer
+
+
+# Product 2 leaves after page 1 is read, so 6 shifts onto page 1 and is never met. Page 2
+# then states 9, the nine ids met. Page 1 stated 10.
+SHIFTED_WOO = [[_woo(p) for p in range(1, 6)], [_woo(p) for p in range(7, 11)]]
+
+
+def test_woo_a_product_removed_from_a_page_already_read_proves_nothing():
+    connector, _tables = _woo_walk(_StoreShifting(SHIFTED_WOO, [10, 9]))
+    assert connector.census_proven is False
+
+
+def test_woo_a_total_that_dips_on_a_middle_page_proves_nothing():
+    connector, _tables = _woo_walk(_StoreShifting(
+        [[_woo(1), _woo(2)], [_woo(4), _woo(5)], [_woo(6), _woo(7)]], [6, 5, 6]))
+    assert connector.census_proven is False
+
+
+def test_woo_proves_a_walk_whose_every_page_stated_the_same_total():
+    connector, _tables = _woo_walk(_StoreShifting(
+        [[_woo(1), _woo(2)], [_woo(3), _woo(4)], [_woo(5), _woo(6)]], [6, 6, 6]))
+    assert connector.census_proven is True
+
+
 SAMEH = list(range(1, 11))
 
 
@@ -318,6 +407,20 @@ def test_samehgabriel_is_marked_off_a_proven_walk_and_returns(warehouse):
     assert _vanished(path) == ["10"], "9 is listed at no price, 10 is not listed"
 
     _real(_Store(every), WooCommerceConnector, conn, entry)
+    assert _vanished(path) == []
+
+
+def test_samehgabriel_marks_nothing_when_a_product_left_a_page_already_read(warehouse):
+    """The gate's case: 6 is still listed, and the walk never met it."""
+    path, conn = warehouse
+    entry = _manifest("SAMEHGABRIEL")
+    _real(_Store([[_woo(p) for p in SAMEH[:5]], [_woo(p) for p in SAMEH[5:]]]),
+          WooCommerceConnector, conn, entry)
+
+    _result, connector = _real(_StoreShifting(SHIFTED_WOO, [10, 9]), WooCommerceConnector,
+                               conn, entry)
+
+    assert connector.census_proven is False
     assert _vanished(path) == []
 
 
@@ -479,6 +582,38 @@ def test_zid_proves_nothing_when_a_child_sitemap_did_not_answer():
     assert connector.census_proven is False
 
 
+CHALLENGE = ("<!DOCTYPE html><html><head><title>Just a moment...</title></head>"
+             "<body>Checking your browser before accessing the site.</body></html>")
+NO_SITEMAP = pytest.mark.parametrize("body", [CHALLENGE, ""],
+                                     ids=["a challenge page", "an empty body"])
+
+
+@NO_SITEMAP
+def test_salla_proves_nothing_when_a_child_sitemap_answers_with_no_sitemap_in_it(body):
+    connector, tables = _salla_walk(_alsweed(
+        SALLA, extra_children={"https://alsweed.sa/ar/sitemap-2.xml": body}))
+    assert connector.census_proven is False
+    assert any("sitemap-2.xml: answered with no sitemap in it" in w
+               for t in tables for w in t.warnings)
+
+
+@NO_SITEMAP
+def test_zid_proves_nothing_when_a_child_sitemap_answers_with_no_sitemap_in_it(body):
+    connector, tables = _zid_walk(_advancedcastle(
+        ZID, extra_children={"https://advancedcastle.com/sitemap_pages.xml": body}))
+    assert connector.census_proven is False
+    assert any("sitemap_pages.xml: answered with no sitemap in it" in w
+               for t in tables for w in t.warnings)
+
+
+def test_a_child_sitemap_that_lists_nothing_is_still_read():
+    """A well-formed empty <urlset/> cannot be told from a child that lost its list. It
+    counts as read, so a shop whose pages sitemap is empty can still prove its walk."""
+    connector, _tables = _salla_walk(_alsweed(
+        SALLA, extra_children={"https://alsweed.sa/ar/sitemap-2.xml": "<urlset/>"}))
+    assert connector.census_proven is True
+
+
 def test_alsweed_is_marked_off_a_proven_walk_and_returns(warehouse):
     path, conn = warehouse
     entry = _manifest("ALSWEED")
@@ -492,6 +627,20 @@ def test_alsweed_is_marked_off_a_proven_walk_and_returns(warehouse):
     assert _vanished(path) == ["1000005"]
 
     _real(_alsweed(SALLA), SallaConnector, conn, entry)
+    assert _vanished(path) == []
+
+
+def test_alsweed_marks_nothing_when_a_child_sitemap_answers_a_challenge_page(warehouse):
+    """The gate's case: the two products only sitemap-2 lists, 40%, under both bounds."""
+    path, conn = warehouse
+    entry = _manifest("ALSWEED")
+    _real(_alsweed(SALLA), SallaConnector, conn, entry)
+
+    _result, connector = _real(
+        _alsweed(SALLA[:3], extra_children={"https://alsweed.sa/ar/sitemap-2.xml": CHALLENGE}),
+        SallaConnector, conn, entry)
+
+    assert connector.census_proven is False
     assert _vanished(path) == []
 
 

@@ -57,13 +57,22 @@ def sitemap_products(fetcher, sitemap_url: str, keep: Callable[[str], bool],
     products = [url for url in locs if keep(url)]
     for child in (url for url in locs if url.endswith(".xml")):
         try:
-            child_locs = sitemap_locs(fetcher.get(child).text)
+            text = fetcher.get(child).text
         except CrawlBlocked:
             raise
         except Exception as exc:
             if unreadable_children is not None:
                 unreadable_children.append(f"{child}: {exc}")
             continue
+        # A child that answers with no sitemap in it, a challenge page or an empty body, was
+        # not read, and the products only it lists must not read as gone (#1841). A
+        # well-formed empty <urlset/> cannot be told from a child that lost its list, so it
+        # still counts as read.
+        if BeautifulSoup(text, "xml").find(["urlset", "sitemapindex"]) is None:
+            if unreadable_children is not None:
+                unreadable_children.append(f"{child}: answered with no sitemap in it")
+            continue
+        child_locs = sitemap_locs(text)
         products += [url for url in child_locs if keep(url)]
         # One level is all this walks. A child that is an index of its own lists pages
         # nobody read, and a census must not read them as gone (#1841).

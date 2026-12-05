@@ -300,12 +300,17 @@ def _jsonld_price_rows(builder: RowBuilder, node: dict, html: str, url: str,
 
 
 class WooCommerceConnector:
-    # True once fetch has walked to the last page the shop stated (X-WP-TotalPages) and
-    # met as many products as it said it holds (X-WP-Total): a product moved across a
-    # page edge mid-walk repeats on one page and is never met on the other. The JSON-LD
-    # route proves nothing: it reads only the first product sitemap that yields, so it
-    # cannot say it read them all. Read by capture, which marks what the walk did not
-    # find (#1841).
+    # True once fetch has walked to the last page the shop stated (X-WP-TotalPages), every
+    # page stated the same total (X-WP-Total), and the walk met that many products. The
+    # JSON-LD route proves nothing: it reads only the first product sitemap that yields,
+    # so it cannot say it read them all.
+    # A product moved across a page edge mid-walk repeats on one page and is never met on
+    # the other, and one removed from a page already read lowers the total every later
+    # page states, so a walk that missed the product it shifted would meet that lower
+    # total. So every page must state the same total. A removal before the edge and an
+    # addition after it, both between the same two page reads, still balance, and no
+    # response shows them. Read by capture, which marks what the walk did not find
+    # (#1841).
     census_proven = False
 
     connector_id = "woocommerce-storeapi"
@@ -326,6 +331,7 @@ class WooCommerceConnector:
         # Every product the API listed, priced or not. One with no id is never counted,
         # so the total it stated goes unmet: the census cannot name what it cannot count.
         met: set[str] = set()
+        totals: list[int | None] = []   # the X-WP-Total each page stated, first to last
 
         page = 1
         page_size: int | None = None
@@ -432,11 +438,12 @@ class WooCommerceConnector:
             # that is stronger than inferring a rule from one page. A shop that
             # omits the header falls back to the observed page size — never the
             # size we asked for, because it may have refused that request.
+            totals.append(_positive_int(response.headers.get("X-WP-Total")))
             announced_pages = _positive_int(
                 response.headers.get("X-WP-TotalPages"))
             if announced_pages is not None and page >= announced_pages:
-                stated = _positive_int(response.headers.get("X-WP-Total"))
-                self.census_proven = len(met) == stated
+                self.census_proven = (all(total == totals[0] for total in totals)
+                                      and totals[0] == len(met))
                 break
             if page_size is None:
                 page_size = len(products)
