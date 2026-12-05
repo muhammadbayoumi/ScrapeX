@@ -24,7 +24,7 @@ import re
 
 import pytest
 
-from scrapex import reports
+from scrapex import reports, rowspec
 
 # Guards the extension: this file reads extension/ sources, so a change to a
 # button must run it. See tests/test_the_extension_gate_is_complete.py.
@@ -102,6 +102,74 @@ def test_a_published_number_is_written_the_way_it_was_published(value, expected)
     assert reports._plain(value) == expected
 
 
+# What reaches him: the Data table and the export (reports.py), and the panel's grid.
+READERS = ("reports.py", "webui/static/grid.js")
+
+# Plumbing: identity and joins the owner never reads as a column.
+INTERNAL = {
+    "option_fingerprint", "external_variant_id", "external_product_id",
+    "category_external_id", "parent_sku",
+    # Not a product column at all: it identifies WHICH tax rule applied, and the
+    # Tax cell already states that rule's verdict, its rate and its evidence. Nine
+    # rows in tax_rule, one per rule. Named here rather than forced into the
+    # table, because a key whose whole job is to join two rows is not a fact
+    # about a product.
+    "material_key",
+    # Who a price is for: wholesale and retail of one material are two offers.
+    # ingest stores it as source_offer.customer_segment, which _get_offer_id reads
+    # and no table does (`_commodity_to_product_row`).
+    "consumer_segment",
+    # Which edition of a source that revises its past a REPORTED row came from. It
+    # joins that row's hash and reaches no table (`_commodity_to_product_row`; his
+    # answer on #1993).
+    "edition",
+    # Dropped by his rule: the history is our own observations, stamped with our
+    # crawl date, never the publisher's dating (`_commodity_to_product_row`).
+    "observed_label",
+}
+
+# A field ingest keeps under another name, which a reader reaches.
+BECOMES = {
+    # A commodity source's own word for its material is the row's product name
+    # (`_commodity_to_product_row`).
+    "material_label": "product_name",
+    "material_label_ar": "product_name_ar",
+    # A REPORTED row's date is its business date (`_persist_row`'s reported path).
+    "as_of_date": "business_date",
+    # The local price beside the site's own USD twin implies the rate the publisher
+    # used. It is written to currency_rate, which the ranked USD column reads
+    # (`_record_implied_rate`).
+    "original_price": "currency_rate",
+    "converted_usd_price": "currency_rate",
+    "source_date": "currency_rate",
+}
+
+# Stored, read by no one yet, and owed a reader by an open issue.
+OWED = {
+    "content_quantity": 1829,       # what a MADAR box or roll holds
+    "content_unit": 1829,
+    "selling_unit_raw": 1830,       # the shop's own words for its unit
+    "selling_unit_raw_lang": 1830,
+    "unit_basis_witness": 2129,     # where the engine read an offer's unit
+    "unit_basis_provenance": 2129,
+    "geo_region": 507,              # no connector emits it: fill or remove is his call
+    "original_currency": 507,       # gpp writes it equal to `currency`; ingest never reads it
+}
+
+
+def _declared() -> set[str]:
+    """The fields rowspec.py declares: each spec's columns, not every string in the file.
+    A quoted word in a comment, such as an example's "meters", is not a field."""
+    return {column for spec in rowspec.ALL_SPECS for column in spec.columns}
+
+
+def _reachable() -> set[str]:
+    here = pathlib.Path(reports.__file__).parent
+    return {token
+            for name in READERS
+            for token in re.findall(r"[a-z_][a-z0-9_]*", (here / name).read_text(encoding="utf-8"))}
+
+
 def test_no_field_that_holds_data_is_left_with_no_reader():
     """THE CLASS, not the five. A field reaches the warehouse by being declared
     in rowspec.py, and nothing anywhere requires it to reach a person. So the
@@ -111,33 +179,55 @@ def test_no_field_that_holds_data_is_left_with_no_reader():
     This is the third instance of one shape: PR #51 landed a feature whose
     extension half never arrived, PR #66 stored a stock count with no column to
     read it in, and then these five. A field that is genuinely internal says so
-    by name here; anything else must be reachable."""
-    rowspec = pathlib.Path(reports.__file__).parent / "rowspec.py"
-    text = rowspec.read_text(encoding="utf-8")
-    names = set(re.findall(r'"([a-z][a-z0-9_]{3,})"', text))
+    by name here; anything else must be reachable.
 
-    # Plumbing: identity and joins the owner never reads as a column.
-    internal = {
-        "option_fingerprint", "external_variant_id", "external_product_id",
-        "category_external_id", "parent_sku", "record_hash", "price_hash",
-        "price_fields", "source_product_id", "source_variant_id", "offer_id",
-        # Not a product column at all: it identifies WHICH tax rule applied,
-        # and the Tax cell already states that rule's verdict, its rate and its
-        # evidence. Nine rows in tax_rule, one per rule. Named here rather than
-        # forced into the table, because a key whose whole job is to join two
-        # rows is not a fact about a product.
-        "material_key",
-    }
-    reachable = set()
-    for name in ("reports.py", "webui/static/grid.js"):
-        reachable |= set(re.findall(
-            r"[a-z_]+",
-            (rowspec.parent / name).read_text(encoding="utf-8", errors="ignore")))
-
+    Every declared field is checked, so one added tomorrow with no reader fails
+    here (#1832). Until #1832 this test kept only the five names above: every
+    field declared after them went unchecked."""
+    reachable = _reachable()
     unreachable = sorted(
-        n for n in names
-        if n not in internal and n not in reachable
-        and n in {"display_method", "minimum_quantity", "quantity_increment",
-                  "stock_quantity", "material_key"})
+        name for name in _declared()
+        if name not in reachable and name not in INTERNAL
+        and name not in BECOMES and name not in OWED)
     assert not unreachable, (
-        "these are captured and no reader can reach them: " + ", ".join(unreachable))
+        "these are captured and no reader can reach them: " + ", ".join(unreachable)
+        + ". Give each a reader, or say why it needs none in INTERNAL, or name the "
+        "open issue that owes it one in OWED.")
+
+
+def test_a_field_owed_a_reader_has_none_yet():
+    """OWED means a reader is still missing. The day one lands, the entry goes,
+    or the list stops saying what is owed."""
+    reachable = _reachable()
+    read = sorted(f"{name} (#{OWED[name]})" for name in OWED if name in reachable)
+    assert not read, "a reader names these now, so take them off OWED: " + ", ".join(read)
+
+
+def test_every_name_the_guard_excuses_is_declared_and_excused_once():
+    """An excuse for a name rowspec.py does not declare excuses nothing, and it
+    hides that the field it stood for was renamed or dropped."""
+    declared = _declared()
+    lists = {"INTERNAL": set(INTERNAL), "BECOMES": set(BECOMES), "OWED": set(OWED)}
+    stray = {name: sorted(names - declared) for name, names in lists.items() if names - declared}
+    assert not stray, f"not declared in rowspec.py: {stray}"
+    twice = sorted((lists["INTERNAL"] & lists["BECOMES"]) | (lists["INTERNAL"] & lists["OWED"])
+                   | (lists["BECOMES"] & lists["OWED"]))
+    assert not twice, "excused in two lists: " + ", ".join(twice)
+
+
+def test_a_field_stored_under_another_name_reaches_a_reader_as_it():
+    reachable = _reachable()
+    lost = sorted(f"{name} -> {kept_as}" for name, kept_as in BECOMES.items()
+                  if kept_as not in reachable)
+    assert not lost, "stored under a name no reader reaches: " + ", ".join(lost)
+
+
+def test_a_declared_name_with_a_digit_is_read_whole():
+    """`[a-z_]+` split country_code_alpha2 at its digit, so a field every price
+    table shows read as unreachable. That is how this guard came to be narrowed
+    to five names instead of having its tokenizer fixed (#1832)."""
+    with_digits = sorted(name for name in _declared() if any(ch.isdigit() for ch in name))
+    assert with_digits, "no declared name carries a digit, so this guard checks nothing"
+    reachable = _reachable()
+    split = [name for name in with_digits if name not in reachable]
+    assert not split, "read as unreachable: " + ", ".join(split)
