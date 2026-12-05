@@ -87,8 +87,8 @@ it cannot know, and nothing else.
     time, level and the source that wrote it. The panel's Jobs rows and the engine's Logs
     page show all of them, and `/api/jobs/<ref>/logs` returns them with their `total`.
   - *`engine.log`*: the engine process's standard output and error, so its tracebacks and
-    warnings. The web server logs at `warning`, so no request lines. It rolls at 5 MB and
-    keeps one older file, `engine.log.1`; a restart that finds it held writes
+    warnings. The web server logs at `warning`, so no request lines. It rolls at a size
+    cap and keeps one older file, `engine.log.1`; a restart that finds it held writes
     `engine.log.restart` beside it. It is the only record of an engine that never came up,
     and he cannot open it, so the session reads it.
   - *`contractors.log`*, under the data root: a contractor directory crawl's own lines.
