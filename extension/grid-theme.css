@@ -1671,6 +1671,19 @@
   min-height: 0;
   grid-column: 1 / -1;
 }
+/* A card that joins a section's card takes the height its rows need, up to the equal
+   share the rule above gives every card in the section. A few facts leave the card
+   already there the rest; a long list (every column hidden with Choose Columns) stops
+   at its share and scrolls, so neither card loses its rows (#1828). Where a browser
+   reads no intrinsic max-height, the card keeps its equal share, as on main. */
+.record-inspector-content .record-card.record-card-fit {
+  flex: 1 1 0;
+  max-height: max-content;
+}
+/* The footer stays put under the scrolling body, as the head stays above it. */
+.record-inspector-content .record-card-foot {
+  flex: 0 0 auto;
+}
 
 /* One section shell for every inspector tab: card titles stay fixed while
    prose, specifications, store facts, files and history scroll inside the
@@ -1733,6 +1746,18 @@
 /* Pictures, prose and the price tables are read across, not beside: they take
    the whole row however many columns the grid happens to have. */
 .record-card-wide { grid-column: 1 / -1; }
+/* Supabase's CardFooter (card.tsx@86c813ec:56-65) as Studio's table uses it: a rule
+   above, and the sentence in text-sm and foreground-muted
+   (PlatformWebhooksEndpointDetails.tsx@86c813ec:359-360), which are --fs-sm and
+   --text-subtle here. The rule parts the sentence from rows cut off mid-scroll. The
+   head's own spacing mirrors it, so no new value. */
+.record-card-foot {
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: var(--table-rule);
+  color: var(--text-subtle);
+  font-size: var(--fs-sm);
+}
 .record-card-head {
   display: flex;
   align-items: center;
