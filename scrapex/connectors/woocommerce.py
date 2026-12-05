@@ -300,6 +300,19 @@ def _jsonld_price_rows(builder: RowBuilder, node: dict, html: str, url: str,
 
 
 class WooCommerceConnector:
+    # True once fetch has walked to the last page the shop stated (X-WP-TotalPages), every
+    # page stated the same total (X-WP-Total), and the walk met that many products. The
+    # JSON-LD route proves nothing: it reads only the first product sitemap that yields,
+    # so it cannot say it read them all.
+    # A product moved across a page edge mid-walk repeats on one page and is never met on
+    # the other, and one removed from a page already read lowers the total every later
+    # page states, so a walk that missed the product it shifted would meet that lower
+    # total. So every page must state the same total. A removal from a page already read
+    # and an addition anywhere, both between the same two page reads, still balance, and
+    # no response shows them: the walk misses the added product, or the one the removal
+    # shifted. Read by capture, which marks what the walk did not find (#1841).
+    census_proven = False
+
     connector_id = "woocommerce-storeapi"
 
     def __init__(self, fetcher: HttpFetcher) -> None:
@@ -315,6 +328,10 @@ class WooCommerceConnector:
         vat = "1" if source.vat_mode.value == "incl" else "0"
         notes: list[str] = []
         fetched: list[dict] = []      # kept so enrichment needs no second fetch
+        # Every product the API listed, priced or not. One with no id is never counted,
+        # so the total it stated goes unmet: the census cannot name what it cannot count.
+        met: set[str] = set()
+        totals: list[int | None] = []   # the X-WP-Total each page stated, first to last
 
         page = 1
         page_size: int | None = None
@@ -391,9 +408,13 @@ class WooCommerceConnector:
             api_started = True
             before_notes = len(notes)
             page_rows: list[list[str]] = []
+            page_refused: list[str] = []
             for p in products:
                 made = self._product_rows(builder, p, source, vat, endpoint, notes)
                 page_rows.extend(made)
+                pid = str(p.get("id") or "")
+                if pid:
+                    met.add(pid)
                 if made:
                     # Enrichment is keyed to a product the warehouse knows, and
                     # the warehouse learns a product from its PRICE row. Details
@@ -401,22 +422,28 @@ class WooCommerceConnector:
                     # and arrive as out-of-scope rejects — noise that looks like
                     # a contract breach. What we priced is what we describe.
                     fetched.append(p)
+                elif pid:
+                    # Listed and refused is still on the site (#1841).
+                    page_refused.append(pid)
             # One table PER PAGE so a pause keeps what it fetched: the journal
             # stores each as it arrives and the resume starts at the tail.
             yield ScrapedTable(
                 source_key=source.source_key, kind=PRODUCT_PRICES.kind,
                 source_url=f"{endpoint}?page={page}", header=builder.header,
                 rows=page_rows, warnings=notes[before_notes:],
-                page_token=token,
+                page_token=token, refused_products=page_refused,
             )
             # Prefer the API's own frontier when it states one. The live host
             # that rejects `per_page` still answers X-WP-TotalPages: 2; reading
             # that is stronger than inferring a rule from one page. A shop that
             # omits the header falls back to the observed page size — never the
             # size we asked for, because it may have refused that request.
+            totals.append(_positive_int(response.headers.get("X-WP-Total")))
             announced_pages = _positive_int(
                 response.headers.get("X-WP-TotalPages"))
             if announced_pages is not None and page >= announced_pages:
+                self.census_proven = (all(total == totals[0] for total in totals)
+                                      and totals[0] == len(met))
                 break
             if page_size is None:
                 page_size = len(products)
