@@ -1326,8 +1326,10 @@ def printed_axes(axes_en: str | None, axes_ar: str | None) -> dict[str, str]:
 
     English is the primary display language, so the English axis NAMES head the
     columns when the source publishes them. Choose Columns asks this too
-    (`fields.promotable_axes`), so it offers only an axis name a tick can print: on
-    his warehouse, 57 Arabic twins such as «المقاس» beside «Size» never could (#1828).
+    (`fields.promotable_axes`), so it offers only an axis name a tick can print. On
+    his warehouse, 57 Arabic names never could (#1828). 56 are twins, such as «المقاس»
+    beside «Size», and one is HEIDELBERG_EG's quantity tier «الكمية», which no English
+    axis carries (#2125).
     """
     return option_axes_from(axes_en) or option_axes_from(axes_ar)
 

@@ -376,8 +376,10 @@ def promotable_axes(conn: sqlite3.Connection, source_key: str) -> list[dict]:
     (`reports.printed_axes`, English whenever a variant has any), and the names it
     prints whether promoted or not (`reports._filter_groups`, every site filter
     and promoted detail). Reading both languages from every variant offered 71 of
-    181 axes on his warehouse whose tick changed nothing: 57 Arabic twins such as
-    «المقاس» beside «Size», and 14 names a site filter already prints.
+    181 axes on his warehouse whose tick changed nothing: 14 names a site filter
+    already prints, and 57 Arabic names. 56 of these are twins, such as «المقاس»
+    beside «Size». The 57th is HEIDELBERG_EG's quantity tier «الكمية», which no
+    English axis carries; `variant_ar` prints it (#2125).
     """
     from . import reports
 
