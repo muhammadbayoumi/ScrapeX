@@ -36,6 +36,12 @@ def _root_title(title: str, language: str) -> dict[str, str]:
 
 
 class ShopifyConnector:
+    # True once fetch has ended on a page that came back part-full. The shop states no
+    # total, so only a short page says the listing ends there; an empty one says
+    # nothing, as in magento. Read by capture, which marks what the walk did not find
+    # (#1841).
+    census_proven = False
+
     connector_id = "shopify-json"
 
     def __init__(self, fetcher: HttpFetcher) -> None:
@@ -57,6 +63,8 @@ class ShopifyConnector:
                                for spec in source.extract)
         detail = RowBuilder(ENRICHMENT)
         detail_rows: list[list[str]] = []
+        refused: list[str] = []     # listed and gave no row: still on the site
+        unnamed = 0                 # listed with no id: no census can name it
 
         page = 1
         while True:
@@ -65,13 +73,19 @@ class ShopifyConnector:
             if not products:  # explicit stop: empty page ends pagination (Q4)
                 break
             for product in products:
-                titles[str(product.get("id") or "")] = str(product.get("title") or "")
-                rows.extend(self._product_rows(builder, product, base, currency, vat_flag,
-                                               source.default_region,
-                                               source.default_language))
+                pid = str(product.get("id") or "")
+                titles[pid] = str(product.get("title") or "")
+                made = self._product_rows(builder, product, base, currency, vat_flag,
+                                          source.default_region, source.default_language)
+                rows.extend(made)
+                if not pid:
+                    unnamed += 1
+                elif not made:
+                    refused.append(pid)
                 if wants_enrichment:
                     detail_rows.extend(enrichment_rows(detail, product))
             if len(products) < PAGE_SIZE:
+                self.census_proven = not unnamed
                 break
             page += 1
 
@@ -98,6 +112,7 @@ class ShopifyConnector:
             header=builder.header,
             rows=rows,
             warnings=notes,
+            refused_products=refused,
         )
 
         if detail_rows:

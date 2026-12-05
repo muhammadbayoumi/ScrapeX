@@ -57,12 +57,20 @@ def sitemap_products(fetcher, sitemap_url: str, keep: Callable[[str], bool],
     products = [url for url in locs if keep(url)]
     for child in (url for url in locs if url.endswith(".xml")):
         try:
-            products += [url for url in sitemap_locs(fetcher.get(child).text) if keep(url)]
+            child_locs = sitemap_locs(fetcher.get(child).text)
         except CrawlBlocked:
             raise
         except Exception as exc:
             if unreadable_children is not None:
                 unreadable_children.append(f"{child}: {exc}")
+            continue
+        products += [url for url in child_locs if keep(url)]
+        # One level is all this walks. A child that is an index of its own lists pages
+        # nobody read, and a census must not read them as gone (#1841).
+        nested = [url for url in child_locs if url.endswith(".xml")]
+        if nested and unreadable_children is not None:
+            unreadable_children.append(f"{child}: lists {len(nested)} sitemap(s) of its "
+                                       "own, which this walk does not read")
     return dedupe(products) if dedupe else list(dict.fromkeys(products))
 
 
@@ -89,10 +97,31 @@ class WalkTally:
     pictures_read: int = 0
     pictures_route_lost: int = 0
     unreadable_children: list[str] = None  # type: ignore[assignment]
+    # THE CENSUS, one rule for every sitemap walk (#1841). A listed page that gave no row
+    # is still on the site, so it is named by the id its row would have carried. A page
+    # the walk cannot name could be any product, and leaves the run unproven.
+    refused: list[str] = None  # type: ignore[assignment]
+    unnamed: int = 0
 
     def __post_init__(self) -> None:
         if self.unreadable_children is None:
             self.unreadable_children = []
+        if self.refused is None:
+            self.refused = []
+
+    def not_landed(self, product_id: str) -> None:
+        """A listed page that gave no row: named as refused, or counted as unnamed."""
+        if product_id:
+            self.refused.append(product_id)
+        else:
+            self.unnamed += 1
+
+    def census_proven(self) -> bool:
+        """Every sitemap was read, and every page it lists landed or is named as refused.
+
+        A page skipped on resume did neither in this attempt.
+        """
+        return not self.unreadable_children and not self.unnamed and not self.skipped
 
     def picture_route_defects(self) -> list[str]:
         """Stated as a DEFECT, not a warning, when the route stops matching.
@@ -158,6 +187,7 @@ def walk_product_pages(
         fetcher, urls: Iterable[str], skip_tokens,
         token_of: Callable[[str], str], tally: WalkTally,
         *, request_kwargs: dict | None = None,
+        named_by_url: Callable[[str], str] | None = None,
 ) -> Iterator[tuple[str, str, str, dict]]:
     """(url, token, html, product node) for every page that answered and parsed.
 
@@ -168,6 +198,10 @@ def walk_product_pages(
     on through every remaining URL. On a 1,233-product shop behind a 10-second
     crawl delay that is hours of knocking on a door that said no, with a Cancel
     button that does nothing. One loop, one guard, both connectors.
+
+    A page that did not answer, or answered with no Product JSON-LD, is named for
+    the census by `named_by_url` where the shop's id is in its URL (salla's /p{id}).
+    Without one, the walk cannot say which product it was.
     """
     for url in urls:
         token = token_of(url)
@@ -182,10 +216,12 @@ def walk_product_pages(
             raise
         except Exception:
             tally.unreachable += 1
+            tally.not_landed(named_by_url(url) if named_by_url else "")
             continue
         node = parse_product_jsonld(html)
         if not node:
             tally.unparsed += 1
+            tally.not_landed(named_by_url(url) if named_by_url else "")
             continue
         yield url, token, html, node
 

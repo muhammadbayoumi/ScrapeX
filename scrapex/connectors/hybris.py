@@ -217,6 +217,12 @@ def enrichment_rows(builder: RowBuilder, product: dict,
 
 
 class HybrisOccConnector:
+    # True once fetch has walked to the last page the API stated (totalPages) and met
+    # as many products as it said it holds (totalResults): a product moved across a
+    # page edge mid-walk repeats on one page and is never met on the other. Read by
+    # capture, which marks what the walk did not find (#1841).
+    census_proven = False
+
     connector_id = "hybris-occ"
 
     def __init__(self, fetcher: HttpFetcher) -> None:
@@ -249,6 +255,8 @@ class HybrisOccConnector:
 
         page = 0
         skipped = 0
+        met: set[str] = set()       # every code the walk met, priced or not
+        refused: list[str] = []     # met and unpriced: still on the site
         while True:
             token = f"page-{page}"
             if token in self.skip_tokens:
@@ -265,11 +273,17 @@ class HybrisOccConnector:
             page_detail = RowBuilder(ENRICHMENT)
             page_detail_rows: list[list[str]] = []
             for product in products:
+                # A product with no code is met and never counted, so the total it
+                # stated goes unmet: the census cannot name what it cannot count.
+                code = str(product.get("code") or "")
+                if code:
+                    met.add(code)
                 row = self._row(page_builder, product, display_base, currency, vat,
-                                source.default_region,
-                                names_en.get(str(product.get("code") or "")) or "")
+                                source.default_region, names_en.get(code) or "")
                 if row is None:
                     unpriced += 1
+                    if code:
+                        refused.append(code)
                     continue
                 page_rows.append(row)
                 if wants_enrichment:
@@ -301,6 +315,8 @@ class HybrisOccConnector:
                 break
             if total_pages is not None:
                 if page >= int(total_pages):
+                    stated = (body.get("pagination") or {}).get("totalResults")
+                    self.census_proven = len(met) == stated
                     break
             elif len(products) < PAGE_SIZE:  # safety net if pagination block is absent
                 break
@@ -319,11 +335,13 @@ class HybrisOccConnector:
 
         if notes:
             # Untokenized: the counts describe THIS attempt, so capture drops
-            # them on resume and a resumed run reports its own.
+            # them on resume and a resumed run reports its own. The refusals
+            # ride here because a page whose every product is unpriced yields
+            # no table of its own, and each is counted in the unpriced note.
             yield ScrapedTable(
                 source_key=source.source_key, kind=PRODUCT_PRICES.kind,
                 source_url=endpoint, header=builder.header, rows=[],
-                warnings=notes,
+                warnings=notes, refused_products=refused,
             )
 
     def _search(self, endpoint: str, page: int, lang: str) -> dict:
