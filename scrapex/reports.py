@@ -265,23 +265,32 @@ _LATEST_PER_OFFER = (
 # key. The face's own date therefore moved on 1,175 of his offers with no price
 # move. This is the first day of the price the row shows instead: the first
 # observation after the newest one whose price or currency differs from the
-# face's. Where none ever differed, it is the first observation. Both read only
-# the face's own stream: observed, or reported where nothing was observed, as
-# the probes above decide. The periods and observations stay as they are.
+# face's. Where none ever differed, it is the first observation.
+# EVERY observation of the offer counts, the source's dated claims as well as
+# what we saw, the same history «Previous price» and the range read. Counting
+# only what we saw dated a price from our first crawl of it though the source's
+# own dated figures already held it: the Pink Sheet's October figure read as
+# changed on the day we crawled it in November.
+# Only a row BEFORE the face can end its run: a claim dated after the price the
+# row shows says nothing about when that price began. The two MIN()s need no
+# such bound, since the face itself is always a candidate and nothing after it
+# is earlier. The periods and observations stay as they are.
 # ONE expression, so the table, the browse page, its filter and sort, and the
 # export cannot print two dates for one row. Every query that uses it joins
 # _LATEST_PER_OFFER, which defines `po`.
 _PRICE_CHANGED_ON = (
     "COALESCE("
     "  (SELECT MIN(pc.business_date) FROM price_observation pc "
-    "   WHERE pc.offer_id = po.offer_id AND pc.provenance = po.provenance "
+    "   WHERE pc.offer_id = po.offer_id "
     "   AND (pc.business_date, pc.price_observation_id) > ("
     "    SELECT pd.business_date, pd.price_observation_id FROM price_observation pd "
-    "    WHERE pd.offer_id = po.offer_id AND pd.provenance = po.provenance "
+    "    WHERE pd.offer_id = po.offer_id "
+    "    AND (pd.business_date, pd.price_observation_id) "
+    "        < (po.business_date, po.price_observation_id) "
     "    AND (pd.price != po.price OR pd.currency != po.currency) "
     "    ORDER BY pd.business_date DESC, pd.price_observation_id DESC LIMIT 1)), "
     "  (SELECT MIN(pe.business_date) FROM price_observation pe "
-    "   WHERE pe.offer_id = po.offer_id AND pe.provenance = po.provenance))"
+    "   WHERE pe.offer_id = po.offer_id))"
 )
 
 
