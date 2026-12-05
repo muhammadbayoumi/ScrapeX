@@ -2278,9 +2278,11 @@
       row.append(label, value);
       list.appendChild(row);
       // A line a table cell's own formatter drew keeps what the cell drew: the badge,
-      // the code beside the country, the link and its direction (#1828).
-      if (entry.value instanceof Node) {
-        value.appendChild(entry.value);
+      // the code beside the country, the link and its direction (#1828). It comes as
+      // `node`, never as `value`, which is always text: text read from the page then
+      // has no path to appendChild (CodeQL js/xss-through-dom, alert 86).
+      if (entry.node) {
+        value.appendChild(entry.node);
         return;
       }
       const href = safeUrl(entry.url || "");
@@ -2894,7 +2896,8 @@
         }
         const shown = cellContent(column);
         const blank = !(shown instanceof Node ? shown.textContent : text(shown)).trim();
-        return {label, value: blank ? "—" : shown};
+        if (blank) return {label, value: "—"};
+        return shown instanceof Node ? {label, node: shown} : {label, value: shown};
       })));
       sections.get(key).push(box);
     };
