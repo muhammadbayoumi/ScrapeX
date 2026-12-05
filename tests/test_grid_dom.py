@@ -13,7 +13,9 @@ alphanumeric measurements, and a product name made of markup.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -1202,3 +1204,481 @@ def test_a_header_carries_the_grid_header_label(page):
     assert labels["brand"] == "Brand", labels
     assert labels["country_code_alpha2"] == "Country code", labels
     assert all(v is not None for v in labels.values()), labels
+
+
+# ---- #1828: what Choose Columns lists, what a key does there, what a moved line reads --
+#
+# Round 7's review measured each of these on his rows, and no test caught one of them.
+
+def _open_chooser(page, ready):
+    page.click("#grid-columns-button")
+    page.wait_for_selector(ready, timeout=3000)
+
+
+def _drawn(page, zone):
+    """The rows a zone of Choose Columns draws, top to bottom."""
+    return page.eval_on_selector_all(
+        f'[data-zone-body="{zone}"] .column-chooser-row',
+        "rows => rows.map(row => row.dataset.field)")
+
+
+def _orders(page):
+    return [post["body"]["order"] for post in page.evaluate("() => window.__posts")
+            if (post["body"] or {}).get("order")]
+
+
+def test_one_arrow_press_moves_a_row_past_the_row_drawn_beside_it(page_factory):
+    """A key the dialog does not draw sits between two it does in the saved order, because
+    a publish registers every column it exported. Arrow Down stepped to that key, so a
+    press saved an order and moved nothing he could see: on MADAR, 80 presses and 80
+    saves moved «Brand» one row."""
+    fields = {"fields": [
+        {"field_key": key, "display_name": label, "is_hidden": False}
+        for key, label in [("product_name", "Product name"),
+                           ("kept_for_the_export", "Kept for the export"),
+                           ("price", "Price"), ("unit", "Unit")]]}
+    page, context = page_factory(fields=fields)
+    try:
+        _open_chooser(page, '.column-chooser-row[data-field="unit"]')
+        assert _drawn(page, "table") == ["product_name", "price", "unit"]
+
+        page.focus('.column-chooser-row[data-field="product_name"] .column-chooser-handle')
+        page.keyboard.press("ArrowDown")
+        page.wait_for_function("() => window.__posts.length === 1", timeout=3000)
+        assert _drawn(page, "table") == ["price", "product_name", "unit"]
+        # The key he cannot see keeps its place among the others.
+        assert _orders(page) == [["kept_for_the_export", "price", "product_name", "unit"]]
+        focused = page.evaluate(
+            "() => document.activeElement.closest('.column-chooser-row').dataset.field")
+        assert focused == "product_name", "focus left the row it moved"
+
+        page.keyboard.press("ArrowUp")
+        page.wait_for_function("() => window.__posts.length === 2", timeout=3000)
+        assert _drawn(page, "table") == ["product_name", "price", "unit"]
+        assert _orders(page)[1] == ["kept_for_the_export", "product_name", "price", "unit"]
+
+        # At either end of the list there is no row to pass, and nothing is saved.
+        page.keyboard.press("ArrowUp")
+        page.focus('.column-chooser-row[data-field="unit"] .column-chooser-handle')
+        page.keyboard.press("ArrowDown")
+        page.wait_for_timeout(300)
+        assert len(_orders(page)) == 2, _orders(page)
+    finally:
+        context.close()
+
+
+def test_a_promoted_detail_he_hid_stays_listed_under_the_details(page_factory):
+    """He ticked a detail, a publish registered it, and he unticked «Keep … in the
+    table». It is still a column of the table, and the record still shows it as a detail,
+    so the dialog lists it under «In the details», where ticking it brings it back. It
+    was in neither list; main lists it there. A key kept only for the export stays out,
+    hidden or not: its control is the panel's Columns list."""
+    payload = _payload()
+    payload["hidden_promoted"] = [{"key": "Colour", "label": "Colour"}]
+    fields = _fields()
+    fields["fields"] += [
+        {"field_key": "Colour", "display_name": None, "original_name": "Colour",
+         "label": "Colour", "is_hidden": True},
+        {"field_key": "kept_for_the_export", "display_name": None,
+         "original_name": "kept_for_the_export", "label": "kept_for_the_export",
+         "is_hidden": True},
+    ]
+    page, context = page_factory(payload, fields=fields)
+    try:
+        _open_chooser(page, '.column-chooser-row[data-field="Colour"]')
+        assert _drawn(page, "details") == ["Colour"]
+        box = '.column-chooser-row[data-field="Colour"] input[type=checkbox]'
+        assert page.get_attribute(box, "aria-label") == "Keep Colour in the table"
+        page.check(box)
+        page.wait_for_function("() => window.__posts.length === 1", timeout=3000)
+        assert page.evaluate("() => window.__posts[0].body") == {
+            "field_key": "Colour", "hidden": False}
+        assert "Colour" in _drawn(page, "table") and _drawn(page, "details") == []
+    finally:
+        context.close()
+
+
+def test_a_moved_line_reads_what_its_cell_reads(page_factory):
+    """Each line of «Moved out of the table» is drawn by its column's own cell formatter,
+    so it reads what the cell reads: «In stock», not the stored «in_stock»; the country
+    beside its code; the price with its currency and unit; the tax state Tax prints in
+    place of its empty field. A blank cell reads «—» on the card."""
+    moved = [{"key": "availability", "label": "Availability"},
+             {"key": "country_code_alpha2", "label": "Country code"},
+             {"key": "price", "label": "Price"},
+             {"key": "tax", "label": "Tax"},
+             {"key": "brand", "label": "Brand"}]
+    keys = [column["key"] for column in moved]
+
+    drawn = _payload()
+    drawn["columns"] = [c for c in drawn["columns"] if c["key"] not in keys] + moved
+    page, context = page_factory(drawn)
+    try:
+        cells = page.evaluate("""(keys) => Object.fromEntries(keys.map((key) => [key,
+            document.querySelector(`#grid .dg-body .dg-row[data-index="0"]
+                                    .dg-cell[data-field="${key}"]`).innerText]))""", keys)
+    finally:
+        context.close()
+
+    hidden = _payload()
+    hidden["columns"] = [c for c in hidden["columns"] if c["key"] not in keys]
+    hidden["moved_to_details"] = moved
+    page, context = page_factory(hidden, offer=OFFER_WITH_HISTORY)
+    try:
+        page.evaluate("""() => document.querySelector(
+            '#grid .dg-body .dg-row[data-index="0"] .dg-select').click()""")
+        page.click('#offer-panel [data-inspector-view="details"]')
+        page.wait_for_selector("#offer-panel .spec-row", timeout=5000)
+        lines = page.evaluate("""() => {
+            const card = [...document.querySelectorAll('#offer-panel .record-card')]
+              .find((box) => /moved out of the table/i.test(box.textContent));
+            return Object.fromEntries([...card.querySelectorAll('.spec-row')].map((row) =>
+              [row.querySelector('dt').textContent, row.querySelector('dd').innerText]));
+        }""")
+    finally:
+        context.close()
+
+    assert lines["Availability"] == "In stock", lines
+    for column in moved:
+        cell = cells[column["key"]]
+        expected = cell if cell.strip() else "—"
+        assert lines[column["label"]] == expected, (column["key"], cell, lines)
+
+
+def _promotable(*rows):
+    return {"attributes": [
+        {"attribute_code": code, "label": label, "products": 2, "of_products": 3,
+         "promoted": False, **extra}
+        for code, label, extra in rows]}
+
+
+def _promote_heads(page):
+    """Each promotable row's name, and the heading and sentence of the list it sits in."""
+    return page.evaluate("""() => Object.fromEntries(
+        [...document.querySelectorAll('.column-chooser-promote-row')].map((row) => {
+          const zone = row.closest('[data-zone="promote"]');
+          return [row.querySelector('.column-chooser-name').textContent,
+                  zone.querySelector('h3').textContent + ' | ' +
+                  zone.querySelector('p').textContent];
+        }))""")
+
+
+def test_each_kind_of_fact_he_can_promote_sits_under_its_own_sentence(page_factory):
+    """A tick does a different thing to each kind, so each has its own list and the one
+    sentence true of its rows: a detail becomes a column of the table and the export; a
+    filter the shop offers is a column of the export already and joins the table; an
+    axis joins the export only. One sentence for all three promised a filter the export
+    it already had, and an axis a table column it never gets."""
+    promotable = _promotable(
+        ("colour", "Colour", {"by_the_site": False, "kind": "detail"}),
+        ("shipping", "Shipping Method", {"by_the_site": True, "kind": "detail"}),
+        ("axis:Size", "Size", {"by_the_site": False, "kind": "axis"}))
+    page, context = page_factory(promotable=promotable)
+    try:
+        _open_chooser(page, ".column-chooser-promote-row")
+        page.wait_for_function(
+            "() => document.querySelectorAll('.column-chooser-promote-row').length === 3")
+        heads = _promote_heads(page)
+        assert heads["Colour"].startswith("Details you can promote | "), heads
+        assert "a column of the table and the export" in heads["Colour"], heads
+        assert heads["Shipping Method"].startswith("Site filters you can promote | "), heads
+        assert "The export has each as a column already" in heads["Shipping Method"], heads
+        assert "take it out of the table, and the export keeps it" in heads["Shipping Method"]
+        assert heads["Size"].startswith("Variation axes you can promote | "), heads
+        assert "a column of the export" in heads["Size"], heads
+        assert "The table draws no axis as a column" in heads["Size"], heads
+    finally:
+        context.close()
+
+
+def test_a_source_with_one_kind_of_fact_draws_one_list(page_factory):
+    """SIKA publishes details and no filter or axis, so the dialog draws one list. A row
+    without `kind`, as an older engine answers, is a detail."""
+    page, context = page_factory(
+        promotable=_promotable(("colour", "Colour", {"by_the_site": False})))
+    try:
+        _open_chooser(page, ".column-chooser-promote-row")
+        shown = page.eval_on_selector_all(
+            '[data-zone="promote"]', "zones => zones.filter(z => !z.hidden)"
+            ".map(z => z.querySelector('h3').textContent)")
+        assert shown == ["Details you can promote"], shown
+    finally:
+        context.close()
+
+
+# ---- #1828: the card holds what the table leaves ----------------------------------
+#
+# The engine names a section for each column it sends to the card
+# (tests/test_a_column_he_sends_to_the_card.py); these draw where each one lands.
+
+CARD_COLUMNS = [
+    {"key": "stock_quantity", "label": "Stock count", "section": "Store"},
+    {"key": "minimum_quantity", "label": "Minimum quantity", "section": "Store"},
+    {"key": "price_min", "label": "Lowest price", "section": "History"},
+    {"key": "price_max", "label": "Highest price", "section": "History"},
+    {"key": "sku", "label": "SKU", "section": ""},
+]
+
+
+def _sent_to_the_card(columns=CARD_COLUMNS, **values):
+    """A table that left `columns` to the card, its first row filling `values`."""
+    payload = _payload()
+    keys = {column["key"] for column in columns}
+    payload["columns"] = [c for c in payload["columns"] if c["key"] not in keys]
+    payload["moved_to_details"] = [dict(column) for column in columns]
+    payload["rows"][0].update(values)
+    return payload
+
+
+def _open_record(page, view):
+    page.evaluate("""() => document.querySelector(
+        '#grid .dg-body .dg-row[data-index="0"] .dg-select').click()""")
+    page.click(f'#offer-panel [data-inspector-view="{view}"]')
+    page.wait_for_selector("#offer-panel .record-inspector-nav-section", timeout=5000)
+
+
+def _sections(page):
+    """The section buttons the open view's rail draws, by name."""
+    return page.eval_on_selector_all(
+        "#offer-panel .record-inspector-nav-section",
+        "buttons => buttons.map(button => button.getAttribute('aria-label'))")
+
+
+def _cards(page, section):
+    """Each card the named section draws: its title, its lines and its footer."""
+    drawn = _sections(page)
+    assert section in drawn, f"no {section} section in {drawn}"
+    page.click(f'#offer-panel .record-inspector-nav-section[aria-label="{section}"]')
+    return page.evaluate("""() => [...document.querySelectorAll(
+            '#offer-panel .record-inspector-content .record-card')].map((box) => ({
+        title: (box.querySelector('.record-card-title') || {}).textContent || '',
+        lines: Object.fromEntries([...box.querySelectorAll('.spec-row')].map((row) =>
+            [row.querySelector('dt').textContent, row.querySelector('dd').innerText])),
+        foot: (box.querySelector('.record-card-foot') || {}).textContent || null,
+    }))""")
+
+
+def test_each_moved_column_lands_in_the_card_its_section_names(page_factory):
+    """Rows 2, 10 and 11. A store fact he sent to the card is in «This offer», under
+    Store; a price fact is in «Price range», a History section of its own, with its
+    currency and unit; a column he hid himself names no section and is in «Moved out of
+    the table». Each is on one card only."""
+    payload = _sent_to_the_card(stock_quantity=7, minimum_quantity=5,
+                                price_min=4.0, price_max=4.5)
+    page, context = page_factory(payload, offer=OFFER_WITH_HISTORY)
+    try:
+        _open_record(page, "details")
+        details = _sections(page)
+        store = {card["title"]: card["lines"] for card in _cards(page, "Store")}
+        specifications = {card["title"]: card["lines"]
+                          for card in _cards(page, "Specifications")}
+        page.click('#offer-panel [data-inspector-view="history"]')
+        history = _sections(page)
+        ranges = {card["title"]: card["lines"] for card in _cards(page, "Price range")}
+    finally:
+        context.close()
+
+    assert "Store" in details and "Specifications" in details
+    assert store == {"This offer": {"Stock count": "7", "Minimum quantity": "5"}}
+    assert specifications == {"Moved out of the table": {"SKU": "SKU1"}}
+    assert history[:2] == ["Price history", "Price range"], history
+    assert list(ranges) == ["Price range"]
+    assert ranges["Price range"] == {"Lowest price": "4 SAR / 2 kg",
+                                     "Highest price": "4.5 SAR / 2 kg"}
+
+
+def test_no_price_range_section_when_no_price_fact_left_the_table(page_factory):
+    """The rail draws a section only for cards it holds, so a source whose price facts
+    stay in the table, or that has none, gets no empty «Price range»."""
+    store_only = [column for column in CARD_COLUMNS if column["section"] == "Store"]
+    page, context = page_factory(_sent_to_the_card(store_only, stock_quantity=7),
+                                 offer=OFFER_WITH_HISTORY)
+    try:
+        _open_record(page, "history")
+        assert "Price range" not in _sections(page)
+    finally:
+        context.close()
+
+
+OBSERVED = [{"business_date": f"2026-07-{30 - n}", "price": 100.0 - n, "currency": "SAR",
+             "provenance": "observed"} for n in range(2)]
+
+
+@pytest.mark.parametrize("listed, total, foot", [
+    (2, 330, "Showing the latest 2 of 330 observations"),
+    (2, 3, "Showing the latest 2 of 3 observations"),
+    (1, 2, "Showing the latest 1 of 2 observations"),
+    (2, 2, None),     # every observation is listed, so there is nothing to say
+    (2, None, None),  # an engine older than the count sends none, and none is guessed
+])
+def test_the_observations_card_says_how_many_it_does_not_list(page_factory, listed,
+                                                              total, foot):
+    """Row 7. The card lists the latest 200 observations and the engine counts them all,
+    so where the list stops short the footer says so, naming what it counts."""
+    offer = {**OFFER_WITH_HISTORY, "observations": OBSERVED[:listed]}
+    if total is not None:
+        offer["observations_total"] = total
+    page, context = page_factory(offer=offer)
+    try:
+        _open_record(page, "history")
+        cards = _cards(page, "Observations")
+    finally:
+        context.close()
+
+    assert [card["foot"] for card in cards] == [foot]
+
+
+STORE_DETAILS = (
+    [{"code": "stock_quantity", "label": "Stock quantity", "value": "7", "group": "Store"}]
+    + [{"code": f"store_fact_{n}", "label": f"Store fact {n}", "value": f"value {n}",
+        "group": "Store"} for n in range(1, 13)])
+
+
+def test_a_moved_column_that_is_also_a_detail_is_shown_once_as_the_column(page_factory):
+    """Row 8. SIKAEGSHOP states its stock count as a detail and as the column. The column
+    is the one shown, «0» and all: it is the latest observation, and the stored detail
+    can be older, still reading 7 (#100)."""
+    payload = _sent_to_the_card(CARD_COLUMNS[:1], stock_quantity=0)
+    page, context = page_factory(payload, offer={**OFFER_WITH_HISTORY,
+                                                 "details": STORE_DETAILS})
+    try:
+        _open_record(page, "details")
+        cards = {card["title"]: card["lines"] for card in _cards(page, "Store")}
+    finally:
+        context.close()
+
+    assert cards["This offer"] == {"Stock count": "0"}
+    assert "Stock quantity" not in cards["Store"]
+    assert len(cards["Store"]) == 12
+
+
+@contextlib.contextmanager
+def _with_the_shipped_faces(tmp_path_factory, browser, payload, offer, *, width=1280,
+                            scheme="light"):
+    """The grid drawn in the faces the product ships, for a measure that depends on
+    them. build_page inlines tokens.css and copies no font, so every face fails to load
+    and a fallback's line metrics are measured instead: on one, a card of one line
+    overflowed its own body by 4px; on Inter, by none."""
+    tmp = tmp_path_factory.mktemp(f"faces-{scheme}-{width}")
+    shutil.copytree(harness.STATIC / "fonts", tmp / "fonts")
+    with harness.serve(tmp) as base:
+        target = harness.build_page(tmp, payload, fields=_fields(), offer=offer)
+        context = browser.new_context(viewport={"width": width, "height": 800},
+                                      color_scheme=scheme)
+        try:
+            page = context.new_page()
+            page.goto(f"{base}/{target.name}")
+            page.wait_for_function(
+                "() => document.querySelectorAll('#grid .dg-body .dg-row').length > 0")
+            # Fails here, rather than measuring a fallback, if the faces stop loading.
+            page.wait_for_function("""() => [...document.fonts].some(
+                (face) => face.family === 'Inter' && face.status === 'loaded')""",
+                                   timeout=5000)
+            yield page
+        finally:
+            context.close()
+
+
+@pytest.mark.parametrize("width", [1280, 640, 320])
+def test_a_card_that_joins_a_section_takes_only_the_height_its_lines_need(
+        tmp_path_factory, browser, width):
+    """Row 12. «This offer» joins the Store card, which has twelve lines. It takes the
+    height its one line needs, and the Store card keeps the rest; with the equal share
+    each card gets, a card of one line stood as tall as one of twelve."""
+    payload = _sent_to_the_card(CARD_COLUMNS[:1], stock_quantity=0)
+    offer = {**OFFER_WITH_HISTORY, "details": STORE_DETAILS}
+    with _with_the_shipped_faces(tmp_path_factory, browser, payload, offer,
+                                 width=width) as page:
+        _open_record(page, "details")
+        page.click('#offer-panel .record-inspector-nav-section[aria-label="Store"]')
+        boxes = page.evaluate("""() => [...document.querySelectorAll(
+                '#offer-panel .record-inspector-content .record-card')].map((box) => {
+            const body = box.querySelector('.record-card-body');
+            return {title: box.querySelector('.record-card-title').textContent,
+                    height: box.getBoundingClientRect().height,
+                    cut: body.scrollHeight - body.clientHeight};
+        })""")
+
+    assert [box["title"] for box in boxes] == ["Store", "This offer"], boxes
+    store, this_offer = boxes
+    assert this_offer["cut"] <= 1, "the card that joined scrolls its own line"
+    assert this_offer["height"] < store["height"] - 40, boxes
+
+
+def test_show_all_columns_moves_only_the_columns_the_dialog_lists(page_factory):
+    """Row 6. «Show all columns» acts on what the dialog lists. A key kept only for the
+    export is the panel's Columns list's to show; ticking the box here showed it in the
+    export too."""
+    payload = _payload()
+    payload["columns"] = [c for c in payload["columns"] if c["key"] != "brand"]
+    payload["moved_to_details"] = [{"key": "brand", "label": "Brand"}]
+    fields = _fields()
+    for field in fields["fields"]:
+        if field["field_key"] == "brand":
+            field["is_hidden"] = True
+    fields["fields"].append({"field_key": "kept_for_the_export", "display_name": None,
+                             "original_name": "kept_for_the_export",
+                             "label": "kept_for_the_export", "is_hidden": True})
+    page, context = page_factory(payload, fields=fields)
+    try:
+        _open_chooser(page, '.column-chooser-row[data-field="brand"]')
+        page.check('input[aria-label="Show all columns"]')
+        page.wait_for_function("() => window.__posts.length >= 1", timeout=3000)
+        page.wait_for_timeout(300)
+        posted = [post["body"] for post in page.evaluate("() => window.__posts")]
+    finally:
+        context.close()
+
+    assert posted == [{"field_key": "brand", "hidden": False}]
+
+
+def test_a_card_column_is_listed_under_the_details_by_its_tables_name(page_factory):
+    """Row 4. The route answers «Stock count» by its key, as a column the screen does not
+    draw. The dialog names it as the table and the card do, and ticking it asks for it
+    back in the table."""
+    payload = _sent_to_the_card(CARD_COLUMNS[:1], stock_quantity=7)
+    fields = _fields()
+    fields["fields"].append({"field_key": "stock_quantity", "display_name": None,
+                             "original_name": "stock_quantity", "label": "stock_quantity",
+                             "is_hidden": True})
+    page, context = page_factory(payload, fields=fields)
+    try:
+        _open_chooser(page, '.column-chooser-row[data-field="stock_quantity"]')
+        assert _drawn(page, "details") == ["stock_quantity"]
+        box = '.column-chooser-row[data-field="stock_quantity"] input[type=checkbox]'
+        assert page.get_attribute(box, "aria-label") == "Keep Stock count in the table"
+        page.check(box)
+        page.wait_for_function("() => window.__posts.length === 1", timeout=3000)
+        assert page.evaluate("() => window.__posts[0].body") == {
+            "field_key": "stock_quantity", "hidden": False}
+        assert "stock_quantity" in _drawn(page, "table")
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_the_observations_footer_reads_at_4_5_to_1_in_both_themes(tmp_path_factory,
+                                                                  browser, scheme):
+    """The footer is text-sm in --text-subtle, so it is held to 4.5:1 against what it is
+    drawn on, in each theme the device can ask for."""
+    from tests.test_panel_dom import _contrast
+
+    offer = {**OFFER_WITH_HISTORY, "observations": OBSERVED, "observations_total": 330}
+    with _with_the_shipped_faces(tmp_path_factory, browser, _payload(), offer,
+                                 scheme=scheme) as page:
+        _open_record(page, "history")
+        page.click('#offer-panel .record-inspector-nav-section[aria-label="Observations"]')
+        colours = page.evaluate("""() => {
+            const foot = document.querySelector('#offer-panel .record-card-foot');
+            if (!foot) return null;
+            let under = foot;
+            while (under && ['rgba(0, 0, 0, 0)', 'transparent'].includes(
+                    getComputedStyle(under).backgroundColor)) {
+                under = under.parentElement;
+            }
+            return [getComputedStyle(foot).color,
+                    under ? getComputedStyle(under).backgroundColor : 'rgb(255, 255, 255)'];
+        }""")
+
+    assert colours is not None, "the observations card drew no footer"
+    assert _contrast(*colours) >= 4.5, (scheme, colours)

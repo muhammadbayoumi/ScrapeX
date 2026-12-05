@@ -465,6 +465,54 @@ def test_promotion_is_per_source_because_the_facts_are(client_with_details):
         "promoting on one source must not promote on another"
 
 
+def test_a_promoted_detail_he_hides_is_named_for_choose_columns(client_with_details, db_path):
+    """#1828: a detail he promoted and then hid is still a column of the table.
+
+    It leaves `columns`, and `moved_to_details` carries the built-in columns only,
+    because the record already shows the detail in its own group. So the answer names
+    it in `hidden_promoted`, and Choose Columns lists it under «In the details», where
+    showing it brings it back. Without it, it was in neither list."""
+    client = client_with_details
+
+    def table():
+        answer = client.get("/api/table/ELSEWEDYSHOP").json()
+        return ({column["key"] for column in answer["columns"]},
+                {column["key"] for column in answer["moved_to_details"]},
+                answer["hidden_promoted"])
+
+    assert table()[2] == [], "nothing is promoted yet, so nothing promoted is hidden"
+    client.post("/api/promotable/ELSEWEDYSHOP",
+                json={"attribute_code": "cable_gauge", "promote": True})
+    columns, moved, hidden = table()
+    assert "Cable gauge" in columns and hidden == []
+
+    # A publish registers what it exported, the promoted detail among it, and only a
+    # registered column can be hidden (scrapex/publish.py, workbook_tables).
+    conn = dbmod.connect(db_path)
+    try:
+        publish_source(conn, "ELSEWEDYSHOP", _MemorySink(), "f", "wb")
+        conn.commit()
+    finally:
+        conn.close()
+    # Then he unticks «Keep Cable gauge in the table» in Choose Columns.
+    assert client.post("/api/fields/ELSEWEDYSHOP",
+                       json={"field_key": "Cable gauge", "hidden": True}).status_code == 200
+    columns, moved, hidden = table()
+    assert "Cable gauge" not in columns and "Cable gauge" not in moved
+    assert hidden == [{"key": "Cable gauge", "label": "Cable gauge"}]
+
+    client.post("/api/fields/ELSEWEDYSHOP", json={"field_key": "Cable gauge", "hidden": False})
+    columns, moved, hidden = table()
+    assert "Cable gauge" in columns and hidden == []
+
+    # Sent back while hidden, it is a detail again and no column at all.
+    client.post("/api/fields/ELSEWEDYSHOP", json={"field_key": "Cable gauge", "hidden": True})
+    client.post("/api/promotable/ELSEWEDYSHOP",
+                json={"attribute_code": "cable_gauge", "promote": False})
+    columns, moved, hidden = table()
+    assert "Cable gauge" not in columns and hidden == []
+
+
 # ---- #71: add / edit / delete a source from the panel ------------------------
 
 def test_editing_a_source_changes_the_block_and_leaves_the_rest_alone(client, tmp_path):

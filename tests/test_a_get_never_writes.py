@@ -174,11 +174,17 @@ def test_the_watcher_sees_a_commit_when_there_is_one(client, db_path):
     assert wrote, "a POST that registers and hides committed, and the watcher missed it"
 
 
+# #1828, his decision 1 of 2026-12-05: a column blank on every row of its source is not
+# drawn, so it is not offered either. This fixture fills none of these six.
+BLANK_ON_EVERY_ROW = {"display_method", "minimum_quantity", "quantity_increment",
+                      "stock_quantity", "category_leaf", "category_leaf_ar"}
+
+
 def test_the_chooser_still_offers_what_it_offered(client):
     """Not writing must not change the answer: every column, in the agreed order."""
     offered = [f["field_key"] for f in client.get(f"/api/fields/{SOURCE}").json()["fields"]]
 
-    assert offered == OFFERED_BEFORE
+    assert offered == [key for key in OFFERED_BEFORE if key not in BLANK_ON_EVERY_ROW]
 
 
 def behind_a_writer(file: Path, client: TestClient, path: str):

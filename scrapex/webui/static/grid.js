@@ -894,31 +894,56 @@
       list.append(section);
       zones[zone] = body;
     }
-    // A THIRD zone, for facts that are not columns yet. Madar's export already
-    // carries 64 columns pivoted straight out of the details table, because
-    // Magento publishes its facet list and those rows get flagged. Sika's shop
-    // publishes no facets, so none of its 18 attribute codes could ever rise —
+    // MORE zones, for facts he can make columns. Sika's shop publishes no facets,
+    // so none of its 18 attribute codes could ever rise until he could tick one —
     // the machine was never the obstacle, the owner just had no say in it.
-    const promoteZone = document.createElement("section");
-    promoteZone.className = "column-chooser-zone";
-    promoteZone.dataset.zone = "promote";
-    promoteZone.hidden = true;
-    const promoteTitle = document.createElement("h3");
-    promoteTitle.textContent = "Details you can promote";
-    const promoteHint = document.createElement("p");
-    promoteHint.className = "muted";
-    promoteHint.textContent =
-      "Facts this source publishes that are not columns yet. Tick one to make it " +
-      "a real column, in the table and the export. Untick to send it back.";
-    const promoteBody = document.createElement("div");
-    promoteBody.className = "column-chooser-zone-body";
-    promoteZone.append(promoteTitle, promoteHint, promoteBody);
-    list.append(promoteZone);
+    //
+    // ONE ZONE PER KIND OF FACT, each with the one sentence true of its rows, because a
+    // tick does a different thing to each (#1828). A detail becomes a column of the table
+    // and the export. A site filter is a column of the export already
+    // (reports._with_axis_columns prints every one) and becomes a column of the table
+    // too. An axis becomes a column of the export only: the table's site-named columns
+    // are read from the details alone (reports._filter_values). The engine offers an
+    // axis only where a tick prints it (fields.promotable_axes asks the export), so the
+    // axis sentence holds for every row it heads.
+    const PROMOTE_KINDS = [
+      {kind: "detail", title: "Details you can promote",
+       hint: "Facts this source publishes. Tick one to make it a column of the table and " +
+             "the export; untick it to send it back."},
+      {kind: "filter", title: "Site filters you can promote",
+       hint: "Filters the shop offers on its listing pages. The export has each as a " +
+             "column already. Tick one to make it a column of the table too; untick it " +
+             "to take it out of the table, and the export keeps it."},
+      {kind: "axis", title: "Variation axes you can promote",
+       hint: "What the shop varies a product by. Tick one to make it a column of the " +
+             "export; untick it to send it back. The table draws no axis as a column."},
+    ];
+    const kindOf = (attribute) => (attribute.kind === "axis" ? "axis"
+      : attribute.by_the_site ? "filter" : "detail");
+    const promoteZones = PROMOTE_KINDS.map(({kind, title, hint}) => {
+      const section = document.createElement("section");
+      section.className = "column-chooser-zone";
+      section.dataset.zone = "promote";
+      section.dataset.kind = kind;
+      section.hidden = true;
+      const heading = document.createElement("h3");
+      heading.textContent = title;
+      const note = document.createElement("p");
+      note.className = "muted";
+      note.textContent = hint;
+      const body = document.createElement("div");
+      body.className = "column-chooser-zone-body";
+      section.append(heading, note, body);
+      list.append(section);
+      return {kind, section, body};
+    });
 
     function renderPromotable(attributes) {
-      promoteBody.replaceChildren();
-      const offer = (attributes || []).filter((a) => !a.by_the_site);
-      promoteZone.hidden = offer.length === 0;
+      const offer = attributes || [];
+      for (const zone of promoteZones) {
+        zone.body.replaceChildren();
+        zone.section.hidden = !offer.some((attribute) => kindOf(attribute) === zone.kind);
+      }
       for (const attribute of offer) {
         const row = document.createElement("label");
         // Its OWN grid. .column-chooser-row lays out three tracks for a row
@@ -959,14 +984,14 @@
           }).finally(() => { box.disabled = false; });
         });
         row.append(box, name, count);
-        promoteBody.append(row);
+        promoteZones.find((zone) => zone.kind === kindOf(attribute)).body.append(row);
       }
     }
 
     fetch(BASE + "/api/promotable/" + encodeURIComponent(SOURCE))
       .then((response) => (response.ok ? response.json() : {attributes: []}))
       .then((body) => renderPromotable(body.attributes))
-      .catch(() => { promoteZone.hidden = true; });
+      .catch(() => promoteZones.forEach((zone) => { zone.section.hidden = true; }));
 
     const status = document.createElement("p");
     status.className = "column-chooser-status muted";
@@ -977,8 +1002,13 @@
     backdrop.append(panel);
     document.body.append(backdrop);
 
+    // The table's own columns: those it draws, those he moved out of it to the record, and
+    // a detail he promoted and then hid, which the record still shows in its own group.
+    const tableOwn = [...payload.columns, ...(payload.moved_to_details || []),
+                      ...(payload.hidden_promoted || [])];
+
     function fieldLabel(field) {
-      const tableColumn = payload.columns.find((column) => column.key === field.field_key);
+      const tableColumn = tableOwn.find((column) => column.key === field.field_key);
       const raw = text(field.display_name || (tableColumn && tableColumn.label) ||
                        field.label || field.original_name || field.field_key);
       // Hidden columns are absent from payload.columns, and many connectors use
@@ -988,10 +1018,17 @@
       return raw.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
     }
 
+    // The chooser lists the table's own columns. A key kept only for the export (a publish
+    // registers every column it wrote) is the panel's Columns list's to offer: here it sat
+    // under «In the table», which does not draw it (#1828).
+    const onScreen = new Set(tableOwn.map((column) => column.key));
+    const listed = () => fields.filter((field) => onScreen.has(field.field_key));
+
     function syncMasterCheckbox() {
-      const visible = fields.filter((field) => !field.is_hidden).length;
-      selectAll.checked = fields.length > 0 && visible === fields.length;
-      selectAll.indeterminate = visible > 0 && visible < fields.length;
+      const shown = listed();
+      const visible = shown.filter((field) => !field.is_hidden).length;
+      selectAll.checked = shown.length > 0 && visible === shown.length;
+      selectAll.indeterminate = visible > 0 && visible < shown.length;
     }
 
     function saySaving(promise) {
@@ -1036,7 +1073,7 @@
     function render() {
       const query = search.value.trim().toLocaleLowerCase();
       Object.values(zones).forEach((body) => body.replaceChildren());
-      const matching = fields.filter((field) =>
+      const matching = listed().filter((field) =>
         !query || fieldLabel(field).toLocaleLowerCase().includes(query));
       matching.forEach((field) => {
         const row = document.createElement("div");
@@ -1069,10 +1106,16 @@
           }
           if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
           event.preventDefault();
-          const at = fields.indexOf(field);
-          const target = fields[at + (event.key === "ArrowUp" ? -1 : 1)];
+          // One press is one move he can see: the row passes the row drawn beside it in
+          // its own list. A key this dialog does not draw (one kept for the export, a
+          // row the search hides, a row of the other list) keeps its place in the saved
+          // order, and a press at either end of the list saves nothing (#1828).
+          const drawn = [...zones[field.is_hidden ? "details" : "table"]
+            .querySelectorAll(".column-chooser-row")];
+          const at = drawn.findIndex((item) => item.dataset.field === field.field_key);
+          const target = at < 0 ? null : drawn[at + (event.key === "ArrowUp" ? -1 : 1)];
           if (!target) return;
-          moveField(field.field_key, target.field_key, event.key === "ArrowDown");
+          moveField(field.field_key, target.dataset.field, event.key === "ArrowDown");
           const movedHandle = [...list.querySelectorAll(".column-chooser-row")]
             .find((item) => item.dataset.field === field.field_key)?.querySelector("button");
           if (movedHandle) movedHandle.focus();
@@ -1188,7 +1231,7 @@
     search.addEventListener("input", render);
     selectAll.addEventListener("change", () => {
       const hidden = !selectAll.checked;
-      fields.filter((field) => field.is_hidden !== hidden).forEach((field) => {
+      listed().filter((field) => field.is_hidden !== hidden).forEach((field) => {
         field.is_hidden = hidden;
         dirty = true;
         saySaving(updateFields({field_key: field.field_key, hidden: hidden}));
@@ -1201,7 +1244,7 @@
       .then((data) => {
         if (!document.body.contains(panel)) return;
         fields = (data.fields || []).map((field) => Object.assign({}, field));
-        status.textContent = fields.length ? "Drag columns to reorder them." : "No columns are available.";
+        status.textContent = listed().length ? "Drag columns to reorder them." : "No columns are available.";
         render();
         search.focus();
       })
@@ -2232,6 +2275,16 @@
       const label = el("dt", "", text(entry.label || ""));
       label.dir = "auto";
       const value = el("dd", "");
+      row.append(label, value);
+      list.appendChild(row);
+      // A line a table cell's own formatter drew keeps what the cell drew: the badge,
+      // the code beside the country, the link and its direction (#1828). It comes as
+      // `node`, never as `value`, which is always text: text read from the page then
+      // has no path to appendChild (CodeQL js/xss-through-dom, alert 86).
+      if (entry.node) {
+        value.appendChild(entry.node);
+        return;
+      }
       const href = safeUrl(entry.url || "");
       // The unit the source stated travels with the number, so "50" is not
       // left for the reader to guess at — but only when the printed value does
@@ -2249,8 +2302,6 @@
       }
       primary.dir = "auto";
       value.appendChild(primary);
-      row.append(label, value);
-      list.appendChild(row);
     });
     return list;
   }
@@ -2546,6 +2597,7 @@
     // Specifications; kept here so an un-recrawled source still lands somewhere
     // rather than growing a card of its own.) Media is absent on purpose: the
     // product card already owns the gallery.
+    const PRICE_FACTS = new Set(["price_min", "price_max", "price_trade"]);
     const DETAIL_SECTIONS = [
       {key: "description", label: "Description", icon: "material-description",
        groups: ["Description"]},
@@ -2565,6 +2617,11 @@
     ];
     const HISTORY_SECTIONS = [
       {key: "price", label: "Price history", icon: "material-trending-up"},
+      // The moved price facts (#1835) have a section of their own, so no card History
+      // already draws gives up height to them. The sprite's symbol, until #1057 moves the
+      // product to Lucide (docs/DESIGN-SYSTEM.md, Principles, item 6). The column menu's
+      // auto-fit and expand-all items draw it too; #1057 gives a range its own glyph.
+      {key: "range", label: "Price range", icon: "material-unfold-more"},
       {key: "changes", label: "Changes", icon: "material-history"},
       {key: "observations", label: "Observations", icon: "material-schedule"},
     ];
@@ -2717,9 +2774,33 @@
     // The details the source printed for this product — colours, lengths,
     // categories, warranties — grouped as the page grouped them. Scraped
     // content throughout: names as text, URLs linked only when they parse.
+    //
+    // Fields that left the table are shown on the card instead, so nothing is ever lost
+    // by tidying the grid: hide moves a field into the details, show moves it back. Each
+    // one is listed, and an offer without it reads "—" where its table cell would be
+    // blank: Studio's read-only record lists every property and marks an empty one
+    // (UserOverview.tsx@86c813ec:485-519). The engine sends only the columns this source
+    // fills on some row (column_presence), so no line lists a fact the shop never states.
+    // Each line is drawn by its column's own cell formatter, so it reads what the cell
+    // reads: «In stock», the country beside its code, the price with its unit, and the tax
+    // state Tax prints in place of its empty field (#1828). The three price facts he sent
+    // to the card are the one exception, in movedCard below.
+    const cellContent = (column) => {
+      const draw = formatterFor(column.key);
+      if (!draw) return text(openOfferRow[column.key]);
+      return draw({getValue: () => openOfferRow[column.key], getField: () => column.key,
+                   getRow: () => ({getData: () => openOfferRow}), getElement: () => null});
+    };
+    const moved = openOfferRow ? (payload.moved_to_details || []) : [];
+    // A moved column whose key the record also holds as a detail is one fact in two
+    // places (SIKA's stock count). The column is the one shown, "—" and all: it is the
+    // latest observation, and the stored detail can be older, reading 7 where the shop
+    // now states 0 (#100).
+    const movedKeys = new Set(moved.map((column) => column.key));
     if (details.length) {
       const groups = new Map();
       details.forEach((d) => {
+        if (movedKeys.has(d.code)) return;
         const key = d.group || "Details";
         // The product card already owns the complete gallery. Repeating media
         // inside the inspector wastes the space reserved for product facts.
@@ -2798,17 +2879,36 @@
       });
     }
 
-    // Fields the owner moved OUT of the table (Choose Columns -> hide) are
-    // shown here instead, so nothing is ever lost by tidying the grid: hide
-    // moves a field into the details, show moves it back.
-    const moved = payload.moved_to_details || [];
-    if (moved.length && openOfferRow) {
-      const box = card("Moved out of the table");
-      cardBody(box).appendChild(specList(moved.map((column) => ({
-        label: column.label || column.key, value: text(openOfferRow[column.key]),
-      }))));
-      detailSections.get("specifications").push(box);
-    }
+    // The moved fields he sent to the card have a section of their own (#1835).
+    const movedCard = (title, columns, sections, key) => {
+      if (!columns.length) return;
+      // A card that joins others in a section takes the height its rows need, up to the
+      // equal share every card there has, so the card already there keeps the rest and
+      // never loses its own rows (#1828). Alone, it fills its section like any other.
+      const box = card(title, sections.get(key).length ? "record-card-fit" : "");
+      cardBody(box).appendChild(specList(columns.map((column) => {
+        const label = column.label || column.key;
+        // The same money() Price changes prints, unit and all. The table's own cells for
+        // these columns format them apart: #2002.
+        if (PRICE_FACTS.has(column.key)) {
+          return {label, value: money(openOfferRow[column.key], openOfferRow.currency,
+                                      basisOf(openOfferRow, offer)).textContent};
+        }
+        const shown = cellContent(column);
+        const blank = !(shown instanceof Node ? shown.textContent : text(shown)).trim();
+        if (blank) return {label, value: "—"};
+        return shown instanceof Node ? {label, node: shown} : {label, value: shown};
+      })));
+      sections.get(key).push(box);
+    };
+    // A column that names no card section (an older engine, the dataset producer) lands
+    // in the general card, never nowhere: movedKeys has already hidden its detail.
+    const CARD_SECTIONS = new Set(["Store", "History"]);
+    const movedTo = (section) => moved.filter((column) =>
+      (CARD_SECTIONS.has(column.section) ? column.section : "") === section);
+    movedCard("This offer", movedTo("Store"), detailSections, "store");
+    movedCard("Price range", movedTo("History"), historySections, "range");
+    movedCard("Moved out of the table", movedTo(""), detailSections, "specifications");
 
     // The change-only timeline: the first price and each REAL move.
     const periods = data.periods || [];
@@ -2865,6 +2965,14 @@
           money(o.price, o.currency, basisOf(offer)),
           o.provenance === "reported" ? "reported by the source" : "observed by a crawl",
         ])));
+      // The list is bounded and the count is not, so the card says so in its footer,
+      // outside the scrolling body, naming what it counts: Supabase's CardFooter
+      // (card.tsx@86c813ec:56-65) as Studio's table uses it
+      // (PlatformWebhooksEndpointDetails.tsx@86c813ec:359-363).
+      if ((data.observations_total || 0) > observations.length) {
+        recorded.appendChild(el("footer", "record-card-foot",
+          `Showing the latest ${observations.length} of ${data.observations_total} observations`));
+      }
       historySections.get("observations").push(recorded);
     }
 

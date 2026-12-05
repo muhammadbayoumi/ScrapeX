@@ -14,6 +14,7 @@ about a blank code nothing ever restates it, and the 738 rows would stand foreve
 from __future__ import annotations
 
 from scrapex import db as dbmod
+from scrapex import fields
 from scrapex import reports
 from scrapex.connectors.magento import _enrichment_rows
 from scrapex.ingest import ingest_payloads
@@ -109,14 +110,21 @@ def test_the_blank_column_leaves_the_table_with_its_row():
     entry, conn = _setup()
     try:
         _old_blank(conn)
+        # A site filter is a column of the export, and of the table once he ticks it in
+        # «Site filters you can promote» (#1835, #1828). Both are held here.
+        for code in ("amperage", "mounting_type"):
+            fields.set_promotion(conn, "ELSEWEDYSHOP", code, True)
         keys = {c["key"] for c in reports.table_payload(conn, "ELSEWEDYSHOP")["columns"]}
+        header, _rows = reports.export_source_table(conn, "ELSEWEDYSHOP")
         assert "amperage" in keys, "the fixture must reach the defect: a column of blanks"
+        assert "amperage" in header, "the fixture must reach the defect in the export too"
 
         ingest_payloads(conn, entry, [_details("1001", "mounting_type", "Module Insert")])
 
         keys = {c["key"] for c in reports.table_payload(conn, "ELSEWEDYSHOP")["columns"]}
-        assert "amperage" not in keys
-        assert "mounting_type" in keys
+        header, _rows = reports.export_source_table(conn, "ELSEWEDYSHOP")
+        assert "amperage" not in keys and "amperage" not in header
+        assert "mounting_type" in keys and "mounting_type" in header
     finally:
         conn.close()
 
