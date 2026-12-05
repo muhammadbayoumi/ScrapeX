@@ -21,6 +21,11 @@ it cannot know, and nothing else.
 - **The JavaScript suites `pytest` never reaches**: the two `node --test` commands
   `CLAUDE.md` names, and `node contract/parity/parity.test.mjs`, the JavaScript
   `normalize` against the frozen vectors. None needs an install.
+- **The browser harnesses.** `tools/panel_harness.py`, `tools/grid_harness.py` and
+  `tools/tabpage_harness.py` load the panel, the Data page's grid and an extension tab
+  page in a real browser, with `chrome.*` stubbed and a captured engine answer handed
+  through a stubbed `fetch`. A symptom on a page loops there with no engine at all. They
+  need the browser install `CLAUDE.md` names; the browser suites drive them.
 - **Frozen input, in the repository.**
   - `tests/fixtures/`: pages and API answers saved from the sources. Those under
     `tests/fixtures/live/` are live captures, trimmed, and each set has a capture note
@@ -29,18 +34,26 @@ it cannot know, and nothing else.
   - `contract/normalize-vectors.v1.json`: the frozen `normalize` corpus, held by
     `tests/test_contract.py` and the parity test. Re-freezing it is a fix, never a loop
     step.
-- **Stored rows, on a copy of the warehouse.** What a crawl stored is the frozen copy of
-  what the site served: its rows, the HTML it kept (`generic_page_snapshot`), and every
-  job's log lines (`job_log_entry`). A loop reads them from a copy, never the live file.
-  `python -m scrapex.cli peek <source> --db <copy>` shows what landed for one source.
-  "Interpret stored pages", a job the panel offers, re-reads what a crawl stored without
-  fetching; run on a copy, it replays a parse over real input.
-- **A server on this machine** is an engine of the loop's own:
-  `python -m scrapex.cli ui --port <free port> --db <copy> --no-open`, with
-  `SCRAPEX_DATA_ROOT` set to a scratch folder before Python starts, because it is read at
-  import. Never his engine, and never port 8000, the product's default: the panel takes
-  whatever holds that port for his engine and draws his pages from its database. The
-  loop's engine is stopped when the loop ends.
+- **A copy of the warehouse, under a scratch data root.** What a crawl stored is the
+  frozen copy of what the site served: its rows, the HTML it kept
+  (`generic_page_snapshot`), and every job's log lines (`job_log_entry`). A loop reads
+  them from a copy, never the live file, and reaches the copy through a data root of its
+  own: `SCRAPEX_DATA_ROOT` set to a scratch folder before Python starts (it is read at
+  import), the copy placed at `engine/scrapex-engine.db` inside it, and no other
+  `SCRAPEX_` path variable inherited. Every command then resolves the copy, including
+  those with no `--db`.
+  - `python -m scrapex.cli peek <source>` shows what landed for a price source.
+  - `python -m scrapex.cli contractors --approve --run-ref <ref>` interprets the pages a
+    directory crawl stored, with no request: it is what the panel's "Interpret stored
+    pages" job runs.
+- **A server on this machine** is the app built in the loop's own process, the way the
+  suite builds it: `create_app(databases=DatabaseRegistry.defaults())` behind a test
+  client, under the scratch root. `create_app` starts no job worker unless asked;
+  `scrapex.cli ui` always starts one, and on a copy that worker requeues the jobs that
+  were running, fires due schedules and refreshes currency rates from the web, so it is
+  a live run, not a loop. A loop that needs a real port serves that app on a free one,
+  never 8000: the panel takes whatever holds that port for his engine and draws his
+  pages from its database.
 
 ## 2. What a loop never runs against
 
@@ -53,14 +66,18 @@ it cannot know, and nothing else.
 - **The Google targets.** The spreadsheet the panel creates and publishes to, the owner's
   Drive and the backups uploaded to it, the configuration workbook the panel's Console
   reads and edits, and the Apps Script staging inbox `funnel-test` posts to. They hold his
-  data, others read them, and every Google call belongs to the extension under a token
-  Chrome holds: a loop has no credential, and must not borrow one. Google Places
-  enrichment carries billing and quotas.
-- **His warehouse.** Any `scrapex` command run without `--db`, and without a data root of
-  its own, resolves the registry, and the registry names his warehouse. `init-db` migrates
+  data and others read them. The extension reaches them under a token Chrome holds, which
+  a loop never borrows. The engine reaches three Google services itself, with what its
+  environment gives it: Places enrichment (`SCRAPEX_GOOGLE_PLACES_API_KEY`, billed),
+  `funnel-test` (`SCRAPEX_FUNNEL_URL`, `SCRAPEX_FUNNEL_TOKEN`), and the currency-rate
+  refresh, which reads Google Finance. A loop runs with those variables unset, and runs
+  none of the three.
+- **His warehouse.** A command run without a data root of its own resolves his, and
+  `--db` is not enough: `contractors` and the commands that take `--registry` have none,
+  and `restore-database` replaces the database the registry names. `init-db` migrates
   it, `ingest` and `wipe-source` write to it, and his engine holds its write lock, so a
-  loop that writes it is the second writer `CLAUDE.md` calls a defect. A loop passes
-  `--db` to a copy, every time.
+  loop that writes it is the second writer `CLAUDE.md` calls a defect. A loop sets the
+  scratch root (§1), every time.
 - **His running engine.** A `GET` is evidence, read once (§3); a loop never drives it, and
   a job started on it holds the lock and outlasts the session.
 - **His engine log.** `engine.log` lives in `~/.scrapex`, and no data root moves it. A loop
