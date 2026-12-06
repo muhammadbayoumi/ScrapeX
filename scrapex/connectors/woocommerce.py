@@ -27,7 +27,7 @@ from ..localinbox import safe_token
 from ..normalize import brand_pair, option_axes_json, option_fingerprint, strip_markup
 from ..rowspec import ENRICHMENT, PRODUCT_PRICES, RowBuilder
 from ..vocab import Availability, DetailGroup, ExtractKind, group_for_code
-from .base import CrawlBlocked, HttpFetcher, ScrapedTable, declare_frontier
+from .base import CrawlBlocked, HttpFetcher, ScrapedTable, census_met, declare_frontier
 from .jsonld import (
     WalkTally,
     brand_name,
@@ -301,17 +301,13 @@ def _jsonld_price_rows(builder: RowBuilder, node: dict, html: str, url: str,
 
 class WooCommerceConnector:
     # True once fetch has walked to the last page the shop stated (X-WP-TotalPages), every
-    # page stated the same total (X-WP-Total), and the walk met that many products. The
-    # JSON-LD route proves nothing: it reads only the first product sitemap that yields,
-    # so it cannot say it read them all.
-    # A product moved across a page edge mid-walk repeats on one page and is never met on
-    # the other, and one removed from a page already read lowers the total every later
-    # page states, so a walk that missed the product it shifted would meet that lower
-    # total. So every page must state the same total. A removal from a page already read
-    # and an addition anywhere, both between the same two page reads, still balance, and
-    # no response shows them: the walk misses the added product, or the one the removal
-    # shifted. Read by capture, which marks what the walk did not find (#1841).
+    # page stated the same total (X-WP-Total), and the walk met that many products:
+    # base.census_met holds the rule, and the case it still cannot see. The JSON-LD route
+    # proves nothing: it reads only the first product sitemap that yields, so it cannot say
+    # it read them all. Read by capture, which marks what the walk did not find (#1841).
     census_proven = False
+    # «met N of M stated», from base.census_met, which capture logs on every run (#2136).
+    census_count = ""
 
     connector_id = "woocommerce-storeapi"
 
@@ -328,10 +324,9 @@ class WooCommerceConnector:
         vat = "1" if source.vat_mode.value == "incl" else "0"
         notes: list[str] = []
         fetched: list[dict] = []      # kept so enrichment needs no second fetch
-        # Every product the API listed, priced or not. One with no id is never counted,
-        # so the total it stated goes unmet: the census cannot name what it cannot count.
-        met: set[str] = set()
-        totals: list[int | None] = []   # the X-WP-Total each page stated, first to last
+        met: list[str] = []           # every product the API listed, priced or not
+        totals: list[str | None] = []  # the X-WP-Total each page stated, first to last
+        reached = False               # the last page the shop stated was read
 
         page = 1
         page_size: int | None = None
@@ -413,8 +408,7 @@ class WooCommerceConnector:
                 made = self._product_rows(builder, p, source, vat, endpoint, notes)
                 page_rows.extend(made)
                 pid = str(p.get("id") or "")
-                if pid:
-                    met.add(pid)
+                met.append(pid)
                 if made:
                     # Enrichment is keyed to a product the warehouse knows, and
                     # the warehouse learns a product from its PRICE row. Details
@@ -438,18 +432,19 @@ class WooCommerceConnector:
             # that is stronger than inferring a rule from one page. A shop that
             # omits the header falls back to the observed page size — never the
             # size we asked for, because it may have refused that request.
-            totals.append(_positive_int(response.headers.get("X-WP-Total")))
+            totals.append(response.headers.get("X-WP-Total"))
             announced_pages = _positive_int(
                 response.headers.get("X-WP-TotalPages"))
             if announced_pages is not None and page >= announced_pages:
-                self.census_proven = (all(total == totals[0] for total in totals)
-                                      and totals[0] == len(met))
+                reached = True
                 break
             if page_size is None:
                 page_size = len(products)
             if announced_pages is None and len(products) < page_size:
                 break
             page += 1
+        met_all, self.census_count = census_met(met, totals)
+        self.census_proven = reached and met_all
         # A SECOND table from the SAME fetch. The attributes, categories, tags,
         # description and measurements were all in the responses already read;
         # emitting them costs no extra request. Only when the manifest asks for
