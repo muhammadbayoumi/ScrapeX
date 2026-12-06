@@ -428,6 +428,12 @@ def _plants_for(product: dict) -> tuple[str, ...]:
 
 
 class HeidelbergPriceMatrixConnector:
+    # True once fetch has read all three whole tables: the catalogue, the plants and the
+    # price matrix each answer in one response, so a run that reached its rows has read
+    # every product the store lists. Read by capture, which marks what it did not find
+    # (#1841).
+    census_proven = False
+
     connector_id = "heidelberg-price-matrix"
 
     def __init__(self, fetcher: HttpFetcher) -> None:
@@ -522,6 +528,12 @@ class HeidelbergPriceMatrixConnector:
             notes.append(
                 f"{len(silent)} product(s) are catalogued with no price in any "
                 f"city ({', '.join(silent)}) — no row, and no details either")
+        # THE CENSUS (#1841). All three tables answered above, so this is the whole
+        # catalogue. A product it lists with no price is still listed and is named; one
+        # it lists with no id cannot be, and leaves the run unproven.
+        listed = [_text(p.get("id")) for p in products]
+        refused = [pid for pid in listed if pid and pid not in priced]
+        self.census_proven = all(listed)
 
         # A cement the owner has never been asked about. Same shape as the
         # unrecognised-attribute-code report and for the same reason: a NEW
@@ -542,7 +554,7 @@ class HeidelbergPriceMatrixConnector:
 
         yield ScrapedTable(source.source_key, PRODUCT_PRICES.kind,
                            f"{api}/ProductsPrices", builder.header, rows,
-                           warnings=notes, defects=defects)
+                           warnings=notes, defects=defects, refused_products=refused)
 
         # The SAME /api/Products response the prices were joined against, so
         # this costs no request at all — and it is the only technical data this

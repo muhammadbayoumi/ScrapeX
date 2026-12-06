@@ -258,6 +258,60 @@ _LATEST_PER_OFFER = (
     "   ORDER BY p3.business_date DESC, p3.price_observation_id DESC LIMIT 1))"
 )
 
+# WHEN THE PRICE LAST MOVED, which is what «Price changed on» says it is (#1903;
+# his ruling of 2026-12-05, «(A) آخر تغيّر فعلي للسعر»). The face above is the
+# newest observation, and ingest writes a new one whenever anything in the record
+# changes: a stock count, the availability, a unit or a brand joining the price
+# key. The face's own date therefore moved on 1,175 of his offers with no price
+# move. This is the first day of the price the row shows instead: the first
+# observation after the newest one whose price or currency differs from the
+# face's. Where none ever differed, it is the first observation.
+# EVERY observation of the offer counts, the source's dated claims as well as
+# what we saw: both streams, as «Previous price» and the range read them
+# (though those two count no currency change). Counting only what we saw dated
+# a price from our first crawl of it though the source's own dated figures
+# already held it: the Pink Sheet's October figure read as changed on the day
+# we crawled it in November.
+# A FIGURE DATED AFTER THE FACE COUNTS TOO (his answer of 2026-12-06, on #2145).
+# The face is the newest observation WE made, and the source's dated figures can
+# run on past it. On his warehouse, GPP_ENERGY offer 5059 shows the 1.11 we saw
+# on 2026-08-30; the source's figures then went to 1.10, 1.12, 1.11 and 1.12, and
+# back to 1.11 on 2026-10-05. The price shown last began on that return, and
+# «Previous price» beside it already read the 1.12 before it.
+# Where the newest different figure has nothing after it, it contradicts the face
+# rather than dating it. The row then keeps the start of the face's own run, read
+# from the newest different observation BEFORE the face. No row of his was in
+# that case when he answered. The periods and observations stay as they are.
+# ONE expression, so the table, the browse page, its filter and sort, and the
+# export cannot print two dates for one row. Every query that uses it joins
+# _LATEST_PER_OFFER, which defines `po`.
+def _first_day_after_the_newest_different(*, before_the_face: bool) -> str:
+    """The first day among the offer's observations after the newest one whose price
+    or currency differs from the face's: of all of them, or only of those before the
+    face. One text for both, so the two cannot drift apart."""
+    bound = ("    AND (pd.business_date, pd.price_observation_id) "
+             "        < (po.business_date, po.price_observation_id) "
+             if before_the_face else "")
+    return (
+        "  (SELECT MIN(pc.business_date) FROM price_observation pc "
+        "   WHERE pc.offer_id = po.offer_id "
+        "   AND (pc.business_date, pc.price_observation_id) > ("
+        "    SELECT pd.business_date, pd.price_observation_id FROM price_observation pd "
+        "    WHERE pd.offer_id = po.offer_id "
+        + bound +
+        "    AND (pd.price != po.price OR pd.currency != po.currency) "
+        "    ORDER BY pd.business_date DESC, pd.price_observation_id DESC LIMIT 1))"
+    )
+
+
+_PRICE_CHANGED_ON = (
+    "COALESCE("
+    + _first_day_after_the_newest_different(before_the_face=False) + ", "
+    + _first_day_after_the_newest_different(before_the_face=True) + ", "
+    "  (SELECT MIN(pe.business_date) FROM price_observation pe "
+    "   WHERE pe.offer_id = po.offer_id))"
+)
+
 
 
 def price_unit(unit_code: str | None, basis_quantity: float | None = 1) -> str:
@@ -551,7 +605,7 @@ FILTERABLE: dict[str, tuple[str, str]] = {
     "sku": ("sv.external_sku", "text"),
     "price": ("po.price", "number"),
     "availability": (_SHOWN_AVAILABILITY, "exact"),
-    "price_changed_on": ("po.business_date", "date"),
+    "price_changed_on": (_PRICE_CHANGED_ON, "date"),
     "last_confirmed_on": ("ost.last_confirmed_at", "date"),
     "curation": ("sp.curation", "exact"),
     # Computed in Python — price_unit() and tax.resolve(), the latter with a
@@ -627,7 +681,7 @@ def browse_observations(conn: sqlite3.Connection, source_key: str, *, search: st
     rows = conn.execute(
         "SELECT sp.product_name_ar, sv.variant_ar, sv.external_sku, po.price, "
         f"       po.price_before, po.price_sale, po.currency, {_SHOWN_AVAILABILITY}, po.tax_included, "
-        "       po.business_date, sp.product_link, sp.curation, so.country_code_alpha2, "
+        f"       {_PRICE_CHANGED_ON}, sp.product_link, sp.curation, so.country_code_alpha2, "
         "       ost.last_confirmed_at, su.unit_code, so.basis_quantity, so.offer_id, "
         # Appended LAST: every index above is positional. The tax rules are
         # keyed on the name the SOURCE publishes, whichever language that is.
@@ -1134,7 +1188,7 @@ _EXPORT_SELECT: dict[str, str] = {
     # his ruling on #1841.
     "availability": _SHOWN_AVAILABILITY,
     "tax_included": "po.tax_included",
-    "business_date": "po.business_date",
+    "price_changed_on": _PRICE_CHANGED_ON,
     "product_link": "sp.product_link",
     "country_code_alpha2": "so.country_code_alpha2",
     "last_confirmed_at": "ost.last_confirmed_at",
@@ -1269,7 +1323,7 @@ EXPORT_COLUMNS: list[tuple[str, Callable[[dict, object], object]]] = [
     # price_changed_on is when the price last MOVED; last_confirmed_on is when
     # a completed run last saw it still true. They are different questions, and
     # publishing only the first made a confirmed price look stale.
-    ("price_changed_on", lambda r, s: r["business_date"] or ""),
+    ("price_changed_on", lambda r, s: r["price_changed_on"] or ""),
     ("last_confirmed_on", lambda r, s: (r["last_confirmed_at"] or "")[:10]),
     # The official body the source names for its figure, when it names one.
     ("official_source", lambda r, s: r["official_source"] or ""),
@@ -2167,7 +2221,7 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
     rows = conn.execute(
         "SELECT sp.product_name_ar, sv.variant_ar, sv.external_sku, po.price, "
         f"       po.price_before, po.price_sale, po.currency, {_SHOWN_AVAILABILITY}, "
-        "       po.business_date, sp.product_link, sp.curation, so.country_code_alpha2, "
+        f"       {_PRICE_CHANGED_ON}, sp.product_link, sp.curation, so.country_code_alpha2, "
         "       ost.last_confirmed_at, su.unit_code, so.basis_quantity, so.offer_id, "
         "       po.official_source_name, po.official_source_link, sp.brand, "
         # Every history statistic is scoped to the CURRENT observation's
@@ -2912,6 +2966,7 @@ _COMPUTED_FROM: dict[str, str] = {
     "discount": "computed: price_observation.price_before − price",
     "discount_pct": "computed: the same two prices, as a percentage",
     "price_usd": "computed: price_observation × currency_rate",
+    "price_changed_on": "computed: price_observation, the first day of the price shown",
     "price_previous": "computed: price_observation, the last differing price",
     "price_change": "computed: this price against the previous one",
     "price_min": "computed: price_observation, lowest for this offer",

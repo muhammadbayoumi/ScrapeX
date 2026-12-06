@@ -152,6 +152,12 @@ def _product_id(url: str, node: dict) -> str:
 
 
 class ZidConnector:
+    # True once fetch has read every sitemap and accounted for every page they list
+    # (jsonld.WalkTally.census_proven). A zid id is the page's own sku, so a page that
+    # never answered cannot be named and leaves the run unproven. Read by capture,
+    # which marks what the walk did not find (#1841).
+    census_proven = False
+
     connector_id = "zid-html"
 
     def __init__(self, fetcher: HttpFetcher) -> None:
@@ -206,12 +212,14 @@ class ZidConnector:
                                   english=english)
                 if row is None:  # unreachable today; the price was checked above
                     tally.priceless += 1
+                    tally.not_landed(pid)
                 else:
                     yield ScrapedTable(source.source_key, PRODUCT_PRICES.kind,
                                        base, builder.header, [row],
                                        page_token=token)
             else:
                 tally.priceless += 1
+                tally.not_landed(pid)
             if wants_enrichment:
                 # The pictures and prose the SAME page already carried, under
                 # the SAME token: one product is journaled once, so a resume
@@ -231,6 +239,8 @@ class ZidConnector:
         # catalogue reported plain success — the GPP lesson, and the one salla
         # already learned. Carrying on is right; not saying so is not.
         notes = tally.notes() + rate_notes
+        self.census_proven = tally.census_proven()
+        # Every refusal is counted in a note too, so it always rides this summary.
         if notes or rates:
             # Untokenized on purpose: the counts describe THIS attempt, and
             # capture drops them on resume so a resumed run reports its own.
@@ -238,7 +248,8 @@ class ZidConnector:
             # crawl read, and a resume reads them again off its first page.
             yield ScrapedTable(source.source_key, PRODUCT_PRICES.kind, base,
                                RowBuilder(PRODUCT_PRICES).header, [],
-                               warnings=notes, published_rates=rates)
+                               warnings=notes, published_rates=rates,
+                               refused_products=tally.refused)
 
     def _rates_abroad(self, html: str, url: str,
                       source: SourceEntry) -> tuple[dict[str, float], list[str]]:
