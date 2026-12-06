@@ -166,6 +166,26 @@ def test_two_prices_on_one_day_before_the_price_shown_do_not_date_it(conn):
     assert dates(conn) == on_every_surface("2026-07-09")
 
 
+def test_another_offers_rows_do_not_date_this_one(conn):
+    """Offer A moved from 1,200 to 1,300 on 07-05, and offer B was first seen at 1,500
+    on 07-03, between A's two prices. Each offer is dated from its own rows only. Read
+    across offers, the first row after A's 1,200 would be B's, and A would read B's
+    first day, 07-03 (#2145's merge gate)."""
+    crawl(conn, "2026-07-01", **priced("1,200.00"))
+    crawl(conn, "2026-07-03", **priced("1,500.00", external_product_id="1002",
+                                       external_variant_id="5002", external_sku="SKU2"))
+    crawl(conn, "2026-07-05", **priced("1,300.00"))
+
+    page = reports.browse_observations(conn, SOURCE, sort="sku")
+    assert [(r["sku"], r["price_changed_on"]) for r in page.rows] == [
+        ("SKU1", "2026-07-05"), ("SKU2", "2026-07-03")]
+    table = {r["sku"]: r["price_changed_on"]
+             for r in reports.table_payload(conn, SOURCE)["rows"]}
+    header, exported = reports.export_source_table(conn, SOURCE)
+    export = {r[header.index("sku")]: r[header.index("price_changed_on")] for r in exported}
+    assert table == export == {"SKU1": "2026-07-05", "SKU2": "2026-07-03"}
+
+
 def test_a_currency_change_at_the_same_number_dates_from_the_change(conn):
     """1,200 EGP is not the 1,200 USD before it. Ingest records the flip as its own
     event, never as a price move (`scrapex/ingest.py`, the currency flip). The
