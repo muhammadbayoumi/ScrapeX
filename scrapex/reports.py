@@ -267,7 +267,8 @@ _LATEST_PER_OFFER = (
 # observation after the newest one whose price or currency differs from the
 # face's. Where none ever differed, it is the first observation.
 # EVERY observation of the offer counts, the source's dated claims as well as
-# what we saw, the same history «Previous price» and the range read. Counting
+# what we saw: both streams, as «Previous price» and the range read them
+# (though those two stop at no face and count no currency change). Counting
 # only what we saw dated a price from our first crawl of it though the source's
 # own dated figures already held it: the Pink Sheet's October figure read as
 # changed on the day we crawled it in November.

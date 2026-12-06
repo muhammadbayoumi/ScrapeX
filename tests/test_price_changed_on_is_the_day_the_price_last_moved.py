@@ -134,6 +134,38 @@ def test_a_move_and_a_return_on_one_day_date_from_that_day(conn):
     assert dates(conn) == on_every_surface("2026-07-05")
 
 
+def test_a_price_that_moved_twice_dates_from_its_last_move_not_its_first(conn):
+    """1,200, then 1,300, then the 1,400 the row shows. The newest different
+    price is 1,300, so the price last moved on 07-09. Reading the oldest
+    different price, 1,200, would date it from 1,300's day, 07-05."""
+    crawl(conn, "2026-07-01", **priced("1,200.00"))
+    crawl(conn, "2026-07-05", **priced("1,300.00"))
+    crawl(conn, "2026-07-09", **priced("1,400.00"))
+    crawl(conn, "2026-07-12", **priced("1,400.00", stock_quantity="3"))
+    assert [(o[0], o[1]) for o in observations(conn)] == [
+        ("2026-07-01", 1200.0), ("2026-07-05", 1300.0), ("2026-07-09", 1400.0),
+        ("2026-07-12", 1400.0)]
+
+    assert dates(conn) == on_every_surface("2026-07-09")
+
+
+def test_two_prices_on_one_day_before_the_price_shown_do_not_date_it(conn):
+    """07-05 held two different prices, 1,300 and then 1,400, and the 1,500 the
+    row shows followed on 07-09. Both differ from 1,500, and only their order
+    says 1,400 came last. Taken in the other order, 1,400 would read as the
+    start of the price shown, and the row would read 07-05."""
+    crawl(conn, "2026-07-01", **priced("1,200.00"))
+    crawl(conn, "2026-07-05", at="09:00:00", **priced("1,300.00"))
+    crawl(conn, "2026-07-05", at="15:00:00", **priced("1,400.00"))
+    crawl(conn, "2026-07-09", **priced("1,500.00"))
+    crawl(conn, "2026-07-12", **priced("1,500.00", stock_quantity="3"))
+    assert [(o[0], o[1]) for o in observations(conn)] == [
+        ("2026-07-01", 1200.0), ("2026-07-05", 1300.0), ("2026-07-05", 1400.0),
+        ("2026-07-09", 1500.0), ("2026-07-12", 1500.0)]
+
+    assert dates(conn) == on_every_surface("2026-07-09")
+
+
 def test_a_currency_change_at_the_same_number_dates_from_the_change(conn):
     """1,200 EGP is not the 1,200 USD before it. Ingest records the flip as its own
     event, never as a price move (`scrapex/ingest.py`, the currency flip). The
