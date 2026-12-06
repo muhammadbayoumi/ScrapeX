@@ -988,10 +988,22 @@
       }
     }
 
+    // A FAILED READ SAYS SO. These lists are the only control for each site facet the
+    // table no longer draws (#1828), and a 500 read as an empty list hid them with no
+    // word, as a rejection did (#2140's merge gate). The columns' own read can answer
+    // second, so it keeps this sentence rather than writing over it.
+    const PROMOTE_FAILED = "Could not load the details, site filters and variation " +
+      "axes you can promote. To try again, close Choose Columns and open it again.";
+    let promoteFailed = false;
     fetch(BASE + "/api/promotable/" + encodeURIComponent(SOURCE))
-      .then((response) => (response.ok ? response.json() : {attributes: []}))
+      .then((response) => response.ok ? response.json()
+        : Promise.reject(new Error("HTTP " + response.status)))
       .then((body) => renderPromotable(body.attributes))
-      .catch(() => promoteZones.forEach((zone) => { zone.section.hidden = true; }));
+      .catch(() => {
+        promoteZones.forEach((zone) => { zone.section.hidden = true; });
+        promoteFailed = true;
+        status.textContent = PROMOTE_FAILED;
+      });
 
     const status = document.createElement("p");
     status.className = "column-chooser-status muted";
@@ -1244,7 +1256,8 @@
       .then((data) => {
         if (!document.body.contains(panel)) return;
         fields = (data.fields || []).map((field) => Object.assign({}, field));
-        status.textContent = listed().length ? "Drag columns to reorder them." : "No columns are available.";
+        status.textContent = promoteFailed ? PROMOTE_FAILED
+          : listed().length ? "Drag columns to reorder them." : "No columns are available.";
         render();
         search.focus();
       })

@@ -1267,6 +1267,40 @@ def test_one_arrow_press_moves_a_row_past_the_row_drawn_beside_it(page_factory):
         context.close()
 
 
+def test_one_arrow_press_in_the_details_moves_a_row_past_the_row_drawn_beside_it(
+        page_factory):
+    """The same press in «In the details». The handler promises one move he can see per
+    press in either list, and only «In the table» was ever pressed, so a press that read
+    the table's rows for a details row passed (#2140's merge gate)."""
+    fields = {"fields": [
+        {"field_key": key, "display_name": label, "is_hidden": hidden}
+        for key, label, hidden in [("product_name", "Product name", False),
+                                   ("brand", "Brand", True),
+                                   ("price", "Price", False),
+                                   ("observations", "Observations", True)]]}
+    page, context = page_factory(fields=fields)
+    try:
+        _open_chooser(page, '.column-chooser-row[data-field="observations"]')
+        assert _drawn(page, "details") == ["brand", "observations"]
+
+        page.focus('.column-chooser-row[data-field="brand"] .column-chooser-handle')
+        page.keyboard.press("ArrowDown")
+        page.wait_for_function("() => window.__posts.length === 1", timeout=3000)
+        assert _drawn(page, "details") == ["observations", "brand"]
+        assert _drawn(page, "table") == ["product_name", "price"]
+        assert _orders(page) == [["product_name", "price", "observations", "brand"]]
+        focused = page.evaluate(
+            "() => document.activeElement.closest('.column-chooser-row').dataset.field")
+        assert focused == "brand", "focus left the row it moved"
+
+        page.keyboard.press("ArrowUp")
+        page.wait_for_function("() => window.__posts.length === 2", timeout=3000)
+        assert _drawn(page, "details") == ["brand", "observations"]
+        assert _orders(page)[1] == ["product_name", "price", "brand", "observations"]
+    finally:
+        context.close()
+
+
 def test_a_promoted_detail_he_hid_stays_listed_under_the_details(page_factory):
     """He ticked a detail, a publish registered it, and he unticked «Keep … in the
     table». It is still a column of the table, and the record still shows it as a detail,
@@ -1302,7 +1336,8 @@ def test_a_moved_line_reads_what_its_cell_reads(page_factory):
     """Each line of «Moved out of the table» is drawn by its column's own cell formatter,
     so it reads what the cell reads: «In stock», not the stored «in_stock»; the country
     beside its code; the price with its currency and unit; the tax state Tax prints in
-    place of its empty field. A blank cell reads «—» on the card."""
+    place of its empty field. A blank cell reads «—» on the card. And it keeps what the
+    cell drew: the badge, and the code beside the country."""
     moved = [{"key": "availability", "label": "Availability"},
              {"key": "country_code_alpha2", "label": "Country code"},
              {"key": "price", "label": "Price"},
@@ -1335,10 +1370,25 @@ def test_a_moved_line_reads_what_its_cell_reads(page_factory):
             return Object.fromEntries([...card.querySelectorAll('.spec-row')].map((row) =>
               [row.querySelector('dt').textContent, row.querySelector('dd').innerText]));
         }""")
+        kept = page.evaluate("""() => {
+            const card = [...document.querySelectorAll('#offer-panel .record-card')]
+              .find((box) => /moved out of the table/i.test(box.textContent));
+            const value = (label) => [...card.querySelectorAll('.spec-row')]
+              .find((row) => row.querySelector('dt').textContent === label)
+              .querySelector('dd');
+            return {
+              badge: (value('Availability').querySelector('.badge.ok') || {}).textContent
+                     || null,
+              code: (value('Country code').querySelector('.code') || {}).textContent || null,
+            };
+        }""")
     finally:
         context.close()
 
     assert lines["Availability"] == "In stock", lines
+    # The elements, because the text cannot tell: a line copied as text reads
+    # «Saudi ArabiaSA» exactly as the drawn one does (#2140's merge gate).
+    assert kept == {"badge": "In stock", "code": "SA"}, kept
     for column in moved:
         cell = cells[column["key"]]
         expected = cell if cell.strip() else "—"
@@ -1402,6 +1452,70 @@ def test_a_source_with_one_kind_of_fact_draws_one_list(page_factory):
             '[data-zone="promote"]', "zones => zones.filter(z => !z.hidden)"
             ".map(z => z.querySelector('h3').textContent)")
         assert shown == ["Details you can promote"], shown
+    finally:
+        context.close()
+
+
+PROMOTE_FAILED = ("Could not load the details, site filters and variation axes you can "
+                  "promote. To try again, close Choose Columns and open it again.")
+
+
+#: Holds the dialog's two reads, the columns and what he can promote, until the test
+#: releases each, and marks each settled once the dialog has handled its answer: a
+#: timeout runs only after every promise callback the answer queued.
+HOLD_THE_TWO_READS = """(reject) => {
+    const answer = window.fetch;
+    window.__held = {};
+    window.__settled = {};
+    window.fetch = (url, options) => {
+      const path = String(url);
+      const get = !(options && options.method && options.method !== 'GET');
+      const kind = !get ? null : path.includes('/api/promotable/') ? 'promotable'
+        : path.includes('/api/fields/') ? 'columns' : null;
+      if (!kind) return answer(url, options);
+      return new Promise((resolve, fail) => {
+        const settle = () => setTimeout(() => { window.__settled[kind] = true; }, 0);
+        window.__held[kind] = () => {
+          if (kind === 'promotable' && reject) {
+            fail(new TypeError('Failed to fetch'));
+            settle();
+            return;
+          }
+          answer(url, options).then(resolve, fail).then(settle, settle);
+        };
+      });
+    };
+}"""
+
+
+@pytest.mark.parametrize("first", ["columns", "promotable"])
+@pytest.mark.parametrize("failure", ["500", "rejected"])
+def test_a_failed_read_of_what_he_can_promote_says_so_in_the_dialog(page_factory, failure,
+                                                                   first):
+    """The promote lists are the only control for each site facet the table no longer
+    draws (#1828), so a read that fails says so. A 500 read as an empty list and a
+    rejection hid the lists, and both left the dialog saying nothing (#2140's merge
+    gate). The columns' own read can answer before it or after it, and the sentence
+    stands either way."""
+    page, context = page_factory(
+        promotable=_promotable(("gangs", "Gangs", {"by_the_site": True})))
+    try:
+        if failure == "500":
+            page.evaluate("() => { window.__fetchFailures['/api/promotable/'] = 500; }")
+        page.evaluate(HOLD_THE_TWO_READS, failure == "rejected")
+        page.click("#grid-columns-button")
+        page.wait_for_function("() => window.__held.columns && window.__held.promotable",
+                               timeout=3000)
+        for kind in (first, "promotable" if first == "columns" else "columns"):
+            page.evaluate("(kind) => window.__held[kind]()", kind)
+            page.wait_for_function("(kind) => window.__settled[kind]", arg=kind,
+                                   timeout=3000)
+
+        assert page.text_content(".column-chooser-status") == PROMOTE_FAILED
+        assert page.eval_on_selector_all(".column-chooser-row", "r => r.length") > 0
+        assert page.eval_on_selector_all(
+            '[data-zone="promote"]', "zones => zones.every(z => z.hidden)")
+        assert page.eval_on_selector_all(".column-chooser-promote-row", "r => r.length") == 0
     finally:
         context.close()
 
@@ -1526,6 +1640,34 @@ def test_the_observations_card_says_how_many_it_does_not_list(page_factory, list
         context.close()
 
     assert [card["foot"] for card in cards] == [foot]
+
+
+def test_the_observations_footer_stays_outside_the_list_it_counts(page_factory):
+    """The footer counts the list, so it sits outside the card's scrolling body and stays
+    in view while the list scrolls, as Supabase's CardFooter does. A footer appended to
+    the body passed both footer tests (#2140's merge gate); on his warehouse, 163 offers
+    have more than 200 observations, and the sentence would sit below the 200th row."""
+    many = [{"business_date": f"2026-{1 + n // 28:02d}-{1 + n % 28:02d}",
+             "price": 100.0 + n, "currency": "SAR", "provenance": "observed"}
+            for n in range(80)]
+    offer = {**OFFER_WITH_HISTORY, "observations": many, "observations_total": 330}
+    page, context = page_factory(offer=offer)
+    try:
+        _open_record(page, "history")
+        page.click('#offer-panel .record-inspector-nav-section[aria-label="Observations"]')
+        placed = page.evaluate("""() => {
+            const foot = document.querySelector('#offer-panel .record-card-foot');
+            if (!foot) return null;
+            const body = foot.closest('.record-card').querySelector('.record-card-body');
+            return {inBody: !!foot.closest('.record-card-body'),
+                    scrolls: body.scrollHeight > body.clientHeight};
+        }""")
+    finally:
+        context.close()
+
+    assert placed is not None, "the observations card drew no footer"
+    assert placed["scrolls"], "the list does not scroll, so nothing here places the footer"
+    assert not placed["inBody"], "the footer scrolls away with the list it counts"
 
 
 STORE_DETAILS = (
