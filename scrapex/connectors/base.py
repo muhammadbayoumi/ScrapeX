@@ -364,24 +364,35 @@ def census_met(met: Iterable[str], totals: Iterable[object]) -> tuple[bool, str]
     response shows the difference (#2144). A re-sort with nothing removed adds no id to
     count, so a product it makes the walk miss leaves the total unmet.
 
-    An empty id is never counted, because a product the walk cannot name could be any
-    product (#2138). A total not written in ASCII digits alone proves nothing: a float, a
-    negative, a boolean, an absent or empty header.
+    A product listed with no id proves nothing, because it could be any product: one the
+    stated total counts, or one it leaves out (#2138). jsonld's `census_proven` and shopify's
+    `unnamed` decide the same. An id is missing exactly when the row builder calls a field
+    missing, None or "" (`rowspec.py:376`): a " " id lands as a product under that string,
+    so it counts as one. A total not written in ASCII digits alone proves nothing: a float,
+    a negative, a boolean, an absent or empty header.
 
     The line goes to the job log on every run, proven or not, so a source whose stated
-    total is never met shows by how much (his ruling on #2136).
+    total is never met shows by how much (his ruling on #2136). It names the products
+    listed with no id, so a count that meets the total never reads as a proof.
     """
-    distinct = len({str(pid) for pid in met if pid})
+    ids = ["" if pid is None else str(pid) for pid in met]
+    unnamed = ids.count("")
+    distinct = len(set(ids) - {""})
+    nameless = f"; {unnamed} listed with no id" if unnamed else ""
     texts = [str(total).strip() for total in totals]   # None, True, 2.0: "None", "True", "2.0"
     read = [int(text) for text in texts if text.isascii() and text.isdigit()]
     if not read:
-        return False, f"met {distinct}, and the site stated no total to check it against"
+        return False, (f"met {distinct}, and the site stated no total to check it "
+                       f"against{nameless}")
     if len(read) < len(texts):
         return False, (f"met {distinct}, and {len(texts) - len(read)} of the {len(texts)} "
-                       "pages read stated no total to check it against")
+                       f"pages read stated no total to check it against{nameless}")
     if min(read) != max(read):
         return False, (f"met {distinct}, and the pages read stated different totals, from "
-                       f"{min(read)} to {max(read)}")
+                       f"{min(read)} to {max(read)}{nameless}")
+    if unnamed:
+        return False, (f"met {distinct} of {read[0]} stated, and {unnamed} listed with no id, "
+                       "which could be any product")
     return distinct == read[0], f"met {distinct} of {read[0]} stated"
 
 

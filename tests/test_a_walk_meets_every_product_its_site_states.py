@@ -6,8 +6,8 @@ and then `base.census_met` decides whether the walk met every product: every pag
 the same total, and the distinct ids the walk met must equal it. A product moved across a
 page edge mid-walk repeats on one page and is never met on the other (#1917), one removed
 from a page already read lowers the total every later page states (#1841), and a product
-with no id could be any product (#2138). Magento reads its total from the listing query it
-already sends; no request is added.
+listed with no id could be any product, so it proves nothing (#2138). Magento reads its total
+from the listing query it already sends; no request is added.
 
 Every run says how close it came, «met N of M stated», in its job log at INFO, proven or
 not (his ruling on #2136). A resume skips the pages its paused attempt read, so its count
@@ -74,18 +74,49 @@ def warehouse(tmp_path, monkeypatch):
     (["1", "2", "3"], 3, (True, "met 3 of 3 stated")),
     (["1", "2", "3"], 4, (False, "met 3 of 4 stated")),
     (["1", "2", "2", "3"], 4, (False, "met 3 of 4 stated")),
-    (["1", "", "3"], 3, (False, "met 2 of 3 stated")),
-    (["1", "", "", "3"], 3, (False, "met 2 of 3 stated")),
     (["1", "2", "3", "4"], 3, (False, "met 4 of 3 stated")),
     ([], 5, (False, "met 0 of 5 stated")),
     (["1", "2", "3"], "3", (True, "met 3 of 3 stated")),
     (["1", "2", "3"], " 3 ", (True, "met 3 of 3 stated")),
     (["1", "2", "3"], "003", (True, "met 3 of 3 stated")),
 ], ids=["every product met", "one short of the total", "a repeat across a page edge",
-        "a product with no id", "two products with no id", "more than the total",
-        "nothing met", "a total in a header", "a header with spaces", "leading zeros"])
+        "more than the total", "nothing met", "a total in a header", "a header with spaces",
+        "leading zeros"])
 def test_a_walk_is_proven_only_when_its_distinct_named_ids_equal_the_total(met, stated, verdict):
     assert census_met(met, [stated]) == verdict
+
+
+NAMELESS = "listed with no id, which could be any product"
+
+
+@pytest.mark.parametrize(("met", "stated", "verdict"), [
+    (["1", "", "3"], 3, (False, f"met 2 of 3 stated, and 1 {NAMELESS}")),
+    (["1", "", "", "3"], 3, (False, f"met 2 of 3 stated, and 2 {NAMELESS}")),
+    (["1", "", "3"], 2, (False, f"met 2 of 2 stated, and 1 {NAMELESS}")),
+    (["", ""], 0, (False, f"met 0 of 0 stated, and 2 {NAMELESS}")),
+    (["1", None], 1, (False, f"met 1 of 1 stated, and 1 {NAMELESS}")),
+], ids=["the total counts it too", "two of them", "the total counts only the named",
+        "a total of 0", "an id that is None"])
+def test_a_product_listed_with_no_id_proves_nothing(met, stated, verdict):
+    """It could be any product: one the total counts, or one the total leaves out (#2138).
+    The other census rules decide the same: jsonld's `census_proven`, shopify's `unnamed`."""
+    assert census_met(met, [stated]) == verdict
+
+
+def test_an_id_of_spaces_is_an_id_as_the_row_builder_stores_it():
+    """`rowspec.py:376` calls only "" missing, so a " " id lands as a product under it."""
+    assert census_met(["1", " "], [2]) == (True, "met 2 of 2 stated")
+
+
+@pytest.mark.parametrize(("totals", "line"), [
+    ([], "met 1, and the site stated no total to check it against; 1 listed with no id"),
+    ([1, None], ("met 1, and 1 of the 2 pages read stated no total to check it against; "
+                 "1 listed with no id")),
+    ([1, 2], ("met 1, and the pages read stated different totals, from 1 to 2; "
+              "1 listed with no id")),
+], ids=["no total stated", "a page states none", "the pages disagree"])
+def test_every_line_names_the_products_listed_with_no_id(totals, line):
+    assert census_met(["1", ""], totals) == (False, line)
 
 
 @pytest.mark.parametrize("stated", [
@@ -228,11 +259,14 @@ WALKS = {"custom_json": _sika_walk, "hybris": _masdar_walk, "woocommerce": _woo_
     ([["1", "2"], ["2", "3"]], 4, (False, "met 3 of 4 stated")),
     ([["1", "2"], ["3"]], 2, (False, "met 3 of 2 stated")),
     ([["1", "~2"], ["3"]], 3, (True, "met 3 of 3 stated")),
-    ([["1", ""], ["3"]], 3, (False, "met 2 of 3 stated")),
+    ([["1", ""], ["3"]], 3, (False, f"met 2 of 3 stated, and 1 {NAMELESS}")),
+    ([["1", ""], ["3"]], 2, (False, f"met 2 of 2 stated, and 1 {NAMELESS}")),
+    ([["", ""]], 0, (False, f"met 0 of 0 stated, and 2 {NAMELESS}")),
     ([["1", "2"], ["3"]], None, (False, "met 3, and the site stated no total to check it against")),
 ], ids=["every product met", "one short of the total", "a repeat across a page edge",
         "more met than the total", "a product it refused is still met",
-        "a product with no id", "no total stated"])
+        "a product with no id", "a product with no id the total leaves out",
+        "a total of 0 and two products with no id", "no total stated"])
 def test_every_caller_proves_its_walk_by_the_one_rule(family, pages, stated, verdict):
     connector = WALKS[family](pages, stated)
     assert (connector.census_proven, connector.census_count) == verdict
@@ -369,7 +403,64 @@ def test_a_run_whose_pages_stated_different_totals_says_so(warehouse, key):
     assert NOT_PROVEN in result.ingest.notices
 
 
-@pytest.mark.parametrize(("total", "line"), [(3, "met 3 of 3 stated"), (4, "met 3 of 4 stated")],
+FETCHERS = {"SIKAEGSHOP": _SikaDetails, "MASDAR": _OccShifting, "SAMEHGABRIEL": _StoreShifting,
+            "MADAR": _MagentoShifting}
+
+
+def _listed(key, i):
+    """Product i as each source lists it, priced; "" is listed with no id, and unpriced."""
+    if key == "SIKAEGSHOP":
+        return _sika(int(i)) if i else _sika_one("")
+    if key == "MASDAR":
+        return _occ(i) if i else _occ("", price=None)
+    if key == "SAMEHGABRIEL":
+        return _woo(int(i)) if i else _woo_one("")
+    return _simple(i) if i else _ranged("")
+
+
+def _listing(key, pages, stated):
+    return FETCHERS[key]([[_listed(key, i) for i in page] for page in pages],
+                         [stated] * len(pages))
+
+
+def _stored(conn, key):
+    """Each stored product's status, and how many removed or returned events there are."""
+    statuses = dict(conn.execute(
+        "SELECT sp.external_product_id, sp.status FROM source_product sp "
+        "JOIN source_site ss ON ss.source_id = sp.source_id WHERE ss.source_key = ?", (key,)))
+    events = conn.execute(
+        "SELECT COUNT(*) FROM change_event ce "
+        "JOIN source_product sp ON sp.source_product_id = ce.source_product_id "
+        "JOIN source_site ss ON ss.source_id = sp.source_id "
+        "WHERE ss.source_key = ? AND ce.change_type IN ('removed', 'returned')",
+        (key,)).fetchone()[0]
+    return statuses, events
+
+
+@pytest.mark.parametrize("key", SOURCES)
+def test_a_product_listed_with_no_id_marks_nothing_when_the_total_leaves_it_out(warehouse, key):
+    """The seed walk lists 1-6. The next lists 1-5 and a sixth served with no id and unpriced,
+    and every page states 5: the total counts only the products named. The nameless one could
+    be 6, still listed, so the walk proves nothing and 6 is not marked (#2138)."""
+    _path, conn = warehouse
+    connector_cls = SOURCES[key][0]
+    seeded, connector = _real(_listing(key, [["1", "2", "3"], ["4", "5", "6"]], 6),
+                              connector_cls, conn, _manifest(key))
+    assert connector.census_proven is True, seeded.ingest.notices
+    before = _stored(conn, key)
+    statuses, events = before
+    assert (len(statuses), set(statuses.values()), events) == (6, {"active"}, 0), before
+
+    result, connector = _real(_listing(key, [["1", "2", "3"], ["4", "5", ""]], 5),
+                              connector_cls, conn, _manifest(key))
+
+    assert connector.census_proven is False
+    assert f"met 5 of 5 stated, and 1 {NAMELESS}" in result.ingest.notices
+    assert NOT_PROVEN in result.ingest.notices
+    assert _stored(conn, key) == before, "no product marked, and none came back"
+
+
+@pytest.mark.parametrize(("total", "line"),[(3, "met 3 of 3 stated"), (4, "met 3 of 4 stated")],
                          ids=["proven", "one short"])
 def test_every_run_says_it_in_its_job_log_at_info(warehouse, monkeypatch, total, line):
     """The path the engine takes: the job loop logs what capture said."""
