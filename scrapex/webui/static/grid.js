@@ -988,6 +988,12 @@
       }
     }
 
+    const status = document.createElement("p");
+    status.className = "column-chooser-status muted";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    status.textContent = "Loading columns…";
+
     // A FAILED READ SAYS SO. These lists are the only control for each site facet the
     // table no longer draws (#1828), and a 500 read as an empty list hid them with no
     // word, as a rejection did (#2140's merge gate). The columns' own read can answer
@@ -1005,11 +1011,6 @@
         status.textContent = PROMOTE_FAILED;
       });
 
-    const status = document.createElement("p");
-    status.className = "column-chooser-status muted";
-    status.setAttribute("role", "status");
-    status.setAttribute("aria-live", "polite");
-    status.textContent = "Loading columns…";
     panel.append(header, controls, list, status);
     backdrop.append(panel);
     document.body.append(backdrop);

@@ -336,7 +336,7 @@ def test_moving_a_card_column_to_the_table_and_back_stores_what_never_moving_it_
     assert back["on_card"] and not back["in_table"] and back["promoted"] == []
     assert back["is_hidden"] == 0
     # The export of what is shown prints the column only while the table draws it; the
-    # full export prints it in all three states (his ruling of 2026-12-06, on #1828).
+    # full export prints it in all three states (his answer of 2026-12-06, on #1828).
     assert key not in never["shown"] and key in in_table["shown"] and key not in back["shown"]
     assert key in never["full"] and key in in_table["full"] and key in back["full"]
     # Its order moves once, when his first change registers the columns (#1192), and
