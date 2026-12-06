@@ -393,9 +393,18 @@ class Charter:
         alternatives = "|".join(re.escape(word) for word in words)
         # No \b after an Arabic word: the Arabic letters are word characters
         # and a following Arabic letter would be swallowed, so a right-hand
-        # boundary is asserted as "not a letter" instead.
+        # boundary is asserted as "not a letter or a digit" instead.
+        #
+        # A NUMBER GLUED TO A CODE IS NOT A QUANTITY (his answer of 2026-12-06 on
+        # #2131, «القاعدتان لكل المصادر»). A letter, a digit or a dot right before
+        # the number, or a digit right after the unit, puts the match inside a
+        # model code or a typo: madar's nails «SPX32G20» were stored as 32 g, and
+        # sikaegshop's «Sikaflex.4l5», a typo of 415, as 4 litres. The digit
+        # before matters as much as the letter: without it, «32G» refused would
+        # leave «2G» to be read one character later. Over the 234 readings whose
+        # text his warehouse holds, the two rules changed those two and no other.
         return re.compile(
-            r"(\d+(?:[.,]\d+)?)\s*(" + alternatives + r")(?![^\W\d_])",
+            r"(?<![^\W_])(?<!\.)(\d+(?:[.,]\d+)?)\s*(" + alternatives + r")(?![^\W_])",
             re.IGNORECASE | re.UNICODE)
 
 
