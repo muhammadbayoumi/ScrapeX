@@ -415,8 +415,16 @@ def publish(db_path: Path, schema: str = fields.ORIGINAL_SCHEMA) -> None:
         conn.close()
 
 
+#: An export-only column, and the four card columns this export prints (#1828). The
+#: card columns were unticked in the panel and still printed by the export of what is
+#: shown (#2140's merge gate).
+HIDDEN_FROM_THE_PANEL = ["country", "price_trade", "price_min", "price_max", "observations"]
+
+
+@pytest.mark.parametrize("column", HIDDEN_FROM_THE_PANEL)
 @pytest.mark.parametrize("schema", [fields.ORIGINAL_SCHEMA, fields.CURRENT_VIEW])
-def test_a_publish_registers_what_it_exported_so_he_can_hide_it(client, db_path, schema):
+def test_a_publish_registers_what_it_exported_so_he_can_hide_it(client, db_path, schema,
+                                                                column):
     """Registering export-only columns is what puts them in Choose-Columns.
 
     The first version of this fix took registration out of `apply_schema` for
@@ -432,10 +440,10 @@ def test_a_publish_registers_what_it_exported_so_he_can_hide_it(client, db_path,
         "a publish registered something other than the seed, then the rest of the export")
 
     offered = {f["field_key"] for f in client.get(f"/api/fields/{SOURCE}").json()["fields"]}
-    assert "country" in offered, "an exported column is still not offered after a publish"
+    assert column in offered, "an exported column is still not offered after a publish"
 
     response = client.post(f"/api/fields/{SOURCE}",
-                           json={"field_key": "country", "hidden": True})
+                           json={"field_key": column, "hidden": True})
     assert response.status_code == 200, response.text
 
     conn = dbmod.connect(db_path)
@@ -444,7 +452,8 @@ def test_a_publish_registers_what_it_exported_so_he_can_hide_it(client, db_path,
         shown, _ = fields.apply_schema(conn, SOURCE, header, rows, fields.CURRENT_VIEW)
     finally:
         conn.close()
-    assert "country" not in shown, "he hid the column and the current-view export kept it"
+    assert column in header, "the fixture no longer exports the column this test hides"
+    assert column not in shown, "he hid the column and the current-view export kept it"
 
 
 def test_a_publish_keeps_the_order_the_chooser_showed(client, db_path):

@@ -3319,13 +3319,20 @@ def create_app(
                 if not set_display_name(conn, source_key, body.get("field_key", ""),
                                         body["display_name"]):
                     raise KeyError(body.get("field_key"))
+            # A CARD COLUMN IS A PRICE TABLE'S (#1828). A dataset's field can share
+            # its name, and the card rule hid nothing there: the POST answered
+            # hidden and stored nothing (#2140's merge gate).
             if "hidden" in body:
                 if not set_visibility(conn, source_key, body.get("field_key", ""),
-                                      bool(body["hidden"])):
+                                      bool(body["hidden"]),
+                                      price_table=dataset_keys is None):
                     raise KeyError(body.get("field_key"))
             if "order" in body:
                 reorder(conn, source_key, list(body["order"]))
-            return with_card_columns(conn, source_key, list_fields(conn, source_key))
+            listed = list_fields(conn, source_key)
+            if dataset_keys is not None:
+                return listed
+            return with_card_columns(conn, source_key, listed)
         try:
             return {"source_key": source_key, "fields": _write(apply)}
         except KeyError as exc:

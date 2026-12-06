@@ -257,7 +257,8 @@ def _hidden(answer, key):
 
 def _stored(db_path, key):
     """What one card column's place is written as: its row's is_hidden, and the
-    promotions of this source's card columns."""
+    promotions of this source's card columns. With what the table, the card and each
+    export draw from them."""
     c = dbmod.connect(db_path)
     try:
         row = c.execute("SELECT is_hidden FROM dataset_field "
@@ -266,12 +267,15 @@ def _stored(db_path, key):
             "SELECT attribute_code FROM source_attribute_promotion WHERE source_key = ? "
             "AND attribute_code LIKE ?", (SOURCE, fields.COLUMN_PREFIX + "%")))
         columns, moved = _table(c)
-        header, _rows = fields.apply_schema(c, SOURCE, *export_source_table(c, SOURCE),
-                                            schema=fields.CURRENT_VIEW)
+        shown, _rows = fields.apply_schema(c, SOURCE, *export_source_table(c, SOURCE),
+                                           schema=fields.CURRENT_VIEW)
+        full, _rows = fields.apply_schema(c, SOURCE, *export_source_table(c, SOURCE),
+                                          schema=fields.ORIGINAL_SCHEMA)
     finally:
         c.close()
     return {"is_hidden": row[0] if row else None, "promoted": promoted,
-            "in_table": key in columns, "on_card": key in moved, "header": header}
+            "in_table": key in columns, "on_card": key in moved,
+            "shown": shown, "full": full}
 
 
 def test_both_fields_routes_list_a_card_column_in_the_details_until_he_moves_it(client):
@@ -293,8 +297,8 @@ def test_both_fields_routes_list_a_card_column_in_the_details_until_he_moves_it(
 def test_moving_a_card_column_to_the_table_and_back_stores_what_never_moving_it_stores(
         client, db_path, key):
     """Row 4. Its place is its promotion alone. Writing is_hidden as well made a move
-    to the table and back a different stored state from never moving it, and the
-    current-view export then dropped the column (#1828's round-3 review)."""
+    to the table and back a different stored state from never moving it (#1828's
+    round-3 review)."""
     client.get(f"/api/fields/{SOURCE}")  # a GET registers nothing (#1192)
     never = _stored(db_path, key)
     assert never["on_card"] and not never["in_table"] and never["promoted"] == []
@@ -309,11 +313,14 @@ def test_moving_a_card_column_to_the_table_and_back_stores_what_never_moving_it_
     back = _stored(db_path, key)
     assert back["on_card"] and not back["in_table"] and back["promoted"] == []
     assert back["is_hidden"] == 0
-    # The current-view export keeps the column in all three states. Its order moves once,
-    # when his first change registers the columns (#1192), and never again after that.
-    assert key in never["header"] and key in in_table["header"] and key in back["header"]
-    assert set(never["header"]) == set(back["header"])
-    assert in_table["header"] == back["header"]
+    # The export of what is shown prints the column only while the table draws it; the
+    # full export prints it in all three states (his ruling of 2026-12-06, on #1828).
+    assert key not in never["shown"] and key in in_table["shown"] and key not in back["shown"]
+    assert key in never["full"] and key in in_table["full"] and key in back["full"]
+    # Its order moves once, when his first change registers the columns (#1192), and
+    # never again after that.
+    assert set(never["shown"]) == set(back["shown"])
+    assert [column for column in in_table["shown"] if column != key] == back["shown"]
 
 
 def test_reset_sends_every_card_column_back_and_keeps_the_details_he_promoted(client, db_path):
@@ -328,5 +335,6 @@ def test_reset_sends_every_card_column_back_and_keeps_the_details_he_promoted(cl
 
     after = _stored(db_path, "price_trade")
     assert after["on_card"] and not after["in_table"] and after["promoted"] == []
+    assert "price_trade" not in after["shown"] and "price_trade" in after["full"]
     columns = [c["key"] for c in client.get(f"/api/table/{SOURCE}").json()["columns"]]
     assert "Cable gauge" in columns

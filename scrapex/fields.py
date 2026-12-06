@@ -120,7 +120,9 @@ def visible_columns(conn: sqlite3.Connection, source_key: str,
 
 # WHERE EACH COLUMN HE SENT TO THE CARD SITS THERE (#1835, his rulings of 2026-10-26).
 # One list for every price table: a source fills more of it or less, never different
-# columns. Choose Columns can still put any of them back, and the export keeps them all.
+# columns. Choose Columns can still put any of them back. The full export keeps them all,
+# and the export of what is shown leaves out each one still on the card (his answer of
+# 2026-12-06, on #1828). A dataset's field that shares one of these names is only a field.
 COLUMNS_ON_THE_CARD: dict[str, str] = {
     "minimum_quantity": "Store",
     "quantity_increment": "Store",
@@ -146,8 +148,8 @@ def with_card_columns(conn: sqlite3.Connection, source_key: str,
                       rows: list[dict]) -> list[dict]:
     """The chooser's list, each card column in the Details zone until he moves it.
 
-    Not in list_fields, because that also answers the current-view export, which keeps
-    these columns: only what the screen shows changes."""
+    For a price table's list only. Marked here and never stored, because a card column's
+    place is its promotion (set_visibility); apply_schema reads the same promotions."""
     on_card = columns_on_the_card(conn, source_key)
     return [{**row, "is_hidden": row["is_hidden"] or row["field_key"] in on_card}
             for row in rows]
@@ -237,14 +239,18 @@ def set_display_name(conn: sqlite3.Connection, source_key: str, field_key: str,
 
 
 def set_visibility(conn: sqlite3.Connection, source_key: str, field_key: str,
-                   hidden: bool) -> bool:
+                   hidden: bool, *, price_table: bool = True) -> bool:
     """Hide/show a column. This is a VIEW operation — the column keeps receiving
-    updates while hidden, which is exactly why it is not a delete."""
-    if field_key in COLUMNS_ON_THE_CARD:
+    updates while hidden, which is exactly why it is not a delete.
+
+    `price_table` is False for a dataset. Its field can share a card column's name,
+    since `extract/html_table.py` keys a scraped «Stock quantity» heading
+    `stock_quantity`, and it hides like any other field."""
+    if price_table and field_key in COLUMNS_ON_THE_CARD:
         # A card column's place is its promotion alone. Hiding it sends it back to the
-        # card, which the current-view export keeps, so is_hidden stays 0 both ways:
-        # writing both made a move to the table and back a different stored state from
-        # never moving it, and that export dropped the column (#1828's round-3 review).
+        # card, which the export of what is shown leaves out (apply_schema), so is_hidden
+        # stays 0 both ways: writing both made a move to the table and back a different
+        # stored state from never moving it (#1828's round-3 review).
         set_promotion(conn, source_key, COLUMN_PREFIX + field_key, not hidden)
         hidden = False
     cur = conn.execute(
@@ -335,7 +341,13 @@ def apply_schema(conn: sqlite3.Connection, source_key: str, header: list[str],
     if schema == ORIGINAL_SCHEMA:
         return header, rows
 
-    keep = [c for c in visible_columns(conn, source_key, header) if c in header]
+    # WHAT IS SHOWN, SO NOT WHAT IS STILL ON THE CARD (his answer of 2026-12-06, on
+    # #1828). A card column's place is its promotion rather than is_hidden, so
+    # visible_columns alone keeps it. Only a price table reaches this line:
+    # workbook_tables returns a dataset's tab before projecting anything.
+    on_card = columns_on_the_card(conn, source_key)
+    keep = [c for c in visible_columns(conn, source_key, header)
+            if c in header and c not in on_card]
     labels = {f["field_key"]: f["label"]
               for f in fields_as_seeded(conn, source_key, header)}
     index = [header.index(c) for c in keep]

@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from scrapex import db as dbmod  # noqa: E402
 from scrapex.config import MANIFEST_FILE  # noqa: E402
-from scrapex.fields import CURRENT_VIEW, ORIGINAL_SCHEMA  # noqa: E402
+from scrapex.fields import COLUMNS_ON_THE_CARD, CURRENT_VIEW, ORIGINAL_SCHEMA  # noqa: E402
 from scrapex.ingest import ingest_payloads  # noqa: E402
 from scrapex.publish import publish_source  # noqa: E402
 from scrapex.webui.app import create_app  # noqa: E402
@@ -117,7 +117,12 @@ def test_hidden_column_is_dropped_from_the_view_but_kept_in_the_original(client,
     orig_header, orig_rows = orig_sink.tabs[SOURCE]
     assert "sku" not in view_header               # the owner's arrangement
     assert "currency" in orig_header              # the raw contract is intact
-    assert len(orig_rows[0]) == len(view_rows[0]) + 1   # no value was destroyed
+    # No value was destroyed: the view leaves out the column he hid and each card column
+    # still on the card (his answer of 2026-12-06, on #1828), and the original keeps them.
+    on_card = [key for key in orig_header if key in COLUMNS_ON_THE_CARD]
+    assert on_card, "the fixture exports no card column, so nothing here reads one"
+    assert set(orig_header) - set(view_header) == {"sku", *on_card}
+    assert len(orig_rows[0]) == len(view_rows[0]) + 1 + len(on_card)
 
 
 def test_unhiding_brings_the_column_back_with_its_data(client, db_path):
