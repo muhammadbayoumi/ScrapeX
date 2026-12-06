@@ -34,18 +34,12 @@ of it.
 | column | what it means |
 |---|---|
 | Price | What a visitor actually pays today. |
-| Trade price | The price for trade or wholesale buyers, where the source publishes a second one beside the retail price. |
 | Price (USD est.) | An approximate US-dollar figure, so many currencies can be ranked in one column. UNDER REVIEW — the owner has flagged this column for a decision: t… |
 | Previous price | The price that held immediately before the current one. |
 | Price change | The move from that previous price to this one. |
-| Lowest price | The lowest price ever recorded for this record. |
-| Highest price | The highest price ever recorded for this record. |
 | Discount | How much the listing takes off, as an amount. |
 | Discount % | The same discount as a percentage. |
 | Unit | What one price BUYS: a litre, a 50 kg bag, a 100 m roll. Empty when the source states no unit — never guessed. |
-| Minimum quantity | The smallest amount the shop will sell at this price. Cement is 450 bags: below that the price on the row is not obtainable at all. Blank means the… |
-| Quantity step | The step the shop sells in. Rebar moves in 0.05 of its basis and cement in whole pallets of 450, so a quantity between two steps cannot be ordered.… |
-| Stock count | The shop's own count of what is left, where it publishes one. A published 0 is a fact and is shown as 0; a blank means the shop said nothing, and t… |
 | Availability | In stock or out, as the source states it, or no longer listed where a complete crawl did not find the product. |
 | Tax | Whether THIS figure includes tax, and at what rate. |
 
@@ -84,7 +78,6 @@ of it.
 
 | column | what it means |
 |---|---|
-| Observations | How many times this price has been recorded. |
 | Price changed on | When the price last MOVED. |
 | Last confirmed on | When a completed run last saw it still true. |
 | Official source | The body the source attributes its figure to. |
@@ -93,6 +86,29 @@ of it.
 
 Category levels are generated: `CATEGORY_LEVELS = 10`,
 so raising the ceiling is one line and this table follows it.
+
+## The columns on the card
+
+**The table leaves these columns to the card under it**, each in the section
+the engine names for it, until the owner moves one to the table in Choose
+Columns. Every price table has the same list; a source fills more of it or less.
+
+**Store**
+
+| column | what it means |
+|---|---|
+| Trade price | The price for trade or wholesale buyers, where the source publishes a second one beside the retail price. |
+| Minimum quantity | The smallest amount the shop will sell at this price. Cement is 450 bags: below that the price on the row is not obtainable at all. Blank means the… |
+| Quantity step | The step the shop sells in. Rebar moves in 0.05 of its basis and cement in whole pallets of 450, so a quantity between two steps cannot be ordered.… |
+| Stock count | The shop's own count of what is left, where it publishes one. A published 0 is a fact and is shown as 0; a blank means the shop said nothing, and t… |
+
+**History**
+
+| column | what it means |
+|---|---|
+| Lowest price | The lowest price ever recorded for this record. |
+| Highest price | The highest price ever recorded for this record. |
+| Observations | How many times this price has been recorded. |
 
 ## The container, and what is filed where
 
@@ -129,11 +145,12 @@ them, marking the fields that differ.
 4. **Presence is per source.** A column appears only where that source's own
    rows fill it — no global gate. A shop with no geography shows no Country
    column; a source with no variations gains no axis columns.
-5. **The owner moves fields between the two places.** Choose Columns has two
-   zones; hiding a field moves it into the container rather than losing it. It
-   is reachable from the side panel and from the web page, and both write the
-   same order — the panel is the control room, and nothing it cannot do may
-   live on the page.
+5. **The owner moves fields between the two places.** Choose Columns has a
+   zone for each place, and three for the facts that can be made columns:
+   details, site filters and variation axes. Hiding a field moves it into the
+   container rather than losing it. It is reachable from the side panel and
+   from the web page, and both write the same order — the panel is the control
+   room, and nothing it cannot do may live on the page.
 6. **An order you arranged is yours.** Until you move a column, the table shows
    the agreed order above and we may improve it. The moment you do, that
    arrangement wins on every surface and no update replaces it. Each screen
