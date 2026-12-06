@@ -268,28 +268,46 @@ _LATEST_PER_OFFER = (
 # face's. Where none ever differed, it is the first observation.
 # EVERY observation of the offer counts, the source's dated claims as well as
 # what we saw: both streams, as «Previous price» and the range read them
-# (though those two stop at no face and count no currency change). Counting
-# only what we saw dated a price from our first crawl of it though the source's
-# own dated figures already held it: the Pink Sheet's October figure read as
-# changed on the day we crawled it in November.
-# Only a row BEFORE the face can end its run: a claim dated after the price the
-# row shows says nothing about when that price began. The two MIN()s need no
-# such bound, since the face itself is always a candidate and nothing after it
-# is earlier. The periods and observations stay as they are.
+# (though those two count no currency change). Counting only what we saw dated
+# a price from our first crawl of it though the source's own dated figures
+# already held it: the Pink Sheet's October figure read as changed on the day
+# we crawled it in November.
+# A FIGURE DATED AFTER THE FACE COUNTS TOO (his answer of 2026-12-06, on #2145).
+# The face is the newest observation WE made, and the source's dated figures can
+# run on past it. On his warehouse, GPP_ENERGY offer 5059 shows the 1.11 we saw
+# on 2026-08-30; the source's figures then went to 1.10, 1.12, 1.11 and 1.12, and
+# back to 1.11 on 2026-10-05. The price shown last began on that return, and
+# «Previous price» beside it already read the 1.12 before it.
+# Where the newest different figure has nothing after it, it contradicts the face
+# rather than dating it. The row then keeps the start of the face's own run, read
+# from the newest different observation BEFORE the face. No row of his was in
+# that case when he answered. The periods and observations stay as they are.
 # ONE expression, so the table, the browse page, its filter and sort, and the
 # export cannot print two dates for one row. Every query that uses it joins
 # _LATEST_PER_OFFER, which defines `po`.
+def _first_day_after_the_newest_different(*, before_the_face: bool) -> str:
+    """The first day among the offer's observations after the newest one whose price
+    or currency differs from the face's: of all of them, or only of those before the
+    face. One text for both, so the two cannot drift apart."""
+    bound = ("    AND (pd.business_date, pd.price_observation_id) "
+             "        < (po.business_date, po.price_observation_id) "
+             if before_the_face else "")
+    return (
+        "  (SELECT MIN(pc.business_date) FROM price_observation pc "
+        "   WHERE pc.offer_id = po.offer_id "
+        "   AND (pc.business_date, pc.price_observation_id) > ("
+        "    SELECT pd.business_date, pd.price_observation_id FROM price_observation pd "
+        "    WHERE pd.offer_id = po.offer_id "
+        + bound +
+        "    AND (pd.price != po.price OR pd.currency != po.currency) "
+        "    ORDER BY pd.business_date DESC, pd.price_observation_id DESC LIMIT 1))"
+    )
+
+
 _PRICE_CHANGED_ON = (
     "COALESCE("
-    "  (SELECT MIN(pc.business_date) FROM price_observation pc "
-    "   WHERE pc.offer_id = po.offer_id "
-    "   AND (pc.business_date, pc.price_observation_id) > ("
-    "    SELECT pd.business_date, pd.price_observation_id FROM price_observation pd "
-    "    WHERE pd.offer_id = po.offer_id "
-    "    AND (pd.business_date, pd.price_observation_id) "
-    "        < (po.business_date, po.price_observation_id) "
-    "    AND (pd.price != po.price OR pd.currency != po.currency) "
-    "    ORDER BY pd.business_date DESC, pd.price_observation_id DESC LIMIT 1)), "
+    + _first_day_after_the_newest_different(before_the_face=False) + ", "
+    + _first_day_after_the_newest_different(before_the_face=True) + ", "
     "  (SELECT MIN(pe.business_date) FROM price_observation pe "
     "   WHERE pe.offer_id = po.offer_id))"
 )

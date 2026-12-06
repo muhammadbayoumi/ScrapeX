@@ -6,7 +6,8 @@ the newest observation's own day, so on his warehouse it moved on 1,175 offers
 though no price did. His ruling of 2026-12-05 picked option A: the column reads
 the date of the newest observation whose price differs from the one before it.
 Every observation of the offer counts, the source's own dated figures as well as
-what we saw, up to the price the row shows.
+what we saw, those dated after the price the row shows included (his answer of
+2026-12-06, on #2145).
 
 Every test goes through the real ingest on the real schema, and reads every
 surface that prints the date: the Data table, the browse page with its filter and
@@ -199,7 +200,7 @@ def test_a_currency_change_at_the_same_number_dates_from_the_change(conn):
     assert dates(conn) == on_every_surface("2026-07-04")
 
 
-# ---- whose observations count: every one, up to the price the row shows -------------
+# ---- whose observations count: every one, those after the price the row shows too ----
 
 def test_a_backfilled_price_dates_from_the_claim_that_set_it_not_an_older_claim_of_it(conn):
     """An offer with only the source's dated claims shows the newest one (the face
@@ -232,12 +233,38 @@ def test_an_observed_price_dates_from_the_sources_own_figures_before_it(conn):
         "the row shows the price we saw, and the price before its run"
 
 
-def test_a_claim_dated_after_the_price_shown_does_not_date_it(conn):
+def test_a_price_that_moved_after_the_face_and_came_back_dates_from_its_return(conn):
+    """A later crawl still sees the 20.50 we saw on 07-01, and brings the source's own
+    figures: 21.00 for 07-10, then 20.50 again for 07-15. The price the row shows went
+    away and came back after we last saw it, so it last moved on 07-15, and «Previous
+    price» beside it reads the 21.00 before that return. GPP_ENERGY offers 5059 and
+    7472 had this shape on his warehouse. Read only up to the face, they dated from
+    the start of the face's own run, here 06-21 (his answer of 2026-12-06, on #2145)."""
+    first = _payload([CURRENT, ANCHOR_1M, ANCHOR_1Y]).model_copy(
+        update={"scraped_at": "2026-07-01T09:00:00Z"})
+    away = dict(price="21.00", provenance="reported", as_of_date="2026-07-10")
+    back = dict(price="20.50", provenance="reported", as_of_date="2026-07-15")
+    second = _payload([CURRENT, away, back]).model_copy(
+        update={"scraped_at": "2026-07-20T09:00:00Z"})
+    ingest_payloads(conn, _entry(), [first])
+    ingest_payloads(conn, _entry(), [second])
+    assert [(o[0], o[1], o[5]) for o in observations(conn)] == [
+        ("2025-07-21", 15.5, "reported"), ("2026-06-21", 20.5, "reported"),
+        ("2026-07-01", 20.5, "observed"), ("2026-07-10", 21.0, "reported"),
+        ("2026-07-15", 20.5, "reported")], "the source's figures run on past the face"
+    row = reports.table_payload(conn, "GPP_ENERGY")["rows"][0]
+    assert (float(row["price"]), row["price_previous"]) == (20.5, 21.0), \
+        "the row shows the 20.50 we saw, and the price before its return"
+
+    assert dates(conn, "GPP_ENERGY") == on_every_surface("2026-07-15")
+
+
+def test_a_later_claim_with_nothing_after_it_does_not_date_the_price_shown(conn):
     """A later crawl still sees 20.50 and brings the source's own claim of 21.00
-    for 07-15. The row still shows the 20.50 we saw on 07-01, and a claim dated
-    after it says nothing about when 20.50 began: that is still 06-21. Counted,
-    the 21.00 would be the newest different price, nothing would follow it, and
-    the row would read the offer's first day, 2025-07-21."""
+    for 07-15, with nothing after it. The row still shows the 20.50 we saw on 07-01,
+    and the 21.00 contradicts it rather than dating it, so the row keeps the start
+    of its own run: 06-21. Read with no fallback, nothing would follow the 21.00,
+    and the row would read the offer's first day, 2025-07-21."""
     first = _payload([CURRENT, ANCHOR_1M, ANCHOR_1Y]).model_copy(
         update={"scraped_at": "2026-07-01T09:00:00Z"})
     later = dict(price="21.00", provenance="reported", as_of_date="2026-07-15")
