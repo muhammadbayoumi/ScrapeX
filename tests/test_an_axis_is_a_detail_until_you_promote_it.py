@@ -149,21 +149,26 @@ def _offer(c, pid, *, axes_en="", axes_ar=None, product_status="active",
     c.execute("INSERT INTO source_product (source_product_id, source_id, "
               " external_product_id, product_name, product_name_ar, status) "
               "VALUES (?,1,?,'P','ب',?)", (pid, str(pid), product_status))
+    _variant(c, pid, pid, axes_en=axes_en, axes_ar=axes_ar, offer_status=offer_status)
+
+
+def _variant(c, pid, vid, *, axes_en="", axes_ar=None, offer_status="active"):
+    """A variant of product `pid`, with its own offer and observed price."""
     en = json.dumps(axes_en, ensure_ascii=False) if axes_en else ""
     ar = json.dumps(axes_ar, ensure_ascii=False) if axes_ar is not None else None
     c.execute("INSERT INTO source_variant (source_variant_id, source_product_id, "
               " external_variant_id, variant, variant_ar, variant_axes, "
               " variant_axes_ar, status) VALUES (?,?,?,'v','v',?,?,'active')",
-              (pid, pid, str(pid), en, ar))
+              (vid, pid, str(vid), en, ar))
     c.execute("INSERT INTO source_offer (offer_id, source_variant_id, "
               " country_code_alpha2, customer_segment, basis_quantity, currency, "
               " tax_included, status) VALUES (?,?,'SA','retail',1,'SAR',1,?)",
-              (pid, pid, offer_status))
+              (vid, vid, offer_status))
     c.execute("INSERT INTO price_observation (offer_id, run_id, observed_at, "
               " business_date, price, currency, tax_included, availability, "
               " record_hash, price_hash, price_fields, provenance) "
               "VALUES (?,1,'2026-08-04T00:00:00Z','2026-08-04',10,'SAR',1,'in_stock',"
-              "?,?,'effective','observed')", (pid, f"rh{pid}", f"ph{pid}"))
+              "?,?,'effective','observed')", (vid, f"rh{vid}", f"ph{vid}"))
 
 
 def _detail(c, pid, code, label, value, *, site_filter=False):
@@ -241,6 +246,17 @@ def test_the_chooser_offers_the_names_the_export_prints_with_their_listed_produc
 
     assert offered == {"Size": 1, "اللون": 1, "Finish": 1, "Grade": 0}
     assert {a["of_products"] for a in fields.promotable_axes(twins, "SHOP")} == {6}
+
+
+def test_an_axis_counts_the_products_that_carry_it_not_their_variants(twins):
+    """Per PRODUCT, as the details beside it are counted. Product 1 sold in three
+    sizes carries «Size» once. Every product here had one variant, so counting
+    variants passed every test (#2140's merge gate); on his warehouse it would change
+    104 of 110 offered axes."""
+    _variant(twins, 1, 101, axes_en={"Size": "12"}, axes_ar={"المقاس": "12"})
+    _variant(twins, 1, 102, axes_en={"Size": "14"}, axes_ar={"المقاس": "14"})
+
+    assert _axes_offered(twins)["Size"] == 1
 
 
 def test_an_axis_named_like_a_detail_he_promotes_leaves_the_list_and_comes_back(twins):

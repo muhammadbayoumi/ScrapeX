@@ -80,6 +80,28 @@ def test_one_product_filling_a_gated_column_brings_it_back(conn, key):
     assert key in column_presence(conn, SOURCE)
 
 
+def test_an_arabic_leaf_read_from_the_shops_labels_alone_is_drawn(conn):
+    """A shop that files in flat Arabic labels and states no path, as SAMEHGABRIEL does.
+    The row reads its Arabic leaf from the path or else the labels, so the gate asks
+    both. No fixture had a label without a path, so a gate on the path alone passed
+    every test (#2140's merge gate)."""
+    _ingest(conn, _two_products())
+    (pid,), = conn.execute("SELECT source_product_id FROM source_product "
+                           "WHERE external_product_id = '1001'").fetchall()
+    conn.execute(
+        "INSERT INTO source_product_attribute (source_product_id, attribute_code, "
+        " attribute_label, raw_value, attribute_group, lang, is_site_filter) "
+        "VALUES (?, 'category_ar', 'التصنيف', 'إنارة', 'Specifications', 'ar', 0)", (pid,))
+    assert conn.execute("SELECT COUNT(*) FROM source_product "
+                        "WHERE COALESCE(category_path_ar, '') != ''").fetchone()[0] == 0
+
+    payload = table_payload(conn, SOURCE)
+
+    assert "category_leaf_ar" in column_presence(conn, SOURCE)
+    assert "category_leaf_ar" in [column["key"] for column in payload["columns"]]
+    assert sorted(row["category_leaf_ar"] for row in payload["rows"]) == ["", "إنارة"]
+
+
 def test_the_export_prints_what_it_printed_before(conn):
     """Row 13 gates the table, not the export: the category leaves stay in its header
     on a source that classifies nothing, as they did before."""
