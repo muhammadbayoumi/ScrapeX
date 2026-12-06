@@ -42,8 +42,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "release-engine.yml"
 ENTRY = ROOT / "packaging" / "engine_entry.py"
 #: THE SECOND HALF OF A DOUBLE-CLICK, and leaving it out is what let 0.3.0 ship.
-#: `_set_up_then_serve` ends by setting `argv` to `["ui", "--no-open"]` and calling
-#: `cli.main`, so everything a person sees after "Starting the engine..." is
+#: `_set_up_then_serve` ends by setting `argv` to `["ui", "--no-open", "--link-chrome"]`
+#: and calling `cli.main`, so everything a person sees after "Starting the engine..." is
 #: printed by `_cmd_ui` — including the only line that proves a server exists.
 #: A guard that reads `engine_entry.py` alone believes the double-click path ends
 #: three lines before the work does.
@@ -156,8 +156,9 @@ def double_click_path() -> str:
 
     AND IT CONTINUES INTO `_cmd_ui`, because that is where the double-click
     actually goes. `_set_up_then_serve` prints its three steps and then calls
-    `cli.main` with `["ui", "--no-open"]`; every later line — the one that says a
-    server is up among them — belongs to `scrapex/cli.py`. This fixture used to
+    `cli.main` with `["ui", "--no-open", "--link-chrome"]`; every later line — the
+    helper's link and the one that says a server is up among them — belongs to
+    `scrapex/cli.py`. This fixture used to
     stop at `engine_entry.py`, so the gate it guards could only ever demand lines
     printed BEFORE the app was built, which is the whole of the 0.3.0 defect.
     """

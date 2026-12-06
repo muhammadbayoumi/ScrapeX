@@ -930,6 +930,99 @@ def _make_ready(registry, *, integrity: bool) -> bool:
     return report["ok"]
 
 
+#: What the double-click's window says about Chrome's helper (#839): each outcome's own
+#: line, HERE AND NOWHERE ELSE, because the words wait on the owner's stage-6 answer on
+#: #839 and changing one must be changing this table. tests/test_the_helper_links_itself.py
+#: pins each sentence to its outcome, so two cannot trade places. `{old}` is the program
+#: Chrome started before, `{error}` what refused, `{entry}` the one that could not follow.
+LINK_LINES = {
+    "heading": "Linking Chrome to this engine...",
+    "linked": "done. The ScrapeX panel can now start this engine itself.",
+    "moved": "done. Chrome now starts this copy, not {old}.",
+    "kept": "left as it is: Chrome starts your project files ({old}).",
+    "already": "already linked to this copy.",
+    "could not": "could not: {error}",
+    # One line for each entry that followed, under the outcome's: that line speaks of
+    # Chrome's helper alone, since Start with Windows or the task may have started a copy
+    # other than the one the helper did.
+    "startup moved": "Start with Windows now starts this copy too.",
+    "startup repaired": ("Start with Windows now starts this copy at logon; the line it "
+                         "held could not start it."),
+    "schedule moved": "The ScrapeX schedules task now starts this copy too.",
+    "startup": "Start with Windows",
+    "schedule": "the ScrapeX schedules task",
+    "could not move": "could not move {entry} to this copy: {error}",
+    "restartable": "Once it is closed, Start engine in the ScrapeX panel starts it again.",
+}
+
+
+def _link_chrome() -> None:
+    """Point Chrome's helper at THIS copy of the installed engine, and say so (#839).
+
+    THE DOUBLE-CLICK'S, AND ONLY ITS. `packaging/engine_entry.py` asks `ui` for it with
+    `--link-chrome`; Chrome's helper starting the engine, the Startup entry, a Restart and
+    the Scheduled Task never pass it. A person who has just run this copy is the one
+    reason to move the helper to it.
+
+    ONLY ONCE THIS START WILL SERVE THE WAREHOUSE. `_cmd_ui` calls this after its own gate
+    and its upgrade (`_make_ready`). An older copy run after a newer one meets a warehouse
+    it refuses ("Needs a newer ScrapeX"), and an upgrade refuses too when there is no room
+    for the backup it takes first; either way this copy serves nothing, and a helper moved
+    to it would make Start engine fail for the copy that can. The link was the
+    double-click's own step, which judged the warehouse a second way and ran before the
+    upgrade that could still refuse (the merge gate on #2032).
+
+    AND BEFORE THE APP IS BUILT: `create_app` reads which extensions may drive this engine
+    from the manifest this writes (`webui.app.extension_origin_regex`), so the session that
+    links already answers the panel alone. A build that cannot make its app at all is the
+    release gate's to stop (`ScrapeX UI`, .github/workflows/release-engine.yml).
+
+    WHAT IT WRITES, AND WHAT IT NEVER TAKES, is `nativehost.link_installed_engine`'s. Once
+    Chrome starts this copy -- "linked", "moved" or "already" (the owner's answer on
+    #2111) -- Start with Windows and the Scheduled Task follow, each through its own
+    writer and only where it starts a copy of the installed engine, so the copy run last
+    is the one that starts at logon and on the schedule as well. Start with Windows in
+    the line cmd could not run (#2110) is repaired the same way.
+
+    THIS STEP ONCE CLAIMED TO REGISTER THE NATIVE HOST, AND COULD NOT: it called
+    `nativehost.install()` with no extension id, raised TypeError on every machine, and a
+    bare `except` swallowed it. The id IS known: `extension/manifest.json`'s `key` pins it
+    (`nativehost.PANEL_EXTENSION_ID`).
+
+    SAID, NEVER FATAL: the panel's data path is plain HTTP and needs no helper, so nothing
+    that goes wrong here may stop the engine starting.
+    """
+    from . import autostart, nativehost, osschedule
+
+    def say(key: str, **values: object) -> None:
+        print("        " + LINK_LINES[key].format(**values), flush=True)
+
+    print("  " + LINK_LINES["heading"], flush=True)
+    try:
+        outcome, before = nativehost.link_installed_engine()
+    except Exception as exc:
+        say("could not", error=f"{type(exc).__name__}: {exc}")
+        print(flush=True)
+        return
+    say(outcome, old=before.launcher)
+    if outcome != "kept":
+        # CHROME NOW STARTS THIS PROGRAM: after "kept" it starts the project files, and
+        # after "could not" whatever it started before, so only here do the entries
+        # follow it, and only here can the panel's Start engine bring this one back.
+        for entry, follow in (("startup", autostart.move_to_this_copy),
+                              ("schedule", osschedule.move_to_this_copy)):
+            try:
+                done = follow()
+            except Exception as exc:
+                say("could not move", entry=LINK_LINES[entry],
+                    error=f"{type(exc).__name__}: {exc}")
+                continue
+            if done is not None:
+                say(f"{entry} {done}")
+        say("restartable")
+    print(flush=True)
+
+
 def _cmd_ui(args: argparse.Namespace) -> int:
     # THE ENGINE FIRST OF ALL. Launched from the Startup folder it runs
     # under pythonw, which hands the process no stdout and no stderr at
@@ -974,6 +1067,14 @@ def _cmd_ui(args: argparse.Namespace) -> int:
             print(f"no database at {db_path} — run: python -m scrapex.cli init-db",
                   file=sys.stderr)
             return 1
+    # THE DOUBLE-CLICK'S LINK, HERE: after the gate and the upgrade (`_make_ready`), so a
+    # copy that cannot serve this warehouse never takes the helper, and BEFORE the app is
+    # built, because `create_app` reads which extensions may drive this engine from the
+    # manifest the link writes: built first, a fresh machine's first session answered any
+    # extension until a restart (#2032's merge gate, pass 2). `getattr` because a
+    # Namespace built by hand, as several tests build one, has no such attribute.
+    if getattr(args, "link_chrome", False):
+        _link_chrome()
     # start_worker: the local runtime owns job execution, so a queued job runs
     # (and keeps running) whether or not the side panel is open (spec 4/23).
     app = create_app(
@@ -1427,6 +1528,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=8000, help="port (default: 8000)")
     p.add_argument("--db", help="database path")
     p.add_argument("--no-open", action="store_true", help="do not auto-open the browser")
+    # The double-click's alone (`packaging/engine_entry.py`): point Chrome's helper at
+    # this copy once the start has passed its gate (`_link_chrome`). Hidden, because no
+    # person types it and nothing else may pass it.
+    p.add_argument("--link-chrome", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(func=_cmd_ui)
 
     p = sub.add_parser("relaunch",

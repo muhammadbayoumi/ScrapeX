@@ -164,8 +164,10 @@ def start_order(monkeypatch):
 LAUNCHES = {
     # scrapex/native.py:_spawn_engine, and scrapex/autostart.py: no --no-open.
     "native-host": ["ui", "--port", "8000"],
-    # scrapex/relaunch.py:_engine_command, and packaging/engine_entry.py.
+    # scrapex/relaunch.py:_engine_command.
     "relaunch": ["ui", "--port", "8000", "--no-open"],
+    # packaging/engine_entry.py:_set_up_then_serve, the double-click: no --port.
+    "double-click": ["ui", "--no-open", "--link-chrome"],
 }
 
 
