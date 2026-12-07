@@ -120,9 +120,12 @@ def visible_columns(conn: sqlite3.Connection, source_key: str,
 
 # WHERE EACH COLUMN HE SENT TO THE CARD SITS THERE (#1835, his rulings of 2026-10-26).
 # One list for every price table: a source fills more of it or less, never different
-# columns. Choose Columns can still put any of them back. The full export keeps them all,
-# and the export of what is shown leaves out each one still on the card (his answer of
-# 2026-12-06, on #1828). A dataset's field that shares one of these names is only a field.
+# columns. Choose Columns can still put any of them back. The export of what is shown
+# leaves out each one still on the card, and the full export does not change (his answer
+# of 2026-12-06, on #1828). That full export prints four of these columns: price_trade,
+# price_min, price_max and observations. The minimum, the step and the stock count are in
+# no export; the first two are read only into the price basis (#2151). A dataset's field
+# that shares one of these names is only a field.
 COLUMNS_ON_THE_CARD: dict[str, str] = {
     "minimum_quantity": "Store",
     "quantity_increment": "Store",
