@@ -1476,12 +1476,14 @@ def _commodity_to_product_row(c: dict) -> dict:
 
 
 def _same_price_key(held, v: dict) -> bool:
-    """Ingest's one answer to "is this the same price?", for a stored period or row:
-    both of its gates ask it here (pricehistory._same_price asks it again, #2068).
+    """Ingest's one answer to "is this the same price key?", for a stored period or
+    row: both of its gates ask it here.
 
     The same key, built from the same fields. A missing key on either side is no
-    claim, and two keys built from different field sets are never the same price:
-    the source is publishing more (or less), which is a change with its own reason.
+    claim, and two keys built from different field sets are never the same key: the
+    source is publishing more (or less), and the observation that says so is
+    appended. Whether the PERIOD goes on is another question, asked of the price
+    and the currency alone, and `pricehistory._same_price` answers it (#1903).
     """
     if held is None or not held["price_hash"] or not v.get("price_hash"):
         return False
@@ -1513,8 +1515,9 @@ def _still_the_same_price(conn: sqlite3.Connection, offer_id: int, v: dict) -> b
     Only an OPEN period counts: a closed one describes a price that has already
     been superseded, and matching it would resurrect history rather than confirm
     the present. Two keys built from different field sets are never the same
-    price — the source is publishing more (or less), which is a new period with
-    its own reason, not a confirmation.
+    key — the source is publishing more (or less), which is a new observation,
+    not a confirmation. The period it lands in follows the price (#1903), and
+    takes this key once the offer is rebuilt, so the next crawl matches it here.
     """
     if not v.get("price_hash"):
         return False                    # no key, no claim

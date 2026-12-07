@@ -1,8 +1,8 @@
 """What makes two prices comparable (spec: price-history storage semantics).
 
 The owner-facing price history is a timeline of REAL price changes, not a daily
-copy of an unchanged row. Deciding "did the price change?" needs a hash — and
-the whole design turns on what goes into it.
+copy of an unchanged row. Deciding "is this observation anything new?" needs a
+hash — and the whole design turns on what goes into it.
 
 **Everything that makes two prices non-comparable belongs in the key**, not just
 the money:
@@ -12,8 +12,11 @@ the money:
     what is priced   manufacturer, country of origin, specification
 
 50kg of cement from two different factories is not one price series. Neither is
-15 USD/litre and 15 USD/gallon. If any of these differ, the earlier price is not
-comparable to the later one and a new price period opens.
+15 USD/litre and 15 USD/gallon. If any of these differ, the later observation is
+new evidence, and ingest appends it. A price PERIOD follows only the price and
+the currency (`pricehistory._same_price`, #1903): a different unit or quantity
+is a different offer altogether (`ux_source_offer_identity`), and a
+manufacturer's change is recorded as a change event of its own.
 
 **Availability and stock are deliberately NOT here.** The owner wants the latest
 state, not its history: a stock movement must never look like a price change.
@@ -34,9 +37,9 @@ from dataclasses import dataclass
 from .normalize import normalize_name, record_hash
 
 # Bumped only when the MEANING of a field changes (a different normalizer, a
-# renamed key). A bump re-baselines every offer instead of reporting a price
-# change, because nothing about the price actually moved: the version rides in
-# field_list, and pricehistory opens the new period as 'key_version_changed'.
+# renamed key). A bump changes every digest, so each offer's next crawl appends
+# one observation; it opens no period and reports no price change, because the
+# price did not move (#1903). The version rides in field_list.
 #
 # That was a promise this module made and did not keep until 2026-07-28. The
 # version was hashed into the digest and stored nowhere, so after a bump the
@@ -71,8 +74,7 @@ class PriceKey:
         digest and recorded nowhere — so a reader could not tell a v1 key from
         a v2 one, and a bump looked exactly like every price in the warehouse
         moving on the same day. parse_fields ignores tokens outside its
-        vocabulary, so this changes nothing that compares field SETS, and a row
-        written before the prefix existed reads as v1, which is what it is.
+        vocabulary, so this changes nothing that compares field SETS.
         """
         return ",".join((f"v{PRICE_KEY_VERSION}", *self.fields))
 
@@ -80,7 +82,7 @@ class PriceKey:
 def _text(value) -> str:
     """Normalized text, or "" when the source said nothing.
 
-    Normalizing is what stops a corrected typo from opening a new price period:
+    Normalizing is what stops a corrected typo from being appended as a new key:
     'Lafarge', 'lafarge ' and 'LAFARGE' are one manufacturer. Excluding the field
     would have been the cheap fix and the wrong one — it would also stop
     'Lafarge' and 'Titan' being told apart.
@@ -125,19 +127,6 @@ def parse_fields(stored: str | None) -> tuple[str, ...]:
     if not stored:
         return ()
     return tuple(f for f in stored.split(",") if f in ALL_FIELDS)
-
-
-def parse_version(stored: str | None) -> int:
-    """The key version a stored field list was written under.
-
-    A row with no "v<N>" prefix predates the prefix and is therefore v1 — not
-    "unknown". Guessing anything else here would turn every historical row into
-    a version change the moment this shipped.
-    """
-    for token in (stored or "").split(","):
-        if token.startswith("v") and token[1:].isdigit():
-            return int(token[1:])
-    return 1
 
 
 def comparable(earlier: tuple[str, ...], later: tuple[str, ...]) -> bool:
