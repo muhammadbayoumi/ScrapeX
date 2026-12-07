@@ -338,11 +338,12 @@ _DATA_PAGE_RULES = """
 4. **Presence is per source.** A column appears only where that source's own
    rows fill it — no global gate. A shop with no geography shows no Country
    column; a source with no variations gains no axis columns.
-5. **The owner moves fields between the two places.** Choose Columns has two
-   zones; hiding a field moves it into the container rather than losing it. It
-   is reachable from the side panel and from the web page, and both write the
-   same order — the panel is the control room, and nothing it cannot do may
-   live on the page.
+5. **The owner moves fields between the two places.** Choose Columns has a
+   zone for each place, and three for the facts that can be made columns:
+   details, site filters and variation axes. Hiding a field moves it into the
+   container rather than losing it. It is reachable from the side panel and
+   from the web page, and both write the same order — the panel is the control
+   room, and nothing it cannot do may live on the page.
 6. **An order you arranged is yours.** Until you move a column, the table shows
    the agreed order above and we may improve it. The moment you do, that
    arrangement wins on every surface and no update replaces it. Each screen
@@ -380,6 +381,7 @@ def _render_data_page_schema() -> str:
     when the committed file no longer matches.
     """
     from . import reports
+    from .fields import COLUMNS_ON_THE_CARD
     from .vocab import BLOCK_ORDER, DETAIL_GROUP_ORDER
 
     heading = {
@@ -409,24 +411,41 @@ def _render_data_page_schema() -> str:
         "of it.",
         "",
     ]
+
+    def row(key: str, label: str) -> str:
+        note = (reports.COLUMN_NOTES.get(key) or "").strip()
+        note = " ".join(note.split())
+        if len(note) > 150:
+            note = note[:147].rstrip() + "…"
+        return f"| {label or key} | {note or '—'} |"
+
     columns = reports.browse_columns()
     for block in BLOCK_ORDER:
+        # A card column is ruled under its card section below, not here (#1828).
         members = [(key, label) for key, label in columns
-                   if reports.COLUMN_BLOCK[key] is block]
+                   if reports.COLUMN_BLOCK[key] is block and key not in COLUMNS_ON_THE_CARD]
         if not members:
             continue
         lines += [heading[block.value], "", "| column | what it means |", "|---|---|"]
-        for key, label in members:
-            note = (reports.COLUMN_NOTES.get(key) or "").strip()
-            note = " ".join(note.split())
-            if len(note) > 150:
-                note = note[:147].rstrip() + "…"
-            lines.append(f"| {label or key} | {note or '—'} |")
+        lines += [row(key, label) for key, label in members]
         lines.append("")
     lines += [
         f"Category levels are generated: `CATEGORY_LEVELS = {reports.CATEGORY_LEVELS}`,",
         "so raising the ceiling is one line and this table follows it.",
         "",
+        "## The columns on the card",
+        "",
+        "**The table leaves these columns to the card under it**, each in the section",
+        "the engine names for it, until the owner moves one to the table in Choose",
+        "Columns. Every price table has the same list; a source fills more of it or less.",
+        "",
+    ]
+    for section in dict.fromkeys(COLUMNS_ON_THE_CARD.values()):
+        lines += [f"**{section}**", "", "| column | what it means |", "|---|---|"]
+        lines += [row(key, label) for key, label in columns
+                  if COLUMNS_ON_THE_CARD.get(key) == section]
+        lines.append("")
+    lines += [
         "## The container, and what is filed where",
         "",
         "**The container answers \"what is this one thing?\"** — what describes a single",

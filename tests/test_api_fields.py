@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from scrapex import db as dbmod  # noqa: E402
 from scrapex.config import MANIFEST_FILE  # noqa: E402
-from scrapex.fields import CURRENT_VIEW, ORIGINAL_SCHEMA  # noqa: E402
+from scrapex.fields import COLUMNS_ON_THE_CARD, CURRENT_VIEW, ORIGINAL_SCHEMA  # noqa: E402
 from scrapex.ingest import ingest_payloads  # noqa: E402
 from scrapex.publish import publish_source  # noqa: E402
 from scrapex.webui.app import create_app  # noqa: E402
@@ -117,7 +117,12 @@ def test_hidden_column_is_dropped_from_the_view_but_kept_in_the_original(client,
     orig_header, orig_rows = orig_sink.tabs[SOURCE]
     assert "sku" not in view_header               # the owner's arrangement
     assert "currency" in orig_header              # the raw contract is intact
-    assert len(orig_rows[0]) == len(view_rows[0]) + 1   # no value was destroyed
+    # No value was destroyed: the view leaves out the column he hid and each card column
+    # still on the card (his answer of 2026-12-06, on #1828), and the original keeps them.
+    on_card = [key for key in orig_header if key in COLUMNS_ON_THE_CARD]
+    assert on_card, "the fixture exports no card column, so nothing here reads one"
+    assert set(orig_header) - set(view_header) == {"sku", *on_card}
+    assert len(orig_rows[0]) == len(view_rows[0]) + 1 + len(on_card)
 
 
 def test_unhiding_brings_the_column_back_with_its_data(client, db_path):
@@ -463,6 +468,54 @@ def test_promotion_is_per_source_because_the_facts_are(client_with_details):
     other = client_with_details.get("/api/promotable/MADAR").json()["attributes"]
     assert all(not a["promoted"] for a in other), \
         "promoting on one source must not promote on another"
+
+
+def test_a_promoted_detail_he_hides_is_named_for_choose_columns(client_with_details, db_path):
+    """#1828: a detail he promoted and then hid is still a column of the table.
+
+    It leaves `columns`, and `moved_to_details` carries the built-in columns only,
+    because the record already shows the detail in its own group. So the answer names
+    it in `hidden_promoted`, and Choose Columns lists it under «In the details», where
+    showing it brings it back. Without it, it was in neither list."""
+    client = client_with_details
+
+    def table():
+        answer = client.get("/api/table/ELSEWEDYSHOP").json()
+        return ({column["key"] for column in answer["columns"]},
+                {column["key"] for column in answer["moved_to_details"]},
+                answer["hidden_promoted"])
+
+    assert table()[2] == [], "nothing is promoted yet, so nothing promoted is hidden"
+    client.post("/api/promotable/ELSEWEDYSHOP",
+                json={"attribute_code": "cable_gauge", "promote": True})
+    columns, moved, hidden = table()
+    assert "Cable gauge" in columns and hidden == []
+
+    # A publish registers what it exported, the promoted detail among it, and only a
+    # registered column can be hidden (scrapex/publish.py, workbook_tables).
+    conn = dbmod.connect(db_path)
+    try:
+        publish_source(conn, "ELSEWEDYSHOP", _MemorySink(), "f", "wb")
+        conn.commit()
+    finally:
+        conn.close()
+    # Then he unticks «Keep Cable gauge in the table» in Choose Columns.
+    assert client.post("/api/fields/ELSEWEDYSHOP",
+                       json={"field_key": "Cable gauge", "hidden": True}).status_code == 200
+    columns, moved, hidden = table()
+    assert "Cable gauge" not in columns and "Cable gauge" not in moved
+    assert hidden == [{"key": "Cable gauge", "label": "Cable gauge"}]
+
+    client.post("/api/fields/ELSEWEDYSHOP", json={"field_key": "Cable gauge", "hidden": False})
+    columns, moved, hidden = table()
+    assert "Cable gauge" in columns and hidden == []
+
+    # Sent back while hidden, it is a detail again and no column at all.
+    client.post("/api/fields/ELSEWEDYSHOP", json={"field_key": "Cable gauge", "hidden": True})
+    client.post("/api/promotable/ELSEWEDYSHOP",
+                json={"attribute_code": "cable_gauge", "promote": False})
+    columns, moved, hidden = table()
+    assert "Cable gauge" not in columns and hidden == []
 
 
 # ---- #71: add / edit / delete a source from the panel ------------------------

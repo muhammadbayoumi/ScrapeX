@@ -37,7 +37,11 @@ def webui_page(browser, tmp_path, **page_options):
     conn = dbmod.connect(db_path)
     dbmod.migrate(conn)
     ingest_payloads(conn, make_entry(), [make_payload([
-        one_row(external_product_id="1", external_variant_id="v1", product_name="LED Floodlight 400W"),
+        # An Arabic name, so the AR|EN toggle is drawn for the sweeps to measure: it is drawn
+        # only for a pair of columns the table draws, and a column blank on every row is not
+        # drawn (#1828). Without one, it was drawn for the two blank Category leaf columns.
+        one_row(external_product_id="1", external_variant_id="v1", product_name="LED Floodlight 400W",
+                product_name_ar="كشاف ليد 400 وات"),
         one_row(external_product_id="2", external_variant_id="v2", product_name="Copper Wire",
                 price="50.00", availability="out_of_stock"),
     ])])

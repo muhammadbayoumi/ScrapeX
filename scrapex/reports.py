@@ -1016,7 +1016,15 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
         # Appended LAST, as every count before it: the Arabic brand is
         # empty on MASDAR and full on SAMEHGABRIEL, so the two halves are
         # gated apart or one source shows a column of nothing.
-        "       COUNT(NULLIF(TRIM(COALESCE(sp.brand_ar,'')),'')) "
+        "       COUNT(NULLIF(TRIM(COALESCE(sp.brand_ar,'')),'')), "
+        # Appended LAST again: 11 of 12 price tables drew an empty Display method.
+        "       COUNT(NULLIF(TRIM(COALESCE(sp.display_method,'')),'')), "
+        # Appended LAST again: the minimum and the increment are blank on every
+        # row of 12 of the 13 price sources, the stock count on 10. The card
+        # lists each moved column the source fills on some row, so one it never
+        # fills would be a line of "—" on every offer (#1828).
+        "       COUNT(so.minimum_quantity), COUNT(so.quantity_increment), "
+        "       COUNT(po.stock_quantity) "
         f"{_LATEST_PER_OFFER}", (source_key,)).fetchone()
     present = {key for key, _ in BROWSE_COLUMNS}
     for column, count in (("variant_ar", row[0]), ("sku", row[1]),
@@ -1025,7 +1033,11 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
                           ("brand", row[6]), ("discount", row[7]),
                           ("discount_pct", row[7]),
                           ("product_name", row[9]), ("variant", row[10]),
-                          ("product_name_ar", row[11]), ("brand_ar", row[12])):
+                          ("product_name_ar", row[11]), ("brand_ar", row[12]),
+                          ("display_method", row[13]),
+                          ("minimum_quantity", row[14]),
+                          ("quantity_increment", row[15]),
+                          ("stock_quantity", row[16])):
         if not count:
             present.discard(column)
     # USD est. exists to make many currencies RANKABLE in one column. A source
@@ -1075,6 +1087,7 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
     depth = _depth_of("category_path")
     if not depth:
         present.discard("category")
+        present.discard("category_leaf")
     for level in range(1, CATEGORY_LEVELS + 1):
         if depth < level or (level == 1 and depth < 2):
             # L1 alone would duplicate Category exactly; the split only earns
@@ -1087,6 +1100,12 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
     # side would cost SAMEHGABRIEL the only classification column it has.
     if not details[1] and not depth_ar:
         present.discard("category_ar")
+        # The row reads the Arabic leaf from the same path-or-labels value
+        # (table_payload: _category_leaf(r[26] or r[24])), so the two are drawn
+        # together. Gated on the path alone, SAMEHGABRIEL's filled leaf column,
+        # 108 of 108 rows, went undrawn (#1828). The export reads the path alone
+        # and leaves those cells blank: #2107.
+        present.discard("category_leaf_ar")
     for level in range(1, CATEGORY_LEVELS + 1):
         if depth_ar < level or (level == 1 and depth_ar < 2):
             present.discard(f"category_l{level}_ar")
@@ -1355,6 +1374,22 @@ def _or_blank(value):
     return value if value is not None else ""
 
 
+def printed_axes(axes_en: str | None, axes_ar: str | None) -> dict[str, str]:
+    """A variant's axes as the export prints them: its English ones whenever it has
+    any, and its Arabic ones only when it has none.
+
+    English is the primary display language, so the English axis NAMES head the
+    columns when the source publishes them. Choose Columns asks this too
+    (`fields.promotable_axes`), so it offers only an axis name a tick can print. On
+    his warehouse, 64 Arabic names never could (#1828). 63 sit beside an English name
+    on every variant that carries them, as «المقاس» sits beside «Size». The 64th is
+    HEIDELBERG_EG's quantity tier «الكمية», which no English axis carries (#2125).
+    Seven of the 63 are MADAR names that a site filter of the same name prints as its
+    own column.
+    """
+    return option_axes_from(axes_en) or option_axes_from(axes_ar)
+
+
 def export_source_table(conn: sqlite3.Connection, source_key: str,
                         limit: int = 40_000) -> tuple[list[str], list[list]]:
     """Flat current-price table for one source (header + rows), ready to write to
@@ -1393,18 +1428,15 @@ def export_source_table(conn: sqlite3.Connection, source_key: str,
         # attribute describes the family, and letting it win would print the
         # family's thickness on every one of its variants.
         merged = dict(filters.get(row["source_product_id"], {}))
-        # The axes in the language the export is written in — English is the
-        # primary display language, so the English axis NAMES head the columns
-        # when the source publishes them, and the Arabic ones when it does not.
-        merged.update(option_axes_from(row["option_axes_en"])
-                      or option_axes_from(row["option_axes"]))
+        merged.update(printed_axes(row["option_axes_en"], row["option_axes"]))
         parsed.append(merged)
     return _with_axis_columns(list(EXPORT_HEADER), table, parsed,
                               _filter_groups(conn, source_key),
                               fields.promoted_attributes(conn, source_key))
 
 
-def _filter_values(conn: sqlite3.Connection, source_key: str) -> dict[int, dict[str, str]]:
+def _filter_values(conn: sqlite3.Connection, source_key: str,
+                   site_filters: bool = True) -> dict[int, dict[str, str]]:
     """source_product_id -> {the site's filter label: this product's value}.
 
     The owner: the site offers filters on its listing pages and he wants columns
@@ -1423,13 +1455,14 @@ def _filter_values(conn: sqlite3.Connection, source_key: str) -> dict[int, dict[
     attributes gets no such columns, and a product missing one of them gets
     an empty cell rather than a guess.
     """
+    by_the_site = "spa.is_site_filter = 1 OR " if site_filters else ""
     rows = conn.execute(
         "SELECT spa.source_product_id, "
         "       COALESCE(NULLIF(spa.attribute_label,''), spa.attribute_code), spa.raw_value "
         "FROM source_product_attribute spa "
         "JOIN source_product sp ON sp.source_product_id = spa.source_product_id "
         "JOIN source_site ss ON ss.source_id = sp.source_id "
-        "WHERE ss.source_key = ? AND (spa.is_site_filter = 1 OR spa.attribute_code IN "
+        f"WHERE ss.source_key = ? AND ({by_the_site}spa.attribute_code IN "
         "     (SELECT attribute_code FROM source_attribute_promotion "
         "       WHERE source_key = ?)) "
         "ORDER BY spa.source_product_id",
@@ -1441,8 +1474,10 @@ def _filter_values(conn: sqlite3.Connection, source_key: str) -> dict[int, dict[
     return found
 
 
-def _filter_groups(conn: sqlite3.Connection, source_key: str) -> dict[str, str]:
+def _filter_groups(conn: sqlite3.Connection, source_key: str,
+                   site_filters: bool = True) -> dict[str, str]:
     """Map each site-named table column to its stored detail group."""
+    by_the_site = "spa.is_site_filter = 1 OR " if site_filters else ""
     rows = conn.execute(
         "SELECT DISTINCT "
         "       COALESCE(NULLIF(spa.attribute_label,''), spa.attribute_code), "
@@ -1450,7 +1485,7 @@ def _filter_groups(conn: sqlite3.Connection, source_key: str) -> dict[str, str]:
         "FROM source_product_attribute spa "
         "JOIN source_product sp ON sp.source_product_id = spa.source_product_id "
         "JOIN source_site ss ON ss.source_id = sp.source_id "
-        "WHERE ss.source_key = ? AND (spa.is_site_filter = 1 OR spa.attribute_code IN "
+        f"WHERE ss.source_key = ? AND ({by_the_site}spa.attribute_code IN "
         "     (SELECT attribute_code FROM source_attribute_promotion "
         "       WHERE source_key = ?))",
         (source_key, source_key)).fetchall()
@@ -1901,6 +1936,9 @@ def offer_card(conn: sqlite3.Connection, source_key: str,
         "offer": offer,
         "periods": pricehistory.timeline(conn, offer_id),
         "observations": offer_observations(conn, offer_id),
+        # The list above is bounded; this is how many there are, so the card can say so.
+        "observations_total": int(conn.execute(
+            "SELECT COUNT(*) FROM price_observation WHERE offer_id = ?", (offer_id,)).fetchone()[0]),
         "changes": changes_for_offer(conn, offer_id),
         "details": product_attributes(conn, offer_id),
     }
@@ -2365,13 +2403,18 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
     # The owner asked for the main table to hold everything, and a column
     # that exists in the file and not on the screen is the same split he
     # keeps having to work around.
-    pivoted = _filter_values(conn, source_key)
+    #
+    # THE SITE'S FACETS ARE NO LONGER IN THIS LIST (#1835). They were columns because a
+    # shop publishes a facet list, which gave MADAR 23 columns no other table has, on as
+    # few as one row in 4,740. They stay in the card's Specifications and in the export,
+    # and Choose Columns promotes any of them back.
+    pivoted = _filter_values(conn, source_key, site_filters=False)
     extra: list[str] = []
     for row in shaped:
         for label in pivoted.get(row.get("source_product_id") or -1, {}):
             if label not in extra and label not in labels:
                 extra.append(label)
-    extra = _group_sorted(extra, _filter_groups(conn, source_key))
+    extra = _group_sorted(extra, _filter_groups(conn, source_key, site_filters=False))
     for row in shaped:
         values = pivoted.get(row.pop("source_product_id", None) or -1, {})
         for label in extra:
@@ -2440,13 +2483,20 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
         # are not lost: the record panel lists them under Details, so hiding a
         # column is "move it to the details" and showing it is "move it back"
         # — the owner's ask, using the mechanism that already exists.
-        "moved_to_details": [{"key": key, "label": label}
+        "moved_to_details": [{"key": key, "label": label,
+                              "section": fields.COLUMNS_ON_THE_CARD.get(key, "")}
                              for key, label in BROWSE_COLUMNS
                              # The link is an icon, not a fact that can live
                              # in the details panel, so "move it to details" was
                              # never a real offer for it.
                              if key in present and key in hidden
                              and key != "product_link"],
+        # A DETAIL HE PROMOTED AND THEN HID is still a column of this table, so Choose
+        # Columns lists it under «In the details», where showing it brings it back. It is
+        # not in `moved_to_details`: the record already shows it as a detail in its own
+        # group, and a line on the card would print the one fact twice (#1828).
+        "hidden_promoted": [{"key": label, "label": label}
+                            for label in extra if label in hidden],
     }
 
 
