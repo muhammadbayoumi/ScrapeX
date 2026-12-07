@@ -575,6 +575,59 @@ def test_the_migration_touches_no_observation(tmp_path, monkeypatch):
         assert len(before) == 2 + 6 + 2 + 6 + 3, "252, 326, 3791, 3662 and 1625, as stored"
 
 
+def _a_late_crawl_written_by_main(db, monkeypatch):
+    """252 as main's rule writes it, with one crawl ingested after a later one.
+
+    07-25 opens the period and 09-05 confirms it. A payload scraped on 08-01, carrying a
+    brand, is ingested after both: ingest takes any scraped_at, so it appends an
+    observation, and `_confirm_seen` stamps 08-01 onto the open period and offer_state.
+    Main splits on the brand, so the closed period keeps 09-05 while the open one holds
+    08-01: a run whose LAST period does not hold its latest confirmation. `scrapex crawl`
+    then `scrapex ingest` delivers such a payload (cli.py:636-727), and so does
+    /api/capture beside a paused or running job (app.py:5456-5470); no panel control does,
+    and his warehouse holds 0 such runs.
+    """
+    with monkeypatch.context() as m, contextlib.closing(db.connect()) as conn:
+        m.setattr(pricehistory, "_same_price", _mains_same_price)
+        _crawl(conn, 252, "2026-07-25T06:57:09Z", "65.21", NO_BRAND)
+        _crawl(conn, 252, "2026-09-05T07:36:09Z", "65.21", NO_BRAND)
+        _crawl(conn, 252, "2026-08-01T00:00:00Z", "65.21",
+               {"brand": "MBC Blato", "brand_ar": "MBC بلاتو"})
+        assert _periods(conn, 252) == [
+            ("2026-07-25T06:57:09Z", "2026-08-01T00:00:00Z", "2026-09-05T07:36:09Z", 65.21,
+             "first_seen"),
+            ("2026-08-01T00:00:00Z", None, "2026-08-01T00:00:00Z", 65.21, "fields_changed")]
+
+
+def test_the_migration_keeps_the_latest_confirmation_when_the_last_period_is_not_latest(
+        tmp_path, monkeypatch):
+    """A run's confirmation is the latest of its periods', not its last period's."""
+    db, whole, at = _behind(tmp_path, monkeypatch)
+    _a_late_crawl_written_by_main(db, monkeypatch)
+    _advance(db, monkeypatch, whole, at)
+    with contextlib.closing(db.connect()) as conn:
+        assert _periods(conn, 252) == [
+            ("2026-07-25T06:57:09Z", None, "2026-09-05T07:36:09Z", 65.21, "first_seen")]
+
+
+def test_a_rebuild_after_the_migration_hands_offer_state_the_runs_confirmation(
+        tmp_path, monkeypatch):
+    """offer_state takes the open period's confirmation where it is later than both its own
+    and the newest observation's (`rebuild_offer`'s `confirmed`)."""
+    db, whole, at = _behind(tmp_path, monkeypatch)
+    _a_late_crawl_written_by_main(db, monkeypatch)
+    _advance(db, monkeypatch, whole, at)
+    with contextlib.closing(db.connect()) as conn:
+        offer_id = _offer(conn, 252)
+        assert conn.execute("SELECT last_confirmed_at FROM offer_state WHERE offer_id = ?",
+                            (offer_id,)).fetchone()[0] == "2026-08-01T00:00:00Z"
+        pricehistory.rebuild_offer(conn, offer_id)
+        state = conn.execute("SELECT last_confirmed_at FROM offer_state WHERE offer_id = ?",
+                             (offer_id,)).fetchone()[0]
+        assert (state, _periods(conn, 252)[-1][2]) == ("2026-09-05T07:36:09Z",
+                                                        "2026-09-05T07:36:09Z")
+
+
 def test_init_db_copies_the_warehouse_before_the_migration_merges(tmp_path, monkeypatch,
                                                                   capsys):
     """His word was to correct in place after the backup. The door the engine's start
