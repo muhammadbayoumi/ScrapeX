@@ -36,8 +36,11 @@ def madar() -> Charter:
 
 
 def _fields(**over) -> dict:
+    # Filed where the cement is: the size field is heard only in a category the
+    # charter believes (#1873), and these tests are about what the field states.
     base = {"weight": "", "weight_unit": "", "variant_axes": "", "variant_axes_ar": "",
-            "product_name": "", "product_name_ar": "", "spec_size": ""}
+            "product_name": "", "product_name_ar": "", "spec_size": "",
+            "category_path": "Building Materials > Cement, Mortar & Concrete > Cement"}
     base.update(over)
     return base
 

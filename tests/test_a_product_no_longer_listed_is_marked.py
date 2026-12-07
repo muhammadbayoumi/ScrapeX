@@ -297,6 +297,16 @@ def _ranged(uid):
     return product
 
 
+def _tiling(store):
+    """One leaf of MADAR's real tree, in the store asked. MADAR's charter reads a size only
+    in the categories it lists, and a run whose tree names none stops before the catalogue
+    (#1873); Tiling is one it lists."""
+    root, leaf = (("Building Materials", "Tiling") if store
+                  else ("مواد البناء ولوازم الموقع", "البلاط والسيراميك"))
+    return {"data": {"categoryList": [{"children": [
+        {"uid": "QlVJTEQ=", "name": root, "children": [{"uid": "VElMRQ==", "name": leaf}]}]}]}}
+
+
 class _MagentoFetcher:
     def __init__(self, pages, total=None):
         # total_count as the store states it: every item on every page, unless told.
@@ -306,12 +316,18 @@ class _MagentoFetcher:
     def post(self, url, json=None, **kwargs):
         query = (json or {}).get("query", "")
         page = (json or {}).get("variables", {}).get("currentPage", 1)
+        store = (kwargs.get("headers") or {}).get("Store")
         if "storeConfig" in query:
             return _MagentoResponse({"data": {"storeConfig": {"weight_unit": "kgs"}}})
         if "categoryList" in query:
-            return _MagentoResponse({"data": {"categoryList": [{"children": []}]}})
+            return _MagentoResponse(_tiling(store))
+        if "category_uid" in query:     # the one leaf files every product listed
+            return _MagentoResponse({"data": {"products": {
+                "items": [{"uid": item["uid"]} for listing in self.pages for item in listing
+                          if item.get("uid")],
+                "page_info": {"current_page": 1, "total_pages": 1}}}})
         none = {"data": {"products": {"items": [], "page_info": {"current_page": 1, "total_pages": 1}}}}
-        if (kwargs.get("headers") or {}).get("Store") or "category_uid" in query:
+        if store:
             return _MagentoResponse(none)
         items = self.pages[page - 1] if page <= len(self.pages) else []
         return _MagentoResponse({"data": {"products": {
@@ -892,13 +908,16 @@ def test_a_madar_run_refused_at_store_config_marks_nothing(warehouse):
 
 
 def test_a_madar_run_whose_english_store_failed_marks_nothing(warehouse):
+    """The English names failed and the census still proved itself. The English tree
+    answers here: a run without it stops instead, the next test (#1873)."""
     _path, conn = warehouse
     entry = _manifest("MADAR")
     _real(_MagentoFetcher([[_simple("A"), _simple("B")]]), MagentoGraphqlConnector, conn, entry)
 
     class _NoEnglish(_MagentoFetcher):
         def post(self, url, json=None, **kwargs):
-            if (kwargs.get("headers") or {}).get("Store"):
+            if ((kwargs.get("headers") or {}).get("Store")
+                    and "categoryList" not in (json or {}).get("query", "")):
                 raise ConnectionError("english store down")
             return super().post(url, json=json, **kwargs)
 
@@ -907,6 +926,26 @@ def test_a_madar_run_whose_english_store_failed_marks_nothing(warehouse):
     assert connector.census_proven is True
     assert result.ingest.status.value != "success"
     assert set(_status(conn).values()) == {"active"}
+
+
+def test_a_madar_run_whose_english_tree_failed_stops_and_marks_nothing(warehouse):
+    """MADAR's charter matches the English path, so without it every size the charter
+    lists would be refused this run: the run stops before the catalogue instead (#1873)."""
+    path, conn = warehouse
+    entry = _manifest("MADAR")
+    _real(_MagentoFetcher([[_simple("A"), _simple("B")]]), MagentoGraphqlConnector, conn, entry)
+
+    class _NoEnglishTree(_MagentoFetcher):
+        def post(self, url, json=None, **kwargs):
+            if (kwargs.get("headers") or {}).get("Store"):
+                raise ConnectionError("english store down")
+            return super().post(url, json=json, **kwargs)
+
+    with pytest.raises(GraphqlRefused, match="English category tree did not answer"):
+        _real(_NoEnglishTree([[_simple("A")]]), MagentoGraphqlConnector, conn, entry)
+
+    assert set(_status(conn).values()) == {"active"}
+    assert _fresh(path, "SELECT COUNT(*) FROM change_event WHERE change_type = 'removed'") == [(0,)]
 
 
 def test_the_job_path_carries_the_run_and_the_job(warehouse):

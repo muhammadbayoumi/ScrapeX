@@ -123,6 +123,21 @@ class Resolution:
         return str(whole) if self.quantity == whole else str(self.quantity)
 
 
+@dataclass(frozen=True)
+class Decision:
+    """A charter's answer for one offer: the unit it read, and what its gate refused.
+
+    `refused` is the category of an offer whose size a gated witness stated, in a
+    category the charter does not believe: the size the gate refused, whether or not
+    a witness it does not gate answered after it, so a refusal is counted even where
+    another statement stood in. None when no gated witness spoke there. "" is a real
+    answer, an offer the site files in no category at all.
+    """
+
+    resolution: Resolution | None
+    refused: str | None = None
+
+
 class Charter:
     """A source's declared way of reading its own units.
 
@@ -167,11 +182,37 @@ class Charter:
         scales = block.get("scales") or {}
         self.pack = tuple(scales.get("pack", ()))
         self.dimension = tuple(scales.get("dimension", ()))
+        # Which witnesses are heard only in a believed category, and the list itself
+        # (#1873). Whole paths, compared whole: a parent believes none of its leaves.
+        self.gates = tuple(w.get("gate", "") for w in block.get("witnesses", ()))
+        self.believed = frozenset(block.get("believed_categories") or ())
+        named = block.get("no_unit_when_named") or {}
+        self.named_fields = tuple(named.get("fields") or ())
+        words = "|".join(re.escape(unicodedata.normalize("NFKC", word))
+                         for word in named.get("words") or ())
+        # A whole word only: a letter or digit on either side makes it part of another.
+        self.named_words = (re.compile(r"(?<![^\W_])(?:" + words + r")(?![^\W_])",
+                                       re.IGNORECASE) if words else None)
 
     def __bool__(self) -> bool:
         return bool(self.witnesses and self.pack)
 
+    @property
+    def gated(self) -> bool:
+        """Whether any witness waits on the offer's category, so a crawl that cannot
+        say which category an offer is filed in cannot decide its unit."""
+        return "category" in self.gates
+
+    def believes(self, category: str | None) -> bool:
+        """Whether a size filed in `category` may be read as what the price buys.
+        A charter that lists no categories gates nothing."""
+        return not self.believed or (category or "").strip() in self.believed
+
     def resolve(self, fields: dict[str, str | None]) -> Resolution | None:
+        """The unit `decide` reads, for a caller that needs only the unit."""
+        return self.decide(fields).resolution
+
+    def decide(self, fields: dict[str, str | None]) -> Decision:
         """Ask each witness in turn; the first that speaks decides.
 
         `fields` maps the names used in the charter to whatever the connector
@@ -179,76 +220,102 @@ class Charter:
         charter naming a field that does not exist yet is a charter written
         ahead of its connector, which is allowed and which the dry run
         reports.
+
+        A gated witness speaking for an offer outside the believed categories is
+        refused and the next witness is asked, so a container or a sentence the
+        gate does not cover still answers (#1873). `category_path` is the field
+        the gate reads: the category the offer's row files.
         """
-        if not self:
-            return None
-        for index, (field, lang, provenance) in enumerate(self.witnesses):
-            shape = self.shapes[index] if index < len(self.shapes) else "quantity"
-            text = fields.get(field)
-
-            if shape == "pair":
-                # The number and its unit word live in two fields. madar's
-                # platform publishes weight and weight_unit, and the pair IS
-                # the basis the price is quoted against — three steel products
-                # at 368, 1000 and 2052 kg all land between 3.26 and 3.47
-                # SAR/kg, which a shipping weight would not do.
-                unit_field = self.unit_fields[index] if index < len(self.unit_fields) else ""
-                word = str(fields.get(unit_field) or "").strip().lower()
-                unit = _WORD_TO_UNIT.get(word)
-                if text in (None, "") or unit is None or unit not in self.pack:
-                    continue
-                try:
-                    quantity = float(str(text).replace(",", "."))
-                except ValueError:
-                    continue
-                if quantity <= 0:
-                    continue
-                literal = f"{text} {fields.get(unit_field)}"
-                return Resolution(
-                    unit=unit, quantity=quantity, provenance=provenance,
-                    witness=f"{field}+{unit_field}@{lang}/v{self.version}: {literal}",
-                    raw=literal, raw_lang=lang)
-
-            if shape == "container":
-                found = self._read_container(text)
-                if found is None:
-                    continue
-                container, count, content_unit, literal = found
-                return Resolution(
-                    unit=container, quantity=1.0, provenance=provenance,
-                    witness=f"{field}@{lang}/v{self.version}: {literal}",
-                    raw=literal, raw_lang=lang,
-                    content_quantity=count, content_unit=content_unit)
-
-            if shape == "sold_by":
-                found = self._read_sold_by(text, self.phrases[index], self.sold_units[index])
-                if found is None:
-                    continue
-                unit, literal = found
-                confirmed = self._confirmed(self.confirms[index], fields)
-                if confirmed is None:
-                    continue
-                return Resolution(
-                    unit=unit, quantity=1.0, provenance=provenance,
-                    witness=f"{field}@{lang}/v{self.version}: {literal}{confirmed}",
-                    raw=literal, raw_lang=lang)
-
-            if not text:
+        if not self or self._named_whole(fields):
+            return Decision(None)
+        category = str(fields.get("category_path") or "").strip()
+        refused = None
+        for index in range(len(self.witnesses)):
+            heard = self._hear(index, fields)
+            if heard is None:
                 continue
-            corroborators = [fields.get(name) for name in self.corroborators]
-            found = self._read(str(text), corroborators)
-            if found is None:
+            if self.gates[index] == "category" and not self.believes(category):
+                refused = category
                 continue
-            quantity, unit, literal = found
+            return Decision(heard, refused)
+        return Decision(None, refused)
+
+    def _named_whole(self, fields: dict[str, str | None]) -> bool:
+        """Whether a field the charter names holds one of its whole-thing words."""
+        if self.named_words is None:
+            return False
+        return any(self.named_words.search(
+                       unicodedata.normalize("NFKC", str(fields.get(name) or "")))
+                   for name in self.named_fields)
+
+    def _hear(self, index: int, fields: dict[str, str | None]) -> Resolution | None:
+        """What witness `index` states for this offer, or None when it is silent."""
+        field, lang, provenance = self.witnesses[index]
+        shape = self.shapes[index] if index < len(self.shapes) else "quantity"
+        text = fields.get(field)
+
+        if shape == "pair":
+            # The number and its unit word live in two fields. madar's
+            # platform publishes weight and weight_unit, and the pair IS
+            # the basis the price is quoted against — three steel products
+            # at 368, 1000 and 2052 kg all land between 3.26 and 3.47
+            # SAR/kg, which a shipping weight would not do.
+            unit_field = self.unit_fields[index] if index < len(self.unit_fields) else ""
+            word = str(fields.get(unit_field) or "").strip().lower()
+            unit = _WORD_TO_UNIT.get(word)
+            if text in (None, "") or unit is None or unit not in self.pack:
+                return None
+            try:
+                quantity = float(str(text).replace(",", "."))
+            except ValueError:
+                return None
+            if quantity <= 0:
+                return None
+            literal = f"{text} {fields.get(unit_field)}"
             return Resolution(
-                unit=unit,
-                quantity=quantity,
-                provenance=provenance,
+                unit=unit, quantity=quantity, provenance=provenance,
+                witness=f"{field}+{unit_field}@{lang}/v{self.version}: {literal}",
+                raw=literal, raw_lang=lang)
+
+        if shape == "container":
+            found = self._read_container(text)
+            if found is None:
+                return None
+            container, count, content_unit, literal = found
+            return Resolution(
+                unit=container, quantity=1.0, provenance=provenance,
                 witness=f"{field}@{lang}/v{self.version}: {literal}",
-                raw=literal,
-                raw_lang=lang,
-            )
-        return None
+                raw=literal, raw_lang=lang,
+                content_quantity=count, content_unit=content_unit)
+
+        if shape == "sold_by":
+            found = self._read_sold_by(text, self.phrases[index], self.sold_units[index])
+            if found is None:
+                return None
+            unit, literal = found
+            confirmed = self._confirmed(self.confirms[index], fields)
+            if confirmed is None:
+                return None
+            return Resolution(
+                unit=unit, quantity=1.0, provenance=provenance,
+                witness=f"{field}@{lang}/v{self.version}: {literal}{confirmed}",
+                raw=literal, raw_lang=lang)
+
+        if not text:
+            return None
+        corroborators = [fields.get(name) for name in self.corroborators]
+        found = self._read(str(text), corroborators)
+        if found is None:
+            return None
+        quantity, unit, literal = found
+        return Resolution(
+            unit=unit,
+            quantity=quantity,
+            provenance=provenance,
+            witness=f"{field}@{lang}/v{self.version}: {literal}",
+            raw=literal,
+            raw_lang=lang,
+        )
 
     # «N unit / container» — the shop naming what you buy AND what is in it.
     _PACKED = re.compile(
@@ -423,3 +490,21 @@ def charter_for(source) -> Charter:
     if hasattr(block, "model_dump"):
         block = block.model_dump()
     return Charter(block)
+
+
+def refused_sizes(refused: dict[str, int]) -> str:
+    """The job-log line naming the sizes a charter's category gate refused this run.
+
+    `refused` counts offers by the category their size was refused in. Said on every
+    run that refused one, so a category the site adds later is seen with its count
+    rather than reading no unit in silence (#1873). "" when nothing was refused.
+    """
+    total = sum(refused.values())
+    if not total:
+        return ""
+    named = ", ".join(f"{category or '(no category)'} {count}"
+                      for category, count in sorted(refused.items(),
+                                                    key=lambda item: (-item[1], item[0])))
+    offers = "1 offer states" if total == 1 else f"{total} offers state"
+    places = "1 category" if len(refused) == 1 else f"{len(refused)} categories"
+    return f"the unit charter refused the size {offers} in {places} it does not list: {named}"
