@@ -25,7 +25,7 @@ from ..config import SourceEntry
 from ..normalize import brand_pair
 from ..rowspec import ENRICHMENT, PRODUCT_PRICES, RowBuilder
 from ..vocab import Availability, ExtractKind, group_for_code
-from .base import CrawlBlocked, HttpFetcher, ScrapedTable
+from .base import CrawlBlocked, HttpFetcher, ScrapedTable, census_met
 
 PAGE_SIZE = 100
 
@@ -218,15 +218,12 @@ def enrichment_rows(builder: RowBuilder, product: dict,
 
 class HybrisOccConnector:
     # True once fetch has walked to the last page the API stated (totalPages), every
-    # page stated the same total (totalResults), and the walk met that many products.
-    # A product moved across a page edge mid-walk repeats on one page and is never met on
-    # the other, and one removed from a page already read lowers the total every later
-    # page states, so a walk that missed the product it shifted would meet that lower
-    # total. So every page must state the same total. A removal from a page already read
-    # and an addition anywhere, both between the same two page reads, still balance, and
-    # no response shows them: the walk misses the added product, or the one the removal
-    # shifted. Read by capture, which marks what the walk did not find (#1841).
+    # page stated the same total (totalResults), and the walk met that many products:
+    # base.census_met holds the rule, and the case it still cannot see. Read by capture,
+    # which marks what the walk did not find (#1841).
     census_proven = False
+    # «met N of M stated», from base.census_met, which capture logs on every run (#2136).
+    census_count = ""
 
     connector_id = "hybris-occ"
 
@@ -260,8 +257,9 @@ class HybrisOccConnector:
 
         page = 0
         skipped = 0
-        met: set[str] = set()       # every code the walk met, priced or not
+        met: list[str] = []         # every code the walk met, priced or not
         totals: list = []           # the totalResults each page stated, first to last
+        reached = False             # the last page the API stated was read
         refused: list[str] = []     # met and unpriced: still on the site
         while True:
             token = f"page-{page}"
@@ -279,11 +277,8 @@ class HybrisOccConnector:
             page_detail = RowBuilder(ENRICHMENT)
             page_detail_rows: list[list[str]] = []
             for product in products:
-                # A product with no code is met and never counted, so the total it
-                # stated goes unmet: the census cannot name what it cannot count.
                 code = str(product.get("code") or "")
-                if code:
-                    met.add(code)
+                met.append(code)
                 row = self._row(page_builder, product, display_base, currency, vat,
                                 source.default_region, names_en.get(code) or "")
                 if row is None:
@@ -322,11 +317,12 @@ class HybrisOccConnector:
                 break
             if total_pages is not None:
                 if page >= int(total_pages):
-                    self.census_proven = (all(total == totals[0] for total in totals)
-                                          and totals[0] == len(met))
+                    reached = True
                     break
             elif len(products) < PAGE_SIZE:  # safety net if pagination block is absent
                 break
+        met_all, self.census_count = census_met(met, totals)
+        self.census_proven = reached and met_all
 
         # 714 of masdar's 1353 products answer price: null (verified live
         # 2026-07-23 — they are also absent from the storefront's own sitemap,
