@@ -1267,36 +1267,75 @@ def test_one_arrow_press_moves_a_row_past_the_row_drawn_beside_it(page_factory):
         context.close()
 
 
+# Two rows in each list of Choose Columns: «In the table» draws product_name and price,
+# «In the details» draws brand and observations.
+_TWO_LISTS = {"fields": [
+    {"field_key": key, "display_name": label, "is_hidden": hidden}
+    for key, label, hidden in [("product_name", "Product name", False),
+                               ("brand", "Brand", True),
+                               ("price", "Price", False),
+                               ("observations", "Observations", True)]]}
+
+
 def test_one_arrow_press_in_the_details_moves_a_row_past_the_row_drawn_beside_it(
         page_factory):
     """The same press in «In the details». The handler promises one move he can see per
     press in either list, and only «In the table» was ever pressed, so a press that read
-    the table's rows for a details row passed (#2140's merge gate)."""
-    fields = {"fields": [
-        {"field_key": key, "display_name": label, "is_hidden": hidden}
-        for key, label, hidden in [("product_name", "Product name", False),
-                                   ("brand", "Brand", True),
-                                   ("price", "Price", False),
-                                   ("observations", "Observations", True)]]}
-    page, context = page_factory(fields=fields)
+    the table's rows for a details row passed (#2140's merge gate).
+
+    What is drawn is read before the save is awaited: `moveField` redraws before the
+    handler returns, so a press that moves nothing fails on what he sees, not on a wait
+    for a save that never comes."""
+    page, context = page_factory(fields=_TWO_LISTS)
     try:
         _open_chooser(page, '.column-chooser-row[data-field="observations"]')
         assert _drawn(page, "details") == ["brand", "observations"]
 
         page.focus('.column-chooser-row[data-field="brand"] .column-chooser-handle')
         page.keyboard.press("ArrowDown")
-        page.wait_for_function("() => window.__posts.length === 1", timeout=3000)
         assert _drawn(page, "details") == ["observations", "brand"]
         assert _drawn(page, "table") == ["product_name", "price"]
-        assert _orders(page) == [["product_name", "price", "observations", "brand"]]
         focused = page.evaluate(
             "() => document.activeElement.closest('.column-chooser-row').dataset.field")
         assert focused == "brand", "focus left the row it moved"
+        page.wait_for_function("() => window.__posts.length === 1", timeout=3000)
+        assert _orders(page) == [["product_name", "price", "observations", "brand"]]
 
         page.keyboard.press("ArrowUp")
-        page.wait_for_function("() => window.__posts.length === 2", timeout=3000)
         assert _drawn(page, "details") == ["brand", "observations"]
+        page.wait_for_function("() => window.__posts.length === 2", timeout=3000)
         assert _orders(page)[1] == ["product_name", "price", "brand", "observations"]
+    finally:
+        context.close()
+
+
+def test_a_press_at_either_end_of_either_list_saves_nothing(page_factory):
+    """The handler's promise: a press at either end of the list saves nothing. The table
+    test presses both ends with nothing under «In the details», so a press that stepped
+    through the rows of both lists passed it. That press saved an order and moved nothing
+    he could see, as main's handler did (#2140's re-check, J21b). Here both lists hold
+    rows, and each end of each list is pressed."""
+    page, context = page_factory(fields=_TWO_LISTS)
+    try:
+        _open_chooser(page, '.column-chooser-row[data-field="observations"]')
+        for key, press in [("brand", "ArrowUp"), ("observations", "ArrowDown"),
+                           ("product_name", "ArrowUp"), ("price", "ArrowDown")]:
+            page.focus(f'.column-chooser-row[data-field="{key}"] .column-chooser-handle')
+            page.keyboard.press(press)
+        assert _drawn(page, "details") == ["brand", "observations"]
+        assert _drawn(page, "table") == ["product_name", "price"]
+
+        # One press that does move is the barrier, not a timer: each save waits for the
+        # one before it, so when this press's save is recorded, any save an end press
+        # made was recorded first.
+        page.focus('.column-chooser-row[data-field="brand"] .column-chooser-handle')
+        page.keyboard.press("ArrowDown")
+        assert _drawn(page, "details") == ["observations", "brand"]
+        page.wait_for_function(
+            "() => window.__posts.some(post => post.body && post.body.order"
+            " && post.body.order.join() === 'product_name,price,observations,brand')",
+            timeout=3000)
+        assert _orders(page) == [["product_name", "price", "observations", "brand"]]
     finally:
         context.close()
 
