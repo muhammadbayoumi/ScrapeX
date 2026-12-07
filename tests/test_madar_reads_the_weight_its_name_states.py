@@ -27,7 +27,7 @@ from tests.test_a_product_no_longer_listed_is_marked import (
     _MagentoFetcher,
     _manifest,
     _real,
-    warehouse,  # noqa: F401 -- the fixture, by name
+    warehouse,  # the fixture, by name
 )
 from tests.test_a_size_counts_only_in_a_believed_category import _prices, _sized, _unit
 
@@ -235,6 +235,13 @@ def test_the_weight_s_unit_is_read_as_the_store_and_the_warehouse_write_it(unit)
     assert _charter().decide({**_14349, "weight_unit": unit}).resolution is None
 
 
+def test_a_refuter_for_kilograms_compares_no_other_unit():
+    """Built: a size in grams beside a weight the store states in grams too. His answer
+    covers the size field's kilograms, so the refuter declared for them stays silent."""
+    found = _charter().decide({**_692, "weight": "250", "weight_unit": "g"}).resolution
+    assert (found.unit, found.basis) == ("gm", "240")
+
+
 def test_a_gram_size_is_not_compared_with_a_kilogram_weight():
     """692's tube: «240 جم» in its size field, 0.3 kg on the scale with its cartridge. His
     answer covers the size field's kilograms; its grams stand as before."""
@@ -366,7 +373,7 @@ def _crawl(conn, *products: dict) -> None:
     assert result.ingest.status.value == "success", result.ingest.errors
 
 
-def test_the_warehouse_stores_the_name_s_weight_with_its_witness(warehouse):  # noqa: F811
+def test_the_warehouse_stores_the_name_s_weight_with_its_witness(warehouse):
     path, conn = warehouse
     _crawl(conn, _product("M", _1764["product_name_ar"], "20 كجم", 50),
            _product("G", _14349["product_name_ar"], "20 كجم", 25))
@@ -376,7 +383,7 @@ def test_the_warehouse_stores_the_name_s_weight_with_its_witness(warehouse):  # 
 
 
 def test_a_corrected_size_moves_the_price_to_another_offer_and_keeps_the_old_history(
-        warehouse):  # noqa: F811
+        warehouse):
     """What 697, 1764 and 3426 do on his warehouse's next crawl. Built in two runs: the
     first states no weight in the name, so the size field's 20 kg is stored; the second
     names 50. A unit's quantity is part of what an offer is, so the 50 kg is a new offer,
@@ -392,7 +399,7 @@ def test_a_corrected_size_moves_the_price_to_another_offer_and_keeps_the_old_his
 
 
 def test_a_size_its_weight_now_contradicts_leaves_the_offer_without_a_unit(
-        warehouse):  # noqa: F811
+        warehouse):
     """What 14349 and 14350 do. Built in two runs: a weight that agrees, then the 25 his
     warehouse holds. The same offer loses its unit and keeps its history (#1874)."""
     path, conn = warehouse

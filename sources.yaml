@@ -306,7 +306,10 @@ sources:
       # by category, in the job's log. Whole paths, as the row files them: the
       # Construction Chemicals parent is listed for its own one product, and
       # believes none of its leaves. Containers and the tonne sentence are not
-      # gated (#1829, #1848).
+      # gated (#1829, #1848). The names are (#2134), so the log counts a name's
+      # kilograms refused here too: on the crawl of 2026-12-07, 114 offers in 18
+      # categories where it was 62 in 11, 16 of them buckets and barrels filed
+      # under Liquid & Cementitious Waterproofing, a category not on the list.
       believed_categories:
         - Building Materials > Cement, Mortar & Concrete > Cement
         - Building Materials > Cement, Mortar & Concrete > Masonry & Block-Laying Mortar
