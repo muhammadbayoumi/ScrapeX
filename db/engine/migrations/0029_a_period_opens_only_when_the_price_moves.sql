@@ -34,7 +34,8 @@
 -- THE BACKUP COMES FIRST AND IS NAMED, as for 0028: every door that advances the warehouse
 -- at its default path copies it before any migration
 -- (`archive.backup_database(path, tag="pre-upgrade")`, `dbupgrade.py`), and the merged
--- periods live on in that copy until his retention policy replaces it.
+-- periods live on in that copy until his retention policy replaces it. A path given with
+-- `--db` is not one of those doors (#2117).
 --
 -- His words of 2026-12-07 on #1903: «صحّحها في مكانها (موصى به)», asked as correcting the
 -- stored periods in place, after the backup, with an engine release.
@@ -109,7 +110,9 @@ UPDATE price_period
  WHERE price_period.price_period_id = m.head_id;
 
 -- Apart, so a run with no observation left keeps its end, confirmation and reason, and only
--- its own key. Every period is derived from observations, so none is expected.
+-- its own key. Such runs exist: one crawl stating an offer twice at two prices leaves a
+-- zero-length period with no observation in its range, and a compaction copies every period
+-- but only the observations its policy keeps.
 UPDATE price_period
    SET price_hash = COALESCE(po.price_hash, ''),
        price_fields = COALESCE(po.price_fields, ''),

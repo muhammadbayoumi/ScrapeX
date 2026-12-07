@@ -321,8 +321,8 @@ def test_browse_reports_when_a_price_was_last_confirmed_not_only_when_it_moved(c
 
 
 def test_a_currency_flip_opens_a_period_named_for_what_happened(conn):
-    """Currency is inside the price key, so the flip correctly opens a new
-    period — but 'price_change' as its reason would tell the owner 20.50 EGP
+    """A period is one price in one currency (#1903), so the flip correctly opens a
+    new period — but 'price_change' as its reason would tell the owner 20.50 EGP
     after 0.40 USD was a price move. The amounts are incomparable; the reason
     says so (0030)."""
     ingest_payloads(conn, make_entry(), [make_payload(

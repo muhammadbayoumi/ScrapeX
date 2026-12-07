@@ -965,9 +965,9 @@ def _observation_values(r: dict, observed_at: str) -> dict:
         # The pair rejoined into the string the site published, Arabic
         # first. Splitting the column must not move any offer's identity: the
         # hash sees exactly the text it always saw, so not one of the 1,125
-        # branded offers reports a price change that did not happen. Feeding
-        # the English half alone would change every ALSWEED digest, and drop
-        # brand out of the key entirely for an Arabic-only brand.
+        # branded offers writes an observation for a brand the shop did not
+        # change. Feeding the English half alone would change every ALSWEED
+        # digest, and drop brand out of the key entirely for an Arabic-only brand.
         brand=joined_brand(r.get("brand_ar", ""), r.get("brand", "")),
         # Not collected by any connector yet. Named here so a connector that
         # starts supplying them needs no schema change, and so their arrival is
