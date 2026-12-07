@@ -7,7 +7,9 @@ categories whose stated sizes are believed, matched on the whole path; «أوا�
 به)», the list as the study's table stood; «نعم، أستثني «مسدس» (موصى به)», no unit at all
 for SIKAEGSHOP's two dispensing guns. And of 2026-12-07, «أدخله في البوابة (موصى به)»:
 SIKAEGSHOP's attr_1 is gated with the rest, because outside the list it read a
-consumption rate as the unit for 53 of its 95 offers.
+consumption rate as the unit for 53 of its 95 offers. And on #1873 the same day,
+«أكمل الزحف كما في main»: a crawl that cannot say where its offers are filed carries on
+as main's did, and says so.
 
 Every offer quoted is a real one from his warehouse, named by its offer or product id. A
 case built because no offer reaches its rule today says so.
@@ -27,7 +29,7 @@ from scrapex.config import MANIFEST_FILE, UnitCharter, load_manifest
 from scrapex.connectors import magento
 from scrapex.connectors.base import CrawlInterrupted
 from scrapex.connectors.custom_json import CustomJsonConnector
-from scrapex.connectors.magento import GraphqlRefused, MagentoGraphqlConnector
+from scrapex.connectors.magento import MagentoGraphqlConnector
 from scrapex.jobs import create_job, get_job, job_logs, run_job_once
 from scrapex.rowspec import PRODUCT_PRICES
 from scrapex.units import Charter, Decision, charter_for, refused_sizes
@@ -97,7 +99,8 @@ _BOX = {"variant_axes": '{"Size":"1000 Pcs/Box","Length (Inch)":"0.75"}',
 @pytest.mark.parametrize("offer", [_HOIST, _HAMMER, _COMPRESSOR], ids=["863", "889", "1214"])
 def test_a_size_stated_outside_the_list_is_not_what_the_price_buys(offer):
     """A hoist's load, a hammer's head and a compressor's tank: each price buys the tool."""
-    assert _charter("MADAR").decide(offer) == Decision(None, offer["category_path"])
+    category = offer["category_path"]
+    assert _charter("MADAR").decide(offer) == Decision(None, category, category)
 
 
 @pytest.mark.parametrize("offer, read", [
@@ -123,7 +126,7 @@ def test_a_size_stated_inside_the_list_is_read(offer, read):
 ])
 def test_a_believed_category_is_its_whole_path_and_nothing_like_it(category):
     assert (_charter("MADAR").decide({**_GROUT, "category_path": category})
-            == Decision(None, category))
+            == Decision(None, category, category))
 
 
 def test_a_listed_parent_believes_only_what_is_filed_on_it():
@@ -133,7 +136,7 @@ def test_a_listed_parent_believes_only_what_is_filed_on_it():
     child = f"{parent} > Waterproofing Coatings"
     charter = _charter("MADAR")
     assert charter.decide({**_GROUT, "category_path": parent}).resolution.unit == "kg"
-    assert charter.decide({**_GROUT, "category_path": child}) == Decision(None, child)
+    assert charter.decide({**_GROUT, "category_path": child}) == Decision(None, child, child)
 
 
 def test_the_row_s_category_is_read_without_the_spaces_around_it():
@@ -141,15 +144,48 @@ def test_the_row_s_category_is_read_without_the_spaces_around_it():
     _apply_charter asks of the old rule's kg directly."""
     charter = _charter("MADAR")
     decision = charter.decide({**_GROUT, "category_path": f"  {_TILING} "})
-    assert (decision.resolution.unit, decision.refused) == ("kg", None)
-    assert charter.decide({**_HAMMER, "category_path": f" {_HAMMERS} "}) == Decision(None, _HAMMERS)
+    assert (decision.resolution.unit, decision.refused, decision.category) == (
+        "kg", None, _TILING)
+    assert (charter.decide({**_HAMMER, "category_path": f" {_HAMMERS} "})
+            == Decision(None, _HAMMERS, _HAMMERS))
     assert charter.believes(f"  {_TILING} ") and not charter.believes(f" {_HAMMERS} ")
 
 
 def test_an_offer_handed_no_category_is_refused_as_filed_nowhere():
     """A caller that hands no category reads no gated size, and the refusal says so."""
     offer = {field: value for field, value in _GROUT.items() if field != "category_path"}
-    assert _charter("MADAR").decide(offer) == Decision(None, "")
+    assert _charter("MADAR").decide(offer) == Decision(None, "", "")
+
+
+def test_a_row_filing_only_its_arabic_path_is_judged_by_that_path():
+    """A single-language tree leaves category_path empty rather than repeat the one path
+    it states. The charter reads category_path_ar then, so neither connector decides it
+    alone (#2155's gate). MADAR lists English paths, so the grout's bag is refused under
+    the Arabic path; where the row files both, the English one is compared."""
+    arabic = "مواد البناء ولوازم الموقع > البلاط والسيراميك"
+    charter = _charter("MADAR")
+    alone = {**_GROUT, "category_path": "", "category_path_ar": arabic}
+    assert charter.decide(alone) == Decision(None, arabic, arabic)
+    both = charter.decide({**_GROUT, "category_path_ar": arabic})
+    assert (both.resolution.unit, both.refused, both.category) == ("kg", None, _TILING)
+
+
+def test_a_believed_path_named_only_in_the_arabic_column_is_read():
+    """Offer 3672 in Joints Sealing, which SIKAEGSHOP names only in English, so _row files
+    it under category_path_ar alone; read without the spaces around it."""
+    sealant = {"product_name": "Sika Flex 11 FC Grey 600ml", "category_path": "",
+               "category_path_ar": " Joints Sealing "}
+    decision = _charter("SIKAEGSHOP").decide(sealant)
+    assert (decision.resolution.unit, decision.resolution.basis) == ("ml", "600")
+    assert (decision.refused, decision.category) == (None, "Joints Sealing")
+
+
+def test_an_offer_stating_no_size_outside_the_list_is_not_a_refusal():
+    """Offer 863's chain block with an axis stating nothing the charter reads (built): no
+    witness spoke, so the gate turned nothing away and the log has nothing to count."""
+    offer = {**_HOIST, "variant_axes": '{"Color":"Red"}',
+             "variant_axes_ar": '{"اللون":"أحمر"}'}
+    assert _charter("MADAR").decide(offer) == Decision(None, None, _LIFTING)
 
 
 def test_a_refused_size_lets_the_sentence_answer_and_is_still_counted():
@@ -200,7 +236,8 @@ _GUNS = [
 
 @pytest.mark.parametrize("gun", _GUNS, ids=["3707", "18403"])
 def test_a_gun_reads_no_unit_though_its_name_states_its_cartridge(gun):
-    assert _charter("SIKAEGSHOP").decide(gun) == Decision(None)
+    assert (_charter("SIKAEGSHOP").decide(gun)
+            == Decision(None, category=gun["category_path"]))
 
 
 @pytest.mark.parametrize("english, arabic", [
@@ -215,7 +252,7 @@ def test_either_name_naming_the_gun_in_any_case_is_enough(english, arabic):
     took the unit away."""
     charter = _charter("SIKAEGSHOP")
     offer = {"product_name": english, "product_name_ar": arabic, "category_path": "Joints Sealing"}
-    assert charter.decide(offer) == Decision(None)
+    assert charter.decide(offer) == Decision(None, category="Joints Sealing")
     unnamed = {**offer, "product_name": re.sub("(?i)gun", "", english),
                "product_name_ar": arabic.replace("مسدس", "")}
     assert charter.decide(unnamed).resolution.basis == "600"
@@ -226,7 +263,7 @@ def test_the_word_is_matched_in_its_compatibility_form_too():
     folds to the letters the rule names."""
     offer = {"product_name": "Sika Flex Local 600 ml", "product_name_ar": "ﻣﺴﺪﺱ سيكا فليكس 600 ملي",
              "category_path": "Joints Sealing"}
-    assert _charter("SIKAEGSHOP").decide(offer) == Decision(None)
+    assert _charter("SIKAEGSHOP").decide(offer) == Decision(None, category="Joints Sealing")
 
 
 @pytest.mark.parametrize("english", [
@@ -242,7 +279,7 @@ def test_a_gun_reads_no_unit_from_any_field():
     """Built: neither gun states attr_3 or attr_1 today. The exception is the offer's, so a
     field stating the cartridge brings no unit back, in a category the charter believes."""
     gun = {**_GUNS[0], "attr_3": "600 ml", "attr_3_ar": "600 ملي", "attr_1": "1 Meter"}
-    assert _charter("SIKAEGSHOP").decide(gun) == Decision(None)
+    assert _charter("SIKAEGSHOP").decide(gun) == Decision(None, category="Joints Sealing")
 
 
 def test_a_name_s_size_outside_the_list_is_refused():
@@ -251,7 +288,7 @@ def test_a_name_s_size_outside_the_list_is_refused():
     ash = {"product_name": "Sika FlyAsh® 15 KG", "product_name_ar": "سيكا فلاي اش 15 كيلو",
            "category_path": "Tools"}
     charter = _charter("SIKAEGSHOP")
-    assert charter.decide(ash) == Decision(None, "Tools")
+    assert charter.decide(ash) == Decision(None, "Tools", "Tools")
     assert charter.decide({**ash, "category_path": "Concrete additives"}).resolution.basis == "15"
 
 
@@ -264,10 +301,10 @@ def test_a_length_stated_in_prose_is_read_only_in_a_believed_category():
            "attr_1": "1 Meter", "attr_1_ar": "1 متر", "category_path": "Joints Sealing"}
     decision = charter.decide(rod)
     assert (decision.resolution.unit, decision.resolution.basis, decision.refused) == ("m", "1", None)
-    assert charter.decide({**rod, "category_path": "Tools"}) == Decision(None, "Tools")
+    assert charter.decide({**rod, "category_path": "Tools"}) == Decision(None, "Tools", "Tools")
     sealant = {"product_name": "Sika Flex 11 FC Grey 600ml", "category_path": "Tools",
                "attr_1": "6 meter for joints width 1 cm *1 cm", "attr_3": "600ml"}
-    assert charter.decide(sealant) == Decision(None, "Tools")
+    assert charter.decide(sealant) == Decision(None, "Tools", "Tools")
 
 
 def test_both_charters_load_their_gates_and_their_lists():
@@ -408,6 +445,16 @@ def test_a_row_with_no_english_path_is_judged_by_the_path_it_files():
     assert _unit(both) == ("kg", "10")
 
 
+def test_a_kg_the_old_rule_read_is_refused_under_the_arabic_path_alone():
+    """Offer 889's row where the English tree failed, so it files only its Arabic path:
+    the old rule's kg goes, and the refusal names the path the row files."""
+    arabic = "العدد والأدوات > عدد يدوية > الشواكيش والمطارق"
+    row = _hammer_row()
+    row[_AT("category_path")], row[_AT("category_path_ar")] = "", arabic
+    assert magento._apply_charter(row, _charter("MADAR")) == arabic
+    assert _unit(row) == ("", "")
+
+
 # ---- MADAR's crawl: the walk ---------------------------------------------------------
 
 # Two of MADAR's real leaves, under the uids its tree gives them, in both stores.
@@ -476,6 +523,12 @@ class _Unclassified(_Filed):
         return super().post(url, json=json, **kwargs)
 
 
+def _category_warnings(tables) -> list[str]:
+    """What a crawl warned of about where its offers are filed. The fixture's stores also
+    state no label for four attributes, which is not this file's business."""
+    return [note for table in tables for note in table.warnings if "categor" in note]
+
+
 def _prices(tables) -> dict[str, list[str]]:
     return {row[_AT("external_sku")]: row for table in tables
             if table.kind == PRODUCT_PRICES.kind for row in table.rows}
@@ -486,42 +539,137 @@ _REFUSED_ONE = ("the unit charter refused the size 1 offer states in 1 category 
 
 
 def test_a_crawl_reads_the_size_it_believes_and_counts_the_one_it_refused():
-    fetcher = _Filed([[_sized("C", "50 لتر"), _sized("S", "50 كجم")]],
-                     {"C": "NDQ=", "S": "NTc="})
+    """Offer 1214's tank is refused and 1625's bag read. An offer filed beside the tank
+    that states no size (built) gives the gate nothing to turn away, so the count stays
+    at one, and a crawl that filed every offer has nothing to warn of."""
+    fetcher = _Filed([[_sized("C", "50 لتر"), _sized("S", "50 كجم"), _simple("P")]],
+                     {"C": "NDQ=", "S": "NTc=", "P": "NDQ="})
     connector = MagentoGraphqlConnector(fetcher)
-    prices = _prices(connector.fetch(_manifest("MADAR")))
+    tables = list(connector.fetch(_manifest("MADAR")))
+    prices = _prices(tables)
     assert {sku: (_unit(row), row[_AT("category_path")]) for sku, row in prices.items()} == {
-        "SKU-C": (("", ""), _COMPRESSORS), "SKU-S": (("kg", "50"), _CEMENT)}
+        "SKU-C": (("", ""), _COMPRESSORS), "SKU-S": (("kg", "50"), _CEMENT),
+        "SKU-P": (("", ""), _COMPRESSORS)}
     assert connector.size_refusals == _REFUSED_ONE
+    assert _category_warnings(tables) == []
 
 
-@pytest.mark.parametrize("store, answer, said", [
-    ("ar", _EMPTY_TREE, "the category tree walk found no products"),
-    ("ar", ConnectionError("tree down"), "the category tree walk failed (tree down)"),
-    ("en", _EMPTY_TREE, "the English category tree named no category"),
-    ("en", ConnectionError("english down"), "the English category tree did not answer (english down)"),
+_UNFILED = "category tree walk found no products — rows carry no classification this run"
+_ARABIC_ONLY = "classification stays Arabic-only this run"
+
+
+@pytest.mark.parametrize("store, answer, said, filed", [
+    ("ar", _EMPTY_TREE, _UNFILED, ""),
+    ("ar", ConnectionError("tree down"),
+     "category tree walk failed — rows carry no classification this run: tree down", ""),
+    ("en", _EMPTY_TREE, f"english category tree named no category — {_ARABIC_ONLY}",
+     _LEAVES["NTc="][1]),
+    ("en", ConnectionError("english down"),
+     f"english category tree unavailable — {_ARABIC_ONLY}: english down", _LEAVES["NTc="][1]),
 ], ids=["arabic empty", "arabic failed", "english empty", "english failed"])
-def test_a_crawl_that_cannot_say_where_its_offers_are_filed_stops_before_its_catalogue(
-        store, answer, said):
-    """Without each offer's category every size the gate covers would be refused for the
-    run, and the believed offers would lose their units and reopen their price periods
-    because one side request failed. So it stops, as a missing weight unit does (#1848)."""
+def test_a_crawl_that_cannot_say_where_its_offers_are_filed_carries_on_and_says_so(
+        store, answer, said, filed):
+    """His answer of 2026-12-07 on #1873, «أكمل الزحف كما في main»: a tree that fails or
+    names nothing leaves the crawl going as main's did. The warning says what was lost,
+    and 1625's bag, believed where it is filed, is refused under the path its row does
+    file: none without the Arabic tree, the Arabic one without the English, which
+    MADAR's list does not name."""
     fetcher = _Unclassified([[_sized("S", "50 كجم")]], {"S": "NTc="}, store, answer)
-    with pytest.raises(GraphqlRefused,
-                       match=re.escape(f"Stopped before reading the catalogue: {said}.")):
-        list(MagentoGraphqlConnector(fetcher).fetch(_manifest("MADAR")))
-    assert not [query for query in fetcher.sent if "total_count" in query], "no page was asked"
+    connector = MagentoGraphqlConnector(fetcher)
+    tables = list(connector.fetch(_manifest("MADAR")))
+    assert connector.census_proven is True
+    assert _category_warnings(tables) == [said]
+    assert _unit(_prices(tables)["SKU-S"]) == ("", "")
+    assert connector.size_refusals == refused_sizes({filed: 1})
 
 
 def test_a_crawl_with_no_gate_carries_on_without_its_tree_as_before():
-    """The stop is the gate's: a source whose charter waits on no category still crawls
-    with no classification, and says so, rather than losing its prices."""
+    """A source whose charter waits on no category crawls with no classification, and
+    says so, as it did before #1873."""
     fetcher = _Unclassified([[_simple("A")]], {"A": "NTc="}, "ar", _EMPTY_TREE)
     connector = MagentoGraphqlConnector(fetcher)
     tables = list(connector.fetch(_magento_entry()))
     assert connector.census_proven is True
-    assert "category tree walk found no products — rows carry no classification this run" in [
-        note for table in tables for note in table.warnings]
+    assert _UNFILED in _category_warnings(tables)
+
+
+class _LeafFails(_Filed):
+    """Leaf `leaf` answers `answer` to its product listing from page `on`; before that
+    page it lists its products and says it has `on` pages."""
+
+    def __init__(self, pages, filed, leaf, answer, on=1):
+        super().__init__(pages, filed)
+        self.leaf, self.answer, self.on = leaf, answer, on
+
+    def post(self, url, json=None, **kwargs):
+        variables = (json or {}).get("variables") or {}
+        if "category_uid" in (json or {}).get("query", "") and variables["uid"] == self.leaf:
+            page = variables["currentPage"]
+            if page >= self.on:
+                return _MagentoResponse(self.answer)
+            return _MagentoResponse({"data": {"products": {
+                "items": [{"uid": uid} for uid, home in self.filed.items() if home == self.leaf],
+                "page_info": {"current_page": page, "total_pages": self.on}}}})
+        return super().post(url, json=json, **kwargs)
+
+
+_ERRORS = [{"message": "Internal server error", "extensions": {"category": "internal"}}]
+_LIFTED = {"items": [{"uid": "C"}], "page_info": {"current_page": 1, "total_pages": 1}}
+
+
+def _leaf_failed(page: int, why: str) -> str:
+    return (f"category leaf NDQ= ({_LEAVES['NDQ='][1]}) failed on page {page}: {why} — its "
+            f"products from there on are not filed under it this run")
+
+
+@pytest.mark.parametrize("answer, why", [
+    ({"errors": _ERRORS}, f"errors {_ERRORS!r}"),
+    ({"errors": _ERRORS, "data": {"products": None}}, f"errors {_ERRORS!r}"),
+    ({"errors": _ERRORS, "data": {"products": _LIFTED}}, f"errors {_ERRORS!r}"),
+    ({"data": {"products": None}}, "the answer held no product listing"),
+    ({"data": {"products": []}}, "the answer held no product listing"),
+    ({"data": None}, "the answer held no product listing"),
+    ({}, "the answer held no product listing"),
+], ids=["errors", "errors and no listing", "errors beside a listing", "null listing",
+        "a list for a listing", "null data", "nothing"])
+def test_a_leaf_that_answers_no_listing_is_named_and_the_walk_goes_on(answer, why):
+    """GraphQL answers a failed query with `errors` at HTTP 200 (built: no leaf has today).
+    Read as an empty leaf, it filed none of its products and said nothing. A listing
+    beside an error is not read either: it is not known to be the leaf's. The leaf is
+    named, 1214's tank goes unfiled, and the next leaf is still walked (#2155's gate)."""
+    fetcher = _LeafFails([[_sized("C", "50 لتر"), _sized("S", "50 كجم")]],
+                         {"C": "NDQ=", "S": "NTc="}, "NDQ=", answer)
+    connector = MagentoGraphqlConnector(fetcher)
+    tables = list(connector.fetch(_manifest("MADAR")))
+    prices = _prices(tables)
+    assert _category_warnings(tables) == [_leaf_failed(1, why)]
+    tank, bag = prices["SKU-C"], prices["SKU-S"]
+    assert (tank[_AT("category_path")], tank[_AT("category_path_ar")]) == ("", "")
+    assert (bag[_AT("category_path")], _unit(bag)) == (_CEMENT, ("kg", "50"))
+    assert connector.census_proven is True
+
+
+def test_an_empty_leaf_is_not_a_failed_one():
+    """A leaf that lists nothing answers a listing with no items, and is said nothing of."""
+    empty = {"data": {"products": {"items": [], "page_info": {"current_page": 1,
+                                                              "total_pages": 1}}}}
+    fetcher = _LeafFails([[_sized("S", "50 كجم")]], {"S": "NTc=", "C": "NDQ="}, "NDQ=", empty)
+    tables = list(MagentoGraphqlConnector(fetcher).fetch(_manifest("MADAR")))
+    assert _category_warnings(tables) == []
+
+
+def test_a_leaf_that_fails_on_a_later_page_keeps_what_its_earlier_pages_filed():
+    """Built: the leaf lists 1214's tank on page 1 and fails on page 2. The tank stays
+    filed, refused there as before, and the warning names the page it failed on."""
+    fetcher = _LeafFails([[_sized("C", "50 لتر"), _sized("S", "50 كجم")]],
+                         {"C": "NDQ=", "S": "NTc="}, "NDQ=", {"errors": _ERRORS}, on=2)
+    connector = MagentoGraphqlConnector(fetcher)
+    tables = list(connector.fetch(_manifest("MADAR")))
+    tank = _prices(tables)["SKU-C"]
+    assert _category_warnings(tables) == [
+        _leaf_failed(2, f"errors {_ERRORS!r}")]
+    assert (tank[_AT("category_path")], _unit(tank)) == (_COMPRESSORS, ("", ""))
+    assert connector.size_refusals == _REFUSED_ONE
 
 
 # ---- SIKAEGSHOP's crawl ------------------------------------------------------------
@@ -627,6 +775,50 @@ def test_a_category_the_shop_names_only_in_english_is_the_row_s_category():
     assert (row[_AT("category_path")], row[_AT("category_path_ar")]) == ("", "Joints Sealing")
     assert _unit(row) == ("ml", "600")
     assert connector.size_refusals == ""
+
+
+def _unfiled(pid: int) -> dict:
+    """874 as a listing that no longer states product_categories would hand it over."""
+    product = _sika(pid)
+    product.update(product_enname=_ASH[0], product_arname=_ASH[1])
+    return product
+
+
+def _says_no_category(tables) -> list[str]:
+    return [note for table in tables for note in table.warnings
+            if "no listed product states a category" in note]
+
+
+def test_a_gated_listing_that_files_no_product_is_named_and_the_crawl_goes_on():
+    """SIKAEGSHOP's listing files each product in product_categories. One that files none
+    is a changed shape, not an unfiled shop (built): the warning names what the first
+    product holds, each size is refused under no category, and the prices still come in
+    (#2155's gate)."""
+    connector = CustomJsonConnector(_WithPages([_unfiled(874), _unfiled(875)]))
+    tables = list(connector.fetch(_manifest("SIKAEGSHOP")))
+    priced = next(table for table in tables if table.kind == PRODUCT_PRICES.kind)
+    assert _says_no_category(tables) == [
+        f"{priced.source_url}: no listed product states a category (2 listed; "
+        "product_categories absent or empty; the first holds: is_active, price, "
+        "product_arname, product_enname, product_id, sale_price) — every size the unit "
+        "charter reads only in a believed category is refused this run"]
+    assert [_unit(row) for row in priced.rows] == [("", ""), ("", "")]
+    assert connector.size_refusals == refused_sizes({"": 2})
+
+
+def test_a_listing_that_files_one_product_is_not_named():
+    """One product filed shows the field is still where the connector reads it: here in
+    English alone, which _row files under category_path_ar."""
+    connector = CustomJsonConnector(_WithPages(
+        [_unfiled(874), _listed(875, *_ASH, "Concrete additives")]))
+    assert _says_no_category(list(connector.fetch(_manifest("SIKAEGSHOP")))) == []
+
+
+def test_a_listing_whose_charter_gates_nothing_is_not_named():
+    """A category nobody reads costs nothing when it is missing."""
+    entry = _manifest("SIKAEGSHOP").model_copy(update={"unit_charter": None})
+    connector = CustomJsonConnector(_WithPages([_unfiled(874)]))
+    assert _says_no_category(list(connector.fetch(entry))) == []
 
 
 def test_a_gun_is_not_a_refused_size():

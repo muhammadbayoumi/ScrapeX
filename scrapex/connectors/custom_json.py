@@ -351,11 +351,9 @@ def _replace_chartered_unit(row: list[str], product: dict, charter: Charter) -> 
     if not charter:
         return None
     at = PRODUCT_PRICES.columns.index
-    # The category the row files: the English name, or the one name the shop
-    # states where _row leaves category_path empty rather than repeat it.
     decision = charter.decide({**_charter_fields(product),
-                               "category_path": row[at("category_path")]
-                               or row[at("category_path_ar")]})
+                               "category_path": row[at("category_path")],
+                               "category_path_ar": row[at("category_path_ar")]})
     for column, value in _resolution_values(decision.resolution).items():
         row[at(column)] = value
     return decision.refused
@@ -417,6 +415,8 @@ class CustomJsonConnector:
         seen: set[str] = set()
         id_at = builder.header.index("external_product_id")
         sku_at = builder.header.index("external_sku")
+        filed_at = (builder.header.index("category_path"),
+                    builder.header.index("category_path_ar"))
         by_id: dict[str, list[str]] = {}
         refused: list[str] = []
         # The category each product's size was refused in, or None: the detail pass
@@ -437,6 +437,16 @@ class CustomJsonConnector:
             by_id[key] = row
 
         notes: list[str] = []
+        # A LISTING THAT FILES NO PRODUCT IS A CHANGED SHAPE, NOT AN UNFILED
+        # CATALOGUE (#2155's gate): with no `product_categories` the charter's gate
+        # refuses every size it covers. His answer of 2026-12-07 on #1873 keeps the
+        # run going, so the shape is named and the run goes on.
+        if charter.gated and rows and not any(row[at] for row in rows for at in filed_at):
+            notes.append(f"{endpoint}: no listed product states a category "
+                         f"({len(rows)} listed; product_categories absent or empty; "
+                         f"the first holds: {_shape(products[0])}) — every size the "
+                         f"unit charter reads only in a believed category is refused "
+                         f"this run")
         extra = RowBuilder(ENRICHMENT)
         detail_rows: list[list[str]] = []
 

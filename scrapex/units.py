@@ -136,6 +136,9 @@ class Decision:
 
     resolution: Resolution | None
     refused: str | None = None
+    #: The category the gate compared: the English path the row files, or the one
+    #: path a single-language tree states, where the row leaves category_path empty.
+    category: str = ""
 
 
 class Charter:
@@ -223,12 +226,15 @@ class Charter:
 
         A gated witness speaking for an offer outside the believed categories is
         refused and the next witness is asked, so a container or a sentence the
-        gate does not cover still answers (#1873). `category_path` is the field
-        the gate reads: the category the offer's row files.
+        gate does not cover still answers (#1873). The gate reads the category the
+        offer's row files: `category_path`, the English path, or `category_path_ar`
+        where a single-language tree states only that one and the connector leaves
+        category_path empty rather than repeat it.
         """
+        category = str(fields.get("category_path")
+                       or fields.get("category_path_ar") or "").strip()
         if not self or self._named_whole(fields):
-            return Decision(None)
-        category = str(fields.get("category_path") or "").strip()
+            return Decision(None, category=category)
         refused = None
         for index in range(len(self.witnesses)):
             heard = self._hear(index, fields)
@@ -237,8 +243,8 @@ class Charter:
             if self.gates[index] == "category" and not self.believes(category):
                 refused = category
                 continue
-            return Decision(heard, refused)
-        return Decision(None, refused)
+            return Decision(heard, refused, category)
+        return Decision(None, refused, category)
 
     def _named_whole(self, fields: dict[str, str | None]) -> bool:
         """Whether a field the charter names holds one of its whole-thing words."""

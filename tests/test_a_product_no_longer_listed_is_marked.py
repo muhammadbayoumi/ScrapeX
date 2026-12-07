@@ -299,8 +299,7 @@ def _ranged(uid):
 
 def _tiling(store):
     """One leaf of MADAR's real tree, in the store asked. MADAR's charter reads a size only
-    in the categories it lists, and a run whose tree names none stops before the catalogue
-    (#1873); Tiling is one it lists."""
+    in the categories it lists (#1873), and Tiling is one it lists."""
     root, leaf = (("Building Materials", "Tiling") if store
                   else ("مواد البناء ولوازم الموقع", "البلاط والسيراميك"))
     return {"data": {"categoryList": [{"children": [
@@ -909,7 +908,7 @@ def test_a_madar_run_refused_at_store_config_marks_nothing(warehouse):
 
 def test_a_madar_run_whose_english_store_failed_marks_nothing(warehouse):
     """The English names failed and the census still proved itself. The English tree
-    answers here: a run without it stops instead, the next test (#1873)."""
+    answers here; the next test takes it away too."""
     _path, conn = warehouse
     entry = _manifest("MADAR")
     _real(_MagentoFetcher([[_simple("A"), _simple("B")]]), MagentoGraphqlConnector, conn, entry)
@@ -928,9 +927,10 @@ def test_a_madar_run_whose_english_store_failed_marks_nothing(warehouse):
     assert set(_status(conn).values()) == {"active"}
 
 
-def test_a_madar_run_whose_english_tree_failed_stops_and_marks_nothing(warehouse):
+def test_a_madar_run_whose_english_tree_failed_carries_on_and_marks_nothing(warehouse):
     """MADAR's charter matches the English path, so without it every size the charter
-    lists would be refused this run: the run stops before the catalogue instead (#1873)."""
+    lists is refused this run. His answer of 2026-12-07 on #1873, «أكمل الزحف كما في
+    main»: the run carries on as main's did, its log says why, and it marks nothing."""
     path, conn = warehouse
     entry = _manifest("MADAR")
     _real(_MagentoFetcher([[_simple("A"), _simple("B")]]), MagentoGraphqlConnector, conn, entry)
@@ -941,9 +941,13 @@ def test_a_madar_run_whose_english_tree_failed_stops_and_marks_nothing(warehouse
                 raise ConnectionError("english store down")
             return super().post(url, json=json, **kwargs)
 
-    with pytest.raises(GraphqlRefused, match="English category tree did not answer"):
-        _real(_NoEnglishTree([[_simple("A")]]), MagentoGraphqlConnector, conn, entry)
+    result, connector = _real(_NoEnglishTree([[_simple("A")]]), MagentoGraphqlConnector,
+                              conn, entry)
 
+    assert connector.census_proven is True
+    assert ("english category tree unavailable — classification stays Arabic-only this "
+            "run: english store down") in result.warnings
+    assert result.ingest.status.value != "success"
     assert set(_status(conn).values()) == {"active"}
     assert _fresh(path, "SELECT COUNT(*) FROM change_event WHERE change_type = 'removed'") == [(0,)]
 

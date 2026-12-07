@@ -485,10 +485,6 @@ def _apply_charter(row: list[str], charter, product: dict | None = None) -> str 
         return None
     columns = PRODUCT_PRICES.columns
     at = columns.index
-    # The category the row files, which a gated witness waits on: the English path,
-    # or the one path a single-language tree states (_product_rows then leaves
-    # category_path empty rather than repeat it).
-    category = row[at("category_path")] or row[at("category_path_ar")]
     decision = charter.decide({
         "weight": row[at("weight")],
         "weight_unit": row[at("weight_unit")],
@@ -507,7 +503,8 @@ def _apply_charter(row: list[str], charter, product: dict | None = None) -> str 
         # charter decides whether to believe it, and madar's asks the weight to
         # agree first.
         "description_ar": _description_ar(product),
-        "category_path": category,
+        "category_path": row[at("category_path")],
+        "category_path_ar": row[at("category_path_ar")],
     })
     resolution = decision.resolution
     refused = decision.refused
@@ -517,8 +514,8 @@ def _apply_charter(row: list[str], charter, product: dict | None = None) -> str 
         # where the weight agrees. A name is a size the gate covers, so outside a
         # believed category that kg is refused with the rest rather than kept
         # (#1873). Inside one it stands, as 1640's 25 kg does.
-        if refused is None and row[at("unit")] and not charter.believes(category):
-            refused = category
+        if refused is None and row[at("unit")] and not charter.believes(decision.category):
+            refused = decision.category
         if refused is not None:
             row[at("unit")] = ""
             row[at("basis_quantity")] = ""
@@ -533,14 +530,6 @@ def _apply_charter(row: list[str], charter, product: dict | None = None) -> str 
     row[at("unit_basis_provenance")] = resolution.provenance
     row[at("unit_basis_witness")] = resolution.witness
     return refused
-
-
-def _unclassifiable(why: str, endpoint: str) -> GraphqlRefused:
-    """The stop for a crawl whose unit charter waits on a category it cannot read."""
-    return GraphqlRefused(
-        f"Stopped before reading the catalogue: {why}. This source's unit charter reads "
-        f"a stated size only in the categories it lists, so every such size would be "
-        f"refused for this run ({endpoint})")
 
 
 
@@ -600,16 +589,17 @@ class MagentoGraphqlConnector:
             endpoint, notes,
             required=any(confirm and confirm["unit_field"] == "weight_unit"
                          for confirm in (charter.confirms if charter else ())))
-        # REQUIRED WHERE THE CHARTER GATES ON CATEGORY, for the reason the weight
-        # unit is: without each product's category every size a gated witness
-        # reads would be refused, and the believed offers would lose their units
-        # and reopen their price periods because one side request failed (#1873).
-        ctx["paths"] = self._category_map(endpoint, source, notes, required=charter.gated)
+        # NOT REQUIRED, by his answer of 2026-12-07 on #1873 («أكمل الزحف كما في
+        # main»): a tree that fails or names nothing leaves the run going, as on
+        # main, with the warning its reader appends naming the failure. Every size
+        # a gated witness reads is then refused for the run, and size_refusals
+        # counts them.
+        ctx["paths"] = self._category_map(endpoint, source, notes)
         # The SAME tree, read in English: leaf uids are store-independent, so
         # one extra categoryList query relabels every path the walk already
         # found — no second product listing, no second crawl (owner's standing
         # bilingual rule).
-        ctx["paths_en"] = self._category_labels(endpoint, notes, required=charter.gated)
+        ctx["paths_en"] = self._category_labels(endpoint, notes)
         wants_enrichment = any(spec.kind == ExtractKind.ENRICHMENT
                                for spec in source.extract)
         english = self._english_names(endpoint, notes,
@@ -1010,11 +1000,8 @@ class MagentoGraphqlConnector:
         return {"names": names, "axis_labels": axis_labels,
                 "axis_values": axis_values, "details": details, "ok": True}
 
-    def _category_labels(self, endpoint: str, notes: list, required: bool = False) -> dict:
-        """leaf uid -> English path, from the en_SA tree. {} when unavailable.
-
-        `required` stops the run instead, before the catalogue is read: a charter
-        gated on category matches these paths (#1873)."""
+    def _category_labels(self, endpoint: str, notes: list) -> dict:
+        """leaf uid -> English path, from the en_SA tree. {} when unavailable."""
         labels: dict[str, str] = {}
         try:
             answer = (self._fetcher.post(endpoint, json={"query": _TREE_QUERY},
@@ -1038,17 +1025,18 @@ class MagentoGraphqlConnector:
         except CrawlBlocked:
             raise
         except Exception as exc:
-            if required:
-                raise _unclassifiable(f"the English category tree did not answer ({exc})",
-                                      endpoint) from exc
             notes.append(f"english category tree unavailable — classification "
                          f"stays Arabic-only this run: {exc}")
-        if required and not labels:
-            raise _unclassifiable("the English category tree named no category", endpoint)
+            return labels
+        # An answer that names no category is the same loss, and is said the same
+        # way rather than read as a store with no English names (#2155's gate).
+        if not labels:
+            notes.append("english category tree named no category — classification "
+                         "stays Arabic-only this run")
         return labels
 
-    def _category_map(self, endpoint: str, source: SourceEntry, notes: list[str],
-                      required: bool = False) -> dict[str, tuple[str, str]]:
+    def _category_map(self, endpoint: str, source: SourceEntry,
+                      notes: list[str]) -> dict[str, tuple[str, str]]:
         """product uid -> (category_path, leaf uid), from walking the tree.
 
         The walk KNOWS each leaf's full path, so the per-leaf query fetches
@@ -1056,8 +1044,7 @@ class MagentoGraphqlConnector:
         DEEPEST home. When the manifest targets categories (spec.categories),
         only those subtrees are walked — the owner's targeted mode for free.
         Any failure here degrades to no classification WITH a note, never to a
-        lost price crawl — unless `required`, where a charter gated on category
-        would refuse every size without it, and the run stops instead (#1873).
+        lost price crawl.
         """
         wanted: set[str] = set()
         for spec in source.extract:
@@ -1102,8 +1089,24 @@ class MagentoGraphqlConnector:
                     body = {"query": _LEAF_PRODUCTS_QUERY,
                             "variables": {"uid": uid, "pageSize": PAGE_SIZE,
                                           "currentPage": page}}
-                    listing = (((self._fetcher.post(endpoint, json=body).json() or {})
-                                .get("data") or {}).get("products")) or {}
+                    said = self._fetcher.post(endpoint, json=body).json() or {}
+                    listing = (said.get("data") or {}).get("products")
+                    # A LEAF THAT ANSWERS NO LISTING IS NOT AN EMPTY LEAF (#2155's
+                    # gate). GraphQL reports a failed query as `errors` beside HTTP
+                    # 200, and read as empty it filed none of the leaf's products
+                    # with no word anywhere. A listing beside an error is not read
+                    # either: it is not known to be the leaf's. His answer of
+                    # 2026-12-07 on #1873 keeps the run going, so the leaf is named
+                    # and the walk goes on.
+                    errors = said.get("errors")
+                    if errors or not isinstance(listing, dict):
+                        why = (f"errors {errors!r:.200}" if errors
+                               else "the answer held no product listing")
+                        notes.append(
+                            f"category leaf {uid} ({path}) failed on page {page}: "
+                            f"{why} — its products from there on are not filed "
+                            f"under it this run")
+                        break
                     for item in listing.get("items") or []:
                         puid = str(item.get("uid") or "")
                         if puid and _depth(path) > _depth(paths.get(puid, ("", ""))[0]):
@@ -1118,15 +1121,10 @@ class MagentoGraphqlConnector:
         except CrawlBlocked:
             raise
         except Exception as exc:
-            if required:
-                raise _unclassifiable(f"the category tree walk failed ({exc})",
-                                      endpoint) from exc
             notes.append(f"category tree walk failed — rows carry no "
                          f"classification this run: {exc}")
             return {}
         if not paths:
-            if required:
-                raise _unclassifiable("the category tree walk found no products", endpoint)
             notes.append("category tree walk found no products — rows carry "
                          "no classification this run")
         return paths
