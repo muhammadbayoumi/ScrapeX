@@ -501,6 +501,12 @@ class UnitWitness(BaseModel):
     # «يسعر بالطن» too, in a line about contractors, and its price is per sheet;
     # its weight field says which reading is true.
     confirm: UnitConfirm | None = None
+    # "category": this witness is heard only for an offer filed in one of the
+    # charter's `believed_categories`, the categories whose goods are sold by the
+    # size the site states (#1873). Outside them a hoist's «2 طن» is its capacity
+    # and a hammer's «1500 جم» its head, so the size is refused, never read as
+    # what the price buys.
+    gate: Literal["", "category"] = ""
 
     @model_validator(mode="after")
     def _sold_by_names_what_it_reads(self) -> UnitWitness:
@@ -515,6 +521,21 @@ class UnitWitness(BaseModel):
         if self.shape != "sold_by" and (self.phrases or self.units or self.confirm):
             raise ValueError("phrases, units and confirm belong to a sold_by witness")
         return self
+
+
+class UnitNamedWhole(BaseModel):
+    """Words that, named in one of `fields`, mean the price buys the whole thing.
+
+    SIKAEGSHOP files two dispensing guns among the sealants they dispense, and
+    their names state the 600 ml cartridge each takes. His ruling of 2026-12-05
+    (#1873) excepts the word, so a gun reads no unit at all: its price is the
+    price of the gun. Matched as a whole word, never inside another.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    fields: list[str] = Field(min_length=1)
+    words: list[str] = Field(min_length=1)
 
 
 class UnitCorroborator(BaseModel):
@@ -567,6 +588,26 @@ class UnitCharter(BaseModel):
     # It is NOT what rejects a size like 1-1/2" — the reader requires letters
     # on both sides of the slash, so a fraction never reaches this list.
     containers: dict[str, list[str]] = {}
+    # The whole category paths, as the offer's row files them, whose goods are
+    # sold by the size the site states. A witness with `gate: category` is heard
+    # only here, and a category the site adds later reads no size until it is
+    # listed (#1873, his option (a) of 2026-12-05). Never a prefix: a parent path
+    # believes nothing filed under it.
+    believed_categories: list[str] = []
+    no_unit_when_named: UnitNamedWhole | None = None
+
+    @model_validator(mode="after")
+    def _a_category_gate_has_a_list(self) -> UnitCharter:
+        """A gate with no list refuses every size, and a list no witness is gated
+        on believes nothing: either is a rule that reads like one and is not."""
+        gated = any(witness.gate == "category" for witness in self.witnesses)
+        if gated and not self.believed_categories:
+            raise ValueError("a witness gated on category needs believed_categories; "
+                             "without them it refuses every size it reads")
+        if self.believed_categories and not gated:
+            raise ValueError("believed_categories gate nothing: no witness says "
+                             "gate: category")
+        return self
 
     @model_validator(mode="after")
     def _a_sold_by_witness_can_fire(self) -> UnitCharter:

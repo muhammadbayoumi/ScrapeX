@@ -28,6 +28,13 @@ def _source(key: str) -> dict:
     return next(s for s in manifest["sources"] if s.get("source_key") == key)
 
 
+# A size is heard only in a category its charter believes (#1873), and these tests are
+# about the reading itself: each real offer is filed where its shop files it, and each
+# built text in a category SIKAEGSHOP's charter believes. Unfiled, the gate would refuse
+# them all, and every test expecting no unit would pass for the wrong reason.
+_BELIEVED = "Joints Sealing"
+
+
 def test_madars_nails_are_not_32_grams_of_their_model_code():
     """Offer 18774, «مسامير مسدس تثبيت جرادو - 100 حبة». Its only option is the
     model, «SPX32G20», in both languages, and nothing else on the row states a
@@ -42,6 +49,7 @@ def test_madars_nails_are_not_32_grams_of_their_model_code():
         "weight_unit": "kgs",
         "spec_size": "",
         "description_ar": "مسامير مسدس تثبيت جرادو - 100 حبة: لتثبيت المسامير في الخرسانة",
+        "category_path": "Tools & Hardware > Hardware & Fasteners > Nails Screws & Fasteners",
     })
 
     assert resolution is None
@@ -60,10 +68,11 @@ def test_sikaflex_4l5_reads_its_600_ml_from_the_next_witness():
         "attr_1": "6 meter for joints width 1 cm *1 cm",
         "attr_1_ar": "6 متر للخرطوشه في حاله عرض الفاصل سم في سم",
         "weight": "1.5",
+        "category_path": "Joints Sealing",
     })
 
     assert (resolution.unit, resolution.basis) == ("ml", "600")
-    assert resolution.witness == "attr_3@en/v1: 600 ml"
+    assert resolution.witness == "attr_3@en/v2: 600 ml"
 
 
 @pytest.mark.parametrize("text", [
@@ -76,7 +85,8 @@ def test_each_rule_refuses_its_own_case(text):
     """Each case is refused by one rule alone. «SPX32G» needs the letter and the digit
     both: refusing «32G» for its X would otherwise leave «2G» to be read one
     character later."""
-    assert charter_for(_source("SIKAEGSHOP")).resolve({"product_name": text}) is None
+    assert charter_for(_source("SIKAEGSHOP")).resolve(
+        {"product_name": text, "category_path": _BELIEVED}) is None
 
 
 @pytest.mark.parametrize("text,unit,basis", [
@@ -93,7 +103,8 @@ def test_each_rule_refuses_its_own_case(text):
 def test_a_quantity_with_a_space_or_punctuation_around_it_is_still_read(text, unit, basis):
     """The readings the rules must keep. A unit glued to its own number is not a code
     («20KG», «600ملي»), and a hyphen or a bracket is punctuation, not a letter."""
-    resolution = charter_for(_source("SIKAEGSHOP")).resolve({"product_name": text})
+    resolution = charter_for(_source("SIKAEGSHOP")).resolve(
+        {"product_name": text, "category_path": _BELIEVED})
 
     assert (resolution.unit, resolution.basis) == (unit, basis)
 
@@ -105,6 +116,7 @@ def test_a_corroborated_reading_beside_a_model_token_still_reads_the_pack():
     resolution = charter_for(_source("SIKAEGSHOP")).resolve({
         "product_name": "Sikament 163M ® 20 kg",
         "weight": "20",
+        "category_path": "Concrete additives",
     })
 
     assert (resolution.unit, resolution.basis) == ("kg", "20")

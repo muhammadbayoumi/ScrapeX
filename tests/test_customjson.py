@@ -725,7 +725,7 @@ def test_sikas_charter_lets_the_name_settle_the_same_conflict():
     assert row["selling_unit_raw"] == "20 KG"
     assert row["selling_unit_raw_lang"] == "en"
     assert row["unit_basis_provenance"] == "stated_in_name"
-    assert row["unit_basis_witness"] == "product_name@en/v1: 20 KG"
+    assert row["unit_basis_witness"] == "product_name@en/v2: 20 KG"
 
 
 def test_sikas_weight_disambiguates_a_model_token_from_the_pack_size():
@@ -736,7 +736,7 @@ def test_sikas_weight_disambiguates_a_model_token_from_the_pack_size():
     row = RowView(PRODUCT_PRICES, table.header).as_dict(table.rows[0])
 
     assert (row["unit"], row["basis_quantity"]) == ("kg", "20")
-    assert row["unit_basis_witness"] == "product_name@en/v1: 20 kg"
+    assert row["unit_basis_witness"] == "product_name@en/v2: 20 kg"
 
 
 def test_sikas_detail_witness_can_replace_a_dimension_in_the_name():
@@ -750,7 +750,7 @@ def test_sikas_detail_witness_can_replace_a_dimension_in_the_name():
     assert (row["unit"], row["basis_quantity"]) == ("m", "1")
     assert row["selling_unit_raw"] == "1 Meter"
     assert row["unit_basis_provenance"] == "stated_in_prose"
-    assert row["unit_basis_witness"] == "attr_1@en/v1: 1 Meter"
+    assert row["unit_basis_witness"] == "attr_1@en/v2: 1 Meter"
 
 
 # ---- error paths (T3): one product's detail is never the whole crawl ---------
