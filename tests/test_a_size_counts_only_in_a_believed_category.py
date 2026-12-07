@@ -104,8 +104,8 @@ def test_a_size_stated_outside_the_list_is_not_what_the_price_buys(offer):
 
 
 @pytest.mark.parametrize("offer, read", [
-    (_BAG, ("kg", "50", "spec_size@und/v3: 50 كجم")),
-    (_GROUT, ("kg", "10", "variant_axes_ar@ar/v3: 10 كجم")),
+    (_BAG, ("kg", "50", "spec_size@und/v4: 50 كجم")),
+    (_GROUT, ("kg", "10", "variant_axes_ar@ar/v4: 10 كجم")),
 ], ids=["1625", "1715"])
 def test_a_size_stated_inside_the_list_is_read(offer, read):
     decision = _charter("MADAR").decide(offer)
@@ -196,7 +196,7 @@ def test_a_refused_size_lets_the_sentence_answer_and_is_still_counted():
     rebar = {**_HOIST, "category_path": steel, "description_ar": _REBAR_SENTENCE,
              "weight": "1000"}
     decision = _charter("MADAR").decide(rebar)
-    assert decision.resolution.witness == "description_ar@ar/v3: يباع بالطن (with weight 1000 kgs)"
+    assert decision.resolution.witness == "description_ar@ar/v4: يباع بالطن (with weight 1000 kgs)"
     assert decision.refused == steel
 
 
@@ -204,7 +204,7 @@ def test_a_container_the_shop_names_is_read_in_any_category():
     """Offer 711's box, filed where no size is believed (built): the price buys the box
     wherever it is filed, so the gate does not cover a container (#1829)."""
     decision = _charter("MADAR").decide({**_BOX, "category_path": _LIFTING})
-    assert decision.resolution.witness == "variant_axes@en/v3: 1000 Pcs/Box"
+    assert decision.resolution.witness == "variant_axes@en/v4: 1000 Pcs/Box"
     assert decision.refused is None
 
 
@@ -219,7 +219,7 @@ def test_madar_reads_a_size_beside_the_word_gun():
 def test_a_charter_with_no_gate_reads_every_size_as_before():
     """Nothing moves for a charter that lists no categories: the hammer's head reads 5 kg,
     as it did before #1873."""
-    assert _ungated("MADAR").decide(_HAMMER).resolution.witness == "variant_axes_ar@ar/v3: 5 كجم"
+    assert _ungated("MADAR").decide(_HAMMER).resolution.witness == "variant_axes_ar@ar/v4: 5 كجم"
 
 
 # ---- SIKAEGSHOP's charter -----------------------------------------------------------
@@ -309,7 +309,7 @@ def test_a_length_stated_in_prose_is_read_only_in_a_believed_category():
 
 def test_both_charters_load_their_gates_and_their_lists():
     madar, sika = _charter("MADAR"), _charter("SIKAEGSHOP")
-    assert (madar.version, madar.gates) == (3, ("", "", "category", "category", "category", ""))
+    assert (madar.version, madar.gates) == (4, ("", "") + ("category",) * 5 + ("",))
     assert (sika.version, sika.gates) == (2, ("category",) * 6)
     assert (len(madar.believed), len(sika.believed)) == (22, 15)
     assert (madar.gated, sika.gated, _ungated("MADAR").gated) == (True, True, False)
@@ -475,9 +475,11 @@ def _branch(uid: str, path: str) -> dict:
 
 
 def _sized(uid: str, size: str) -> dict:
-    """A product whose Specifications panel states `size`, as 1214's and 1625's do."""
+    """A product whose Specifications panel states `size`, as 1214's and 1625's do, and
+    which weighs 50 as both do: a size its own weight contradicts reads no unit (#2134)."""
     product = _simple(uid)
     product["custom_attributesV2"] = {"items": [{"code": "size", "value": size}]}
+    product["weight"] = 50
     return product
 
 
