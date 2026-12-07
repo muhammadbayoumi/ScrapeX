@@ -100,7 +100,8 @@ def test_the_offer_route_serves_the_card_byte_for_byte(client, db_path):
 
     assert response.status_code == 200
     assert response.content == _as_served(card)
-    assert list(card) == ["offer", "periods", "observations", "changes", "details"]
+    assert list(card) == ["offer", "periods", "observations", "observations_total",
+                          "changes", "details"]
     # NOT VACUOUS: two prices, so the story has a history and a change to compare.
     assert len(card["observations"]) == 2 and card["changes"], card
 

@@ -118,15 +118,55 @@ def visible_columns(conn: sqlite3.Connection, source_key: str,
             if not f["is_hidden"]]
 
 
+# WHERE EACH COLUMN HE SENT TO THE CARD SITS THERE (#1835, his rulings of 2026-10-26).
+# One list for every price table: a source fills more of it or less, never different
+# columns. Choose Columns can still put any of them back. The export of what is shown
+# leaves out each one still on the card, and the full export does not change (his answer
+# of 2026-12-06, on #1828). That full export prints four of these columns: price_trade,
+# price_min, price_max and observations. The minimum, the step and the stock count are in
+# no export; the first two are read only into the price basis (#2151). A dataset's field
+# that shares one of these names is only a field.
+COLUMNS_ON_THE_CARD: dict[str, str] = {
+    "minimum_quantity": "Store",
+    "quantity_increment": "Store",
+    "stock_quantity": "Store",
+    "price_trade": "Store",
+    "price_min": "History",
+    "price_max": "History",
+    "observations": "History",
+}
+
+# Beside the promoted details and axes, so no second table is needed. A column key can
+# equal an attribute code (`stock_quantity` is both on SIKAEGSHOP), hence the prefix.
+COLUMN_PREFIX = "column:"
+
+
+def columns_on_the_card(conn: sqlite3.Connection, source_key: str) -> set[str]:
+    """The agreed card columns he has not put back in the table."""
+    chosen = promoted_attributes(conn, source_key)
+    return {key for key in COLUMNS_ON_THE_CARD if COLUMN_PREFIX + key not in chosen}
+
+
+def with_card_columns(conn: sqlite3.Connection, source_key: str,
+                      rows: list[dict]) -> list[dict]:
+    """The chooser's list, each card column in the Details zone until he moves it.
+
+    For a price table's list only. Marked here and never stored, because a card column's
+    place is its promotion (set_visibility); apply_schema reads the same promotions."""
+    on_card = columns_on_the_card(conn, source_key)
+    return [{**row, "is_hidden": row["is_hidden"] or row["field_key"] in on_card}
+            for row in rows]
+
+
 def hidden_columns(conn: sqlite3.Connection, source_key: str) -> set[str]:
-    """Only the keys the owner EXPLICITLY hid.
+    """The keys the owner EXPLICITLY hid, and the card columns he has not put back.
 
     The complement of visible_columns for a different question: a column that
     was never registered was never hidden, and must default to SHOWN. Deriving
     "wanted" from the registered-visible list silently suppressed every column
     added after a source's view was first seeded — brand, category and the
     discount arrived in the payload rows and never in the column list."""
-    return {r["field_key"] for r in conn.execute(
+    return columns_on_the_card(conn, source_key) | {r["field_key"] for r in conn.execute(
         "SELECT field_key FROM dataset_field WHERE source_key = ? AND is_hidden = 1",
         (source_key,))}
 
@@ -202,9 +242,20 @@ def set_display_name(conn: sqlite3.Connection, source_key: str, field_key: str,
 
 
 def set_visibility(conn: sqlite3.Connection, source_key: str, field_key: str,
-                   hidden: bool) -> bool:
+                   hidden: bool, *, price_table: bool = True) -> bool:
     """Hide/show a column. This is a VIEW operation — the column keeps receiving
-    updates while hidden, which is exactly why it is not a delete."""
+    updates while hidden, which is exactly why it is not a delete.
+
+    `price_table` is False for a dataset. Its field can share a card column's name,
+    since `extract/html_table.py` keys a scraped «Stock quantity» heading
+    `stock_quantity`, and it hides like any other field."""
+    if price_table and field_key in COLUMNS_ON_THE_CARD:
+        # A card column's place is its promotion alone. Hiding it sends it back to the
+        # card, which the export of what is shown leaves out (apply_schema), so is_hidden
+        # stays 0 both ways: writing both made a move to the table and back a different
+        # stored state from never moving it (#1828's round-3 review).
+        set_promotion(conn, source_key, COLUMN_PREFIX + field_key, not hidden)
+        hidden = False
     cur = conn.execute(
         "UPDATE dataset_field SET is_hidden = ? WHERE source_key = ? AND field_key = ?",
         (1 if hidden else 0, source_key, field_key))
@@ -242,6 +293,9 @@ def reset_view(conn: sqlite3.Connection, source_key: str) -> None:
         "UPDATE dataset_field SET display_name = NULL, is_hidden = 0, "
         "display_order = dataset_field_id, arranged_at = NULL "
         "WHERE source_key = ?", (source_key,))
+    conn.execute(
+        "DELETE FROM source_attribute_promotion WHERE source_key = ? AND attribute_code LIKE ?",
+        (source_key, COLUMN_PREFIX + "%"))
 
 
 # ---- saved views -------------------------------------------------------------
@@ -290,7 +344,13 @@ def apply_schema(conn: sqlite3.Connection, source_key: str, header: list[str],
     if schema == ORIGINAL_SCHEMA:
         return header, rows
 
-    keep = [c for c in visible_columns(conn, source_key, header) if c in header]
+    # WHAT IS SHOWN, SO NOT WHAT IS STILL ON THE CARD (his answer of 2026-12-06, on
+    # #1828). A card column's place is its promotion rather than is_hidden, so
+    # visible_columns alone keeps it. Only a price table reaches this line:
+    # workbook_tables returns a dataset's tab before projecting anything.
+    on_card = columns_on_the_card(conn, source_key)
+    keep = [c for c in visible_columns(conn, source_key, header)
+            if c in header and c not in on_card]
     labels = {f["field_key"]: f["label"]
               for f in fields_as_seeded(conn, source_key, header)}
     index = [header.index(c) for c in keep]
@@ -313,7 +373,8 @@ AXIS_PREFIX = "axis:"
 
 
 def promotable_axes(conn: sqlite3.Connection, source_key: str) -> list[dict]:
-    """Every variation axis this source publishes, with how many products carry it.
+    """Every variation axis a tick can make a column of the export, with how many
+    listed products carry it.
 
     An axis is what the SHOP varies a product by — a 20mm blade against a 30mm
     one. Until now every axis became a main-table column the moment it was
@@ -323,23 +384,34 @@ def promotable_axes(conn: sqlite3.Connection, source_key: str) -> list[dict]:
 
     Counted per PRODUCT rather than per variant, so the number means the same
     thing as the attribute counts beside it in the chooser.
+
+    ONLY WHERE A TICK PRINTS IT (#1828). What an axis promotion changes is the
+    export's to decide, so this asks the export rather than restating it: the rows
+    it prints (`reports._LATEST_PER_OFFER`), the axes it prints for each
+    (`reports.printed_axes`, English whenever a variant has any), and the names it
+    prints whether promoted or not (`reports._filter_groups`, every site filter
+    and promoted detail). Reading both languages from every variant offered 71 of
+    181 axes on his warehouse whose tick changed nothing: 14 names a site filter
+    already prints, and 57 Arabic names. 56 of these are twins, such as «المقاس»
+    beside «Size». The 57th is HEIDELBERG_EG's quantity tier «الكمية», which no
+    English axis carries; `variant_ar` prints it (#2125).
     """
-    rows = conn.execute(
-        "SELECT sv.variant_axes, sv.variant_axes_ar, sp.source_product_id "
-        "FROM source_variant sv "
-        "JOIN source_product sp ON sp.source_product_id = sv.source_product_id "
-        "JOIN source_site ss ON ss.source_id = sp.source_id "
-        "WHERE ss.source_key = ? AND sv.status = 'active' AND sp.status = 'active'",
-        (source_key,)).fetchall()
+    from . import reports
+
+    already = reports._filter_groups(conn, source_key)
     seen: dict[str, set] = {}
-    for axes_en, axes_ar, product in rows:
-        for blob in (axes_en, axes_ar):
-            try:
-                parsed = json.loads(blob or "{}") or {}
-            except (TypeError, ValueError):
+    for product, status, axes_en, axes_ar in conn.execute(
+            "SELECT DISTINCT sp.source_product_id, sp.status, sv.variant_axes, "
+            "       sv.variant_axes_ar " + reports._LATEST_PER_OFFER,
+            (source_key,)):
+        for name in reports.printed_axes(axes_en, axes_ar):
+            if name in already:
                 continue
-            for name in parsed:
-                seen.setdefault(name, set()).add(product)
+            products = seen.setdefault(name, set())
+            # Counted over the products the shop lists, as `of_products` is: one it
+            # no longer lists keeps its row in the export, not a place in the count.
+            if status == "active":
+                products.add(product)
     total = conn.execute(
         "SELECT COUNT(*) FROM source_product sp "
         "JOIN source_site ss ON ss.source_id = sp.source_id "
@@ -393,7 +465,7 @@ def promotable_attributes(conn: sqlite3.Connection, source_key: str) -> list[dic
                 # Two different reasons a detail is a column, and the owner
                 # should tell them apart: the site said so, or he did.
                 "by_the_site": bool(r[5]), "promoted": r[0] in chosen,
-                "is_column": bool(r[5]) or r[0] in chosen, "kind": "detail"}
+                "is_column": r[0] in chosen, "kind": "detail"}
                for r in rows
                # A code that covers exactly ONE product is that product's own
                # row, not a KIND of fact — sika publishes 535 image_N and 202
@@ -402,7 +474,10 @@ def promotable_attributes(conn: sqlite3.Connection, source_key: str) -> list[dic
                # value, and 760 of them is a chooser nobody can read. Anything
                # already a column stays listed whatever its coverage, so a
                # choice can always be undone.
-               if r[4] > 1 or bool(r[5]) or r[0] in chosen]
+               if (r[4] > 1 or bool(r[5]) or r[0] in chosen)
+               # A detail that is a card column's own fact (SIKA's stock_quantity)
+               # is already listed as that column, so it is not offered twice.
+               and (r[0] not in COLUMNS_ON_THE_CARD or r[0] in chosen)]
     # The axes ride the same list, so the panel that already reads it gains
     # them without a second endpoint — and the owner sees details and axes in
     # one place, ranked by how much of his data each actually fills.
