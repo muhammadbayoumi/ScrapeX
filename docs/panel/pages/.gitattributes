@@ -1,0 +1,4 @@
+# Pages kept from claude.ai artifacts stay the files that were published, byte for byte.
+# Under the root rule "* text=auto", git would store the one page with CRLF endings with LF,
+# and a Windows checkout would turn every LF into CRLF.
+* -text
