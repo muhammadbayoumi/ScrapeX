@@ -163,10 +163,15 @@ class Charter:
         self.shapes = tuple(w.get("shape", "quantity") for w in block.get("witnesses", ()))
         self.unit_fields = tuple(w.get("unit_field", "") for w in block.get("witnesses", ()))
         # A "sold_by" witness's own words, the units they may name, and the
-        # statement another field must make before the sentence counts.
+        # statement another field must make before the sentence counts. A
+        # "quantity" witness may name its units too, to read fewer than the pack
+        # admits: madar's product name is read for kilograms only (#2134).
         self.phrases = tuple(tuple(w.get("phrases") or ()) for w in block.get("witnesses", ()))
-        self.sold_units = tuple(tuple(w.get("units") or ()) for w in block.get("witnesses", ()))
+        self.witness_units = tuple(tuple(w.get("units") or ()) for w in block.get("witnesses", ()))
         self.confirms = tuple(w.get("confirm") for w in block.get("witnesses", ()))
+        # The statement in another field that silences a "quantity" witness where
+        # the two disagree (#2134).
+        self.refuters = tuple(w.get("refuted_by") for w in block.get("witnesses", ()))
         # Which words name a CONTAINER on this site, and what each canonicalises
         # to. The canonicalising IS the point: a site that writes «صندوق» on the
         # Arabic axis and "box" on the English one would otherwise carry two
@@ -295,7 +300,7 @@ class Charter:
                 content_quantity=count, content_unit=content_unit)
 
         if shape == "sold_by":
-            found = self._read_sold_by(text, self.phrases[index], self.sold_units[index])
+            found = self._read_sold_by(text, self.phrases[index], self.witness_units[index])
             if found is None:
                 return None
             unit, literal = found
@@ -310,10 +315,12 @@ class Charter:
         if not text:
             return None
         corroborators = [fields.get(name) for name in self.corroborators]
-        found = self._read(str(text), corroborators)
+        found = self._read(str(text), corroborators, self.witness_units[index])
         if found is None:
             return None
         quantity, unit, literal = found
+        if self._refuted(self.refuters[index], quantity, unit, fields):
+            return None
         return Resolution(
             unit=unit,
             quantity=quantity,
@@ -409,7 +416,34 @@ class Charter:
             return None
         return f" (with {confirm['field']} {value} {word})"
 
-    def _read(self, text: str, corroborators=()) -> tuple[float, str, str] | None:
+    @staticmethod
+    def _refuted(refute: dict | None, quantity: float, unit: str, fields: dict) -> bool:
+        """Whether another field of the row states this reading's unit, and a quantity
+        more than `beyond_pct` per cent of the reading away from it.
+
+        madar's grout pair states «20 Kg» in its size field and weighs 25, and his
+        answer of 2026-12-06 was no unit at all (#2134): the shop disagreeing with
+        itself reads nothing, as «يباع بالطن» does where the weight says otherwise.
+        Two statements are compared, so a field that states nothing, a weight of zero
+        or one in another unit refutes nothing, and the reading stands.
+        """
+        if not refute or unit != refute["unit"]:
+            return False
+        word = str(fields.get(refute["unit_field"]) or "").strip().lower()
+        if _WORD_TO_UNIT.get(word) != unit:
+            return False
+        try:
+            stated = float(str(fields.get(refute["field"])).replace(",", "."))
+        except (TypeError, ValueError):
+            return False
+        if stated <= 0:
+            return False
+        # Exactly the bound is no disagreement. The 1e-9 absorbs binary rounding:
+        # 0.303 - 0.3 is 0.0030000000000000027, a hair over 1% of 0.3.
+        return abs(stated - quantity) - quantity * float(refute["beyond_pct"]) / 100 > 1e-9
+
+    def _read(self, text: str, corroborators=(),
+              units: tuple[str, ...] = ()) -> tuple[float, str, str] | None:
         """The first pack-scale quantity, unless a corroborator disambiguates.
 
         "Sika Fiber Polypropylene 18mm ® 900 gm" is the shape that defeats a
@@ -421,11 +455,16 @@ class Charter:
         Nothing here ranks or scores. The site's own words are read in the
         order the site wrote them, and only the words it declared can be a
         unit are eligible.
+
+        `units`, where the witness names them, narrows the pack: a word of
+        another unit is not read at all, so «140جم/م²» in a name read for
+        kilograms says nothing rather than standing in for a weight (#2134).
         """
+        scale = units or self.pack
         cleaned = unicodedata.normalize("NFKC", text).translate(_ARABIC_DIGITS)
         if self.dimension:
             cleaned = self._pattern_for(self.dimension).sub(" ", cleaned)
-        matches = list(self._pattern_for(self.pack).finditer(cleaned))
+        matches = list(self._pattern_for(scale).finditer(cleaned))
         if not matches:
             return None
         candidates = []
@@ -433,7 +472,7 @@ class Charter:
             number = float(match.group(1).replace(",", "."))
             word = match.group(2).lower()
             unit = _WORD_TO_UNIT.get(word)
-            if unit is not None and unit in self.pack:
+            if unit is not None and unit in scale and unit in self.pack:
                 candidates.append((number, unit, match.group(0).strip()))
         if not candidates:
             return None

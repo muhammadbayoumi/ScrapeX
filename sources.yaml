@@ -107,11 +107,13 @@ sources:
     # platform's declared weight+weight_unit, 52 from an option value that
     # names a container, 5 stay silent. Today 92 carry a unit, all kg.
     #
-    # Version 2 (2026-10-27) adds witness 6, the shop's «يباع بالطن».
-    # Version 3 (2026-12-06) hears witnesses 3, 4 and 5 only in the categories
-    # below, the believed_categories (#1873).
+    # Version 2 (2026-10-27) adds the shop's «يباع بالطن», witness 8 today.
+    # Version 3 (2026-12-06) hears the axes' quantities and the size field only in
+    # the categories below, the believed_categories (#1873).
+    # Version 4 (2026-12-07) reads the product name's kilograms above the size
+    # field, and refuses a size the shop's weight contradicts (#2134).
     unit_charter:
-      version: 3
+      version: 4
       witnesses:
         # 1. The shop naming a CONTAINER and what is in it: «4 كجم/صندوق»,
         #    "1000 Pcs/Box". First, because it is richer — it says what the
@@ -179,14 +181,38 @@ sources:
         #    «Size: 1 Ton» does resolve, to one tonne, because tonne is on the
         #    pack list and a tonne of steel is a thing this shop sells.
         #
-        #    GATED ON THE CATEGORY, as witness 5 is (#1873). The same axis states a
-        #    hoist's «2 طن», a hammer's «1500 جم» and a compressor's «50 لتر», and
-        #    none of them is what the price buys: they are heard only in the
-        #    believed_categories below.
+        #    GATED ON THE CATEGORY, as witnesses 5 to 7 are (#1873). The same axis
+        #    states a hoist's «2 طن», a hammer's «1500 جم» and a compressor's «50
+        #    لتر», and none of them is what the price buys: they are heard only in
+        #    the believed_categories below.
         - {field: variant_axes_ar, lang: ar, provenance: stated_field, shape: quantity, gate: category}
         - {field: variant_axes,    lang: en, provenance: stated_field, shape: quantity, gate: category}
         #
-        # 5. THE SIZE THE SHOP STATES IN ITS SPECIFICATIONS, last of the fields.
+        # 5./6. THE PRODUCT'S NAME, ARABIC THEN ENGLISH, READ FOR KILOGRAMS ONLY.
+        #    His answer of 2026-12-06 on #2134: «الوزن المذكور فى اسم المنتج هو
+        #    الادق», the weight the product's name states is the most accurate.
+        #    The size field below says 20 kg for «سافيتو فيتوبلوك مونه AAC -
+        #    50كجم», which weighs 50, and 2.25 kg for a glue whose name and weight
+        #    both say 2.5.
+        #
+        #    Above the size field, which it corrects, and below the variant's own
+        #    axes: no active offer has an axis reading and another weight in its
+        #    name, so the rank between those two changes nothing measured.
+        #
+        #    KILOGRAMS ONLY, AND ONLY IN A BELIEVED CATEGORY, as he chose the same
+        #    day, «بالكيلو داخل فئات #1873 (موصى به)». Read everywhere, a name's
+        #    weight changed 127 of 4,955 offers, 67 of them wrongly: a breaker's
+        #    «سعة قطع 6 كيلو أمبير», a hoist's «2 طن», a roll's «140جم/م²». Read in
+        #    kilograms inside the list, every change was right. The gram readings
+        #    that leaves out are right too, two «300 جرام» tubes and an «عبوة 500
+        #    جرام», and are not read: 37 of the 42 grams madar's names state are
+        #    «جم/م²».
+        #    The name is the product's, never the child's, so it is a family's
+        #    figure like the size field; no product's members read alike by it.
+        - {field: product_name_ar, lang: ar, provenance: stated_in_name, shape: quantity, gate: category, units: [kg]}
+        - {field: product_name,    lang: en, provenance: stated_in_name, shape: quantity, gate: category, units: [kg]}
+        #
+        # 7. THE SIZE THE SHOP STATES IN ITS SPECIFICATIONS, last of the fields.
         #    «إسمنت السعودية» carries no size on its variants — its option value
         #    is «Cement Type: Sulphate Resistant» — and states «المقاس: 50 Kg»
         #    in its Specifications panel, which is the shop saying what one bag
@@ -208,9 +234,24 @@ sources:
         #         code that could not name a field. The charter answers 20, and
         #         the retirement rule below is what stops the 25 standing
         #         beside it.
-        - {field: spec_size, lang: und, provenance: stated_field, shape: quantity, gate: category}
         #
-        # 6. THE SENTENCE «يباع بالطن», ranked last, and believed only where the
+        #    REFUSED WHERE THE SHOP'S WEIGHT SAYS ANOTHER, by more than 1% of the
+        #    size (#2134). Those two are the grout pair 14349 and 14350: «20 Kg»
+        #    here, weight 25, and «العبوة 25 كجم» in their description. His answer
+        #    of 2026-12-06, «بلا وحدة (موصى به)»: no unit, as the shop disagreeing
+        #    with itself reads none under «يباع بالطن» either. The 1% is mine. Any
+        #    bound from 1% to 11% refuses the same offers of the 50 kilogram
+        #    readings; the two within 1%, nail cartons stating 13 and 12.3 kg that
+        #    weigh 13.1 and 12.4, are their packaging. A weight in another unit, or
+        #    none, refutes nothing.
+        - field: spec_size
+          lang: und
+          provenance: stated_field
+          shape: quantity
+          gate: category
+          refuted_by: {field: weight, unit_field: weight_unit, unit: kg, beyond_pct: 1}
+        #
+        # 8. THE SENTENCE «يباع بالطن», ranked last, and believed only where the
         #    shop's own weight says the same thing.
         #
         #    On 2026-07-29 madar wrote «طن» nowhere a crawl could reach. By the
@@ -265,7 +306,10 @@ sources:
       # by category, in the job's log. Whole paths, as the row files them: the
       # Construction Chemicals parent is listed for its own one product, and
       # believes none of its leaves. Containers and the tonne sentence are not
-      # gated (#1829, #1848).
+      # gated (#1829, #1848). The names are (#2134), so the log counts a name's
+      # kilograms refused here too: on the crawl of 2026-12-07, 114 offers in 18
+      # categories where it was 62 in 11, 16 of them buckets and barrels filed
+      # under Liquid & Cementitious Waterproofing, a category not on the list.
       believed_categories:
         - Building Materials > Cement, Mortar & Concrete > Cement
         - Building Materials > Cement, Mortar & Concrete > Masonry & Block-Laying Mortar
