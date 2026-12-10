@@ -913,11 +913,11 @@ def test_a_dead_english_store_never_publishes_half_a_brand():
     """The brand is HALF the en_SA store's, and the whole of it is in the price key.
 
     Publishing the Arabic half alone leaves the key's FIELD SET identical while
-    the digest changes — and pricehistory can read that one way only: the price
-    moved. Once, into an append-only table, for every offer the source has. So
-    a failed English pass suppresses the pair whole: `brand` then drops out of
-    the field set, the two keys are not comparable, and the period that opens
-    says fields_changed, which is what actually happened.
+    the digest changes: a key saying the brand changed, for every offer the
+    source has, when only a request failed. So a failed English pass suppresses
+    the pair whole: `brand` then drops out of the field set, and the two keys
+    are not comparable, which says the source told us less, which is what
+    actually happened. Neither opens a price period (#1903).
     """
     from scrapex import pricekey
     from scrapex.normalize import joined_brand
@@ -936,8 +936,8 @@ def test_a_dead_english_store_never_publishes_half_a_brand():
     assert degraded["brand"] == ""
 
     # The property that makes the suppression worth doing, asserted where it
-    # actually decides: the field SET. Same set + different digest is the
-    # phantom price change; a different set is a comparison refused.
+    # actually decides: the field SET. Same set + different digest is a phantom
+    # brand change; a different set is a comparison refused.
     def key_of(row: dict):
         return pricekey.build(effective=row["price"], currency=row["currency"],
                               vat=row["tax_included"],
