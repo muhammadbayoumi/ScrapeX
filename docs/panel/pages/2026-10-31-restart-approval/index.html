@@ -1,0 +1,110 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>اعتماد إعادة التشغيل</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600&display=swap">
+<style>
+/* One reading column for a decision: what to decide first, the evidence under it. */
+:root { --bg:#f7f9f8; --surface:#ffffff; --fg:#17201c; --muted:#56635d; --line:#dde4e0; --accent:#0d7a4f; --was:#fbeeec; --now:#e7f6ee;
+  --body:"IBM Plex Sans Arabic","Segoe UI",Tahoma,sans-serif; --mono:ui-monospace,Consolas,monospace; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#141917; --surface:#1c2320; --fg:#e8eeeb; --muted:#a3b0aa; --line:#303a35; --accent:#4cd195; --was:#3a2523; --now:#16352a; color-scheme:dark; } }
+:root[data-theme="dark"] { --bg:#141917; --surface:#1c2320; --fg:#e8eeeb; --muted:#a3b0aa; --line:#303a35; --accent:#4cd195; --was:#3a2523; --now:#16352a; color-scheme:dark; }
+body { background:var(--bg); color:var(--fg); font:15px/1.75 var(--body); padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px)); padding-block:24px 48px; }
+main { max-width:980px; margin-inline:auto; display:grid; gap:12px; }
+main > * { min-width:0; }
+h1 { font-size:24px; font-weight:600; margin:0; text-wrap:balance; }
+h2 { font-size:18px; font-weight:600; margin:24px 0 0; color:var(--accent); text-wrap:balance; }
+h3 { font-size:16px; font-weight:600; margin:24px 0 0; }
+p { margin:0; max-width:70ch; }
+ul { margin:0; padding-inline-start:20px; display:grid; gap:6px; max-width:70ch; }
+.sub { color:var(--muted); }
+.pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); gap:12px; }
+.quote { border-radius:8px; padding:12px 16px; display:grid; gap:6px; min-width:0; }
+.was { background:var(--was); } .now { background:var(--now); }
+.label { font-size:13px; font-weight:600; color:var(--muted); }
+.en { direction:ltr; text-align:left; unicode-bidi:isolate; font-weight:500; overflow-wrap:anywhere; }
+.scroll { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; font-size:13px; line-height:1.55; background:var(--surface); }
+th, td { border:1px solid var(--line); padding:6px 8px; vertical-align:top; text-align:start; }
+th { color:var(--muted); font-weight:600; }
+.ltr { direction:ltr; text-align:left; }
+.ltr th, .ltr td { text-align:left; }
+.sheet { min-width:680px; }
+code { font:12px/1.5 var(--mono); overflow-wrap:anywhere; }
+.state { display:grid; gap:6px; padding-block:12px; border-top:1px solid var(--line); min-width:0; }
+.state h4 { font:12px/1.4 var(--mono); color:var(--muted); margin:0; direction:ltr; text-align:left; }
+.state img { width:100%; max-width:100%; height:auto; display:block; border-radius:4px; }
+.tag { font-size:13px; font-weight:600; }
+summary { cursor:pointer; color:var(--muted); font-size:13px; }
+summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+</style>
+<main dir="rtl" lang="ar">
+<h1>اعتماد تصميم إعادة تشغيل المحرك</h1>
+<p class="sub">#1517 والـPR ‏#1771. قراران تحتهما الأدلة، والسؤالان في المحادثة. لا يندمج شيء قبل ردك.</p>
+
+<h2>ماذا تغيّر لك</h2>
+<ul>
+<li>كانت اللوحة تقول <bdi>The engine is back.</bdi> بينما المحرك القديم هو الذي يجيب. الآن تنتظر محركًا مختلفًا فعلًا.</li>
+<li>بعد العودة تُرسم الشاشة من جديد، فيرجع سطر قاعدة البيانات وصف الإصدار.</li>
+<li>إن بقي المحرك نفسه يجيب بعد دقيقتين، تقول اللوحة إن إعادة التشغيل لم تتم.</li>
+<li>طوال الانتظار لا تُقبل <bdi>Start</bdi> ولا <bdi>Upgrade database</bdi>، وتعرض صفحتا <bdi>Jobs</bdi> و<bdi>Schedules</bdi> زر <bdi>Open Engine</bdi> بدل <bdi>Start</bdi>.</li>
+</ul>
+
+<h2>القرار الأول: جملة الانتظار</h2>
+<p>هذا هو الانحراف الوحيد عمّا اعتمدته على #1556.</p>
+<div class="pair">
+<div class="quote was"><span class="label">ما اعتمدته</span><span class="en">This page updates when the engine answers.</span></div>
+<div class="quote now"><span class="label">الموجود الآن</span><span class="en">Restarting the engine… The Engine page updates when the new engine answers.</span></div>
+</div>
+<ul>
+<li><strong>لماذا غيّرتها:</strong> الجملة المعتمدة تعد بتحديث الصفحة متى أجاب المحرك. وهذا غير صحيح حين يبقى المحرك نفسه يجيب، فهو يجيب والصفحة لا تتغير حتى تنتهي الدقيقتان. وكانت تظهر أيضًا على صفحة قاعدة البيانات، بينما تقصد صفحة <bdi>Engine</bdi>.</li>
+<li><strong>حالة واحدة تبقى غير دقيقة:</strong> محرك جديد لا يستطيع الفحص أن يعرف أنه جديد. يحدث هذا مع محرك قديم لا يبلّغ عن هويته، أو إذا فشلت قراءة هوية المحرك قبل الضغط، ولم يُرصد انقطاع بينهما. عندها لا تتحدث الصفحة، وبعد دقيقتين ترى <bdi>Unable to confirm the restart</bdi>.</li>
+<li><strong>توصيتي:</strong> اعتماد الجملة الجديدة.</li>
+</ul>
+
+<h2>القرار الثاني: حظر <bdi>Start</bdi> و<bdi>Upgrade</bdi> طوال الانتظار</h2>
+<ul>
+<li><strong>لماذا أسألك:</strong> وصلني هذا عن طريق جلسة الدمج على أنه حكمك، ولم أسمعه منك مباشرة.</li>
+<li><strong>ما هو:</strong> علامة واحدة ترتفع من لحظة الضغط حتى نهاية إعادة التشغيل، بما فيها فحص قاعدة البيانات الأخير. تمنع <bdi>Start</bdi> و<bdi>Upgrade database</bdi>، ويحرسها اختبار يضغط الاثنين.</li>
+<li><strong>لماذا هو لازم:</strong> <bdi>Start</bdi> في الانتظار يشغّل محركًا ثانيًا بجانب البديل، و<bdi>Upgrade</bdi> قد يصل إلى الملف نفسه أثناء ترقيته، فيصير له كاتب ثانٍ.</li>
+<li><strong>توصيتي:</strong> إبقاؤها كما هي.</li>
+</ul>
+
+<h2>الجمل الجديدة</h2>
+<div class="scroll"><table>
+<thead><tr><th>متى</th><th>ما تراه</th></tr></thead>
+<tbody>
+<tr><td>الانتظار، على <bdi>Jobs</bdi> و<bdi>Schedules</bdi></td><td class="ltr">Restarting the engine… / The Engine page updates when the new engine answers. / [Open Engine]</td></tr>
+<tr><td>المحرك نفسه ما زال يجيب</td><td class="ltr">Unable to restart the engine: the same engine is still answering after two minutes. Press Restart engine to try again.</td></tr>
+<tr><td>لم يُعرف محرك جديد</td><td class="ltr">Unable to confirm the restart: no new engine was detected in two minutes. Press Restart engine to try again.</td></tr>
+<tr><td>الجملتان السابقتان خارج صفحة <bdi>Engine</bdi></td><td class="ltr">… Press Restart engine on the Engine page to try again.</td></tr>
+<tr><td>صفحة قاعدة البيانات أثناء الانقطاع</td><td class="ltr">The engine did not answer, so the version could not be read.</td></tr>
+<tr><td>عاد المحرك: الكلمات كما هي، وتغيّر وقتها فقط</td><td class="ltr">The engine is back.</td></tr>
+</tbody></table></div>
+
+<h2>نتيجة المراجعة</h2>
+<ul>
+<li>9 جولات تصميم و11 مراجعًا، توقف منهم 2 عند حد الاستخدام.</li>
+<li>0 <bdi>must fix</bdi> و19 <bdi>should fix</bdi> عولجت كلها. الجولة الأخيرة خرجت بـ0 و0 و6 ملاحظات اختيارية.</li>
+<li>تصحيح: قلت لك في الجولة السادسة 9 مراجعين، وكانوا 8 حينها.</li>
+<li>بوابة الكود بأربعة مراجعين لم تعمل بعد، وتأتي بعد ردك.</li>
+</ul>
+
+<h2>ما لا يعالجه هذا الـPR</h2>
+<ul>
+<li><strong>#1847، وهو الأخطر:</strong> إن طالت ترقية البديل عن 125 ثانية، تخطئ اللوحة في قراءة النهاية وتعرض <bdi>Upgrade</bdi> بجانب ترقية جارية. سُجّلت ترقية من v21 إلى v24 بين 32 و146 ثانية، فقد يحدث هذا بثلاث ترقيات فقط، لا بـ13 كما كتبت أولًا. وذلك القياس عبر المضيف المحلي، لا عبر إعادة تشغيل فعلية.</li>
+<li><strong>#1846:</strong> زر <bdi>Start</bdi> في صفحة الإعداد لا تصله العلامة، فقد يشغّل محركًا ثانيًا.</li>
+<li><strong>مشكلات في الجمل والقراءة لا تمس البيانات:</strong> #1804 و#1813 و#1814 و#1842 و#1861 و#1867 و#1868 و#1907.</li>
+</ul>
+
+<h2>جدول المراجع</h2>
+<div class="scroll"><table class="ltr sheet">
+<thead><tr><th>#</th><th>element</th><th>words</th><th>reference</th><th>class</th></tr></thead>
+<tbody><tr><td>1</td><td><code>#engine-restart-note</code>, proven same engine</td><td>"Unable to restart the engine: the same engine is still answering after two minutes. Press Restart engine to try again."</td><td><code>copywriting.mdx@86c813ec:66-73</code> (what went wrong, then how to fix it), <code>:75-80</code> (specific), <code>:82-87</code> (no blame); Studio <code>RestartServerButton.tsx@86c813ec:94</code></td><td>S</td></tr><tr><td>1u</td><td><code>#engine-restart-note</code>, unproven</td><td>"Unable to confirm the restart: no new engine was detected in two minutes. Press Restart engine to try again."</td><td>as 1</td><td>S</td></tr><tr><td>1w</td><td><code>#engine-restart-note</code> and <code>#runtime-note</code>, while waiting</td><td>"Restarting the engine… The Engine page updates when the new engine answers."</td><td>#1556 round 4's approved replacement, made true here (see above); "Restarting the engine…" per <code>RestartServerButton.tsx@86c813ec:100</code> and <code>copywriting.mdx@86c813ec:180-191</code></td><td>departs from an approved sentence</td></tr><tr><td>6</td><td><code>#runtime-note</code>, Database page</td><td>each of the above, ending "Press Restart engine on the Engine page to try again."</td><td>as 1, plus <code>copywriting.mdx@86c813ec:72</code> and #1556 round 14, N13 (a sentence names the page that holds its control)</td><td>S</td></tr><tr><td>7</td><td>Run's Start and Check again, and the Engine page's Check again, while a restart runs</td><td>disabled, given back at every ending, only what it took</td><td><code>upgradeDatabaseFromPanel</code>'s <code>actionButtons</code></td><td>existing pattern</td></tr><tr><td>7e</td><td>the Engine page's Run diagnostics, while a restart runs</td><td>disabled, given back at every ending</td><td>its Settings twin</td><td>existing pattern</td></tr><tr><td>8</td><td>Run's line (<code>#engine-note</code>) while a restart runs</td><td>each restart sentence; where it names Restart, the form naming the Engine page</td><td>an upgrade's <code>tell</code>; #1556 N13</td><td>existing pattern</td></tr><tr><td>9a</td><td>the banners' title</td><td>"Restarting the engine…"</td><td><code>RestartingState.tsx@86c813ec:31</code>; <code>copywriting.mdx@86c813ec:180-191</code></td><td>S</td></tr><tr><td>9b</td><td>the banners' copy</td><td>"The Engine page updates when the new engine answers."</td><td>the waiting note's own words</td><td>departure</td></tr><tr><td>9c</td><td>the banners' action</td><td>Open Engine, no Start</td><td>the banner's existing Open Run pattern</td><td>existing pattern</td></tr><tr><td>10</td><td>the outcome on Run's line</td><td>the ending's sentence, so "Restarting…" does not outlive the restart</td><td>as 8</td><td>existing pattern</td></tr><tr><td>11</td><td>the Database page's sentence in the dark</td><td>while the flag is up, without "Upgrade database still works…"; once it is down, with it</td><td>the sentence on <code>main</code>, shortened only while it would be false</td><td>existing pattern</td></tr><tr><td>12</td><td>Upgrade database on the Database page</td><td>disabled while the flag is up; after the ending, what the page's read says</td><td><code>loadDatabase</code>'s <code>upgradeRunning</code> hold</td><td>existing pattern</td></tr></tbody>
+</table></div>
+
+<h2>الصور</h2>
+<p class="sub">كل صورة بعرض 320 و400 و480. الأرقام الوردية هي أرقام جدول المراجع. وحيث توجد صورة «قبل»، فهي من <bdi>main</bdi> في اللحظة نفسها.</p>
+<h3>أثناء الانتظار</h3><article class="state"><h4>waiting</h4><span class="tag">قبل</span><img loading="lazy" alt="waiting، قبل التغيير" src="before-waiting-light.png"><span class="tag">بعد</span><img loading="lazy" alt="waiting" src="after-waiting-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="waiting، الوضع الداكن" src="after-waiting-dark.png"></details></article><article class="state"><h4>waiting-database</h4><span class="tag">قبل</span><img loading="lazy" alt="waiting-database، قبل التغيير" src="before-waiting-database-light.png"><span class="tag">بعد</span><img loading="lazy" alt="waiting-database" src="after-waiting-database-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="waiting-database، الوضع الداكن" src="after-waiting-database-dark.png"></details></article><article class="state"><h4>database-dark</h4><img loading="lazy" alt="database-dark" src="after-database-dark-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="database-dark، الوضع الداكن" src="after-database-dark-dark.png"></details></article><article class="state"><h4>waiting-no-helper</h4><img loading="lazy" alt="waiting-no-helper" src="after-waiting-no-helper-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="waiting-no-helper، الوضع الداكن" src="after-waiting-no-helper-dark.png"></details></article><article class="state"><h4>waiting-check-silent</h4><img loading="lazy" alt="waiting-check-silent" src="after-waiting-check-silent-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="waiting-check-silent، الوضع الداكن" src="after-waiting-check-silent-dark.png"></details></article><h3>صفحتا Jobs وSchedules أثناء إعادة التشغيل</h3><article class="state"><h4>jobs-restarting</h4><span class="tag">قبل</span><img loading="lazy" alt="jobs-restarting، قبل التغيير" src="before-jobs-restarting-light.png"><span class="tag">بعد</span><img loading="lazy" alt="jobs-restarting" src="after-jobs-restarting-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="jobs-restarting، الوضع الداكن" src="after-jobs-restarting-dark.png"></details></article><article class="state"><h4>jobs-restarting-list</h4><img loading="lazy" alt="jobs-restarting-list" src="after-jobs-restarting-list-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="jobs-restarting-list، الوضع الداكن" src="after-jobs-restarting-list-dark.png"></details></article><article class="state"><h4>schedules-restarting</h4><img loading="lazy" alt="schedules-restarting" src="after-schedules-restarting-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="schedules-restarting، الوضع الداكن" src="after-schedules-restarting-dark.png"></details></article><article class="state"><h4>schedules-restarting-list</h4><img loading="lazy" alt="schedules-restarting-list" src="after-schedules-restarting-list-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="schedules-restarting-list، الوضع الداكن" src="after-schedules-restarting-list-dark.png"></details></article><h3>عاد المحرك</h3><article class="state"><h4>back</h4><span class="tag">قبل</span><img loading="lazy" alt="back، قبل التغيير" src="before-back-light.png"><span class="tag">بعد</span><img loading="lazy" alt="back" src="after-back-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="back، الوضع الداكن" src="after-back-dark.png"></details></article><article class="state"><h4>back-database</h4><span class="tag">قبل</span><img loading="lazy" alt="back-database، قبل التغيير" src="before-back-database-light.png"><span class="tag">بعد</span><img loading="lazy" alt="back-database" src="after-back-database-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="back-database، الوضع الداكن" src="after-back-database-dark.png"></details></article><article class="state"><h4>back-on-scrapex</h4><img loading="lazy" alt="back-on-scrapex" src="after-back-on-scrapex-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="back-on-scrapex، الوضع الداكن" src="after-back-on-scrapex-dark.png"></details></article><h3>لم تتم إعادة التشغيل</h3><article class="state"><h4>not-done</h4><img loading="lazy" alt="not-done" src="after-not-done-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="not-done، الوضع الداكن" src="after-not-done-dark.png"></details></article><article class="state"><h4>not-done-database</h4><img loading="lazy" alt="not-done-database" src="after-not-done-database-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="not-done-database، الوضع الداكن" src="after-not-done-database-dark.png"></details></article><article class="state"><h4>not-confirmed</h4><img loading="lazy" alt="not-confirmed" src="after-not-confirmed-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="not-confirmed، الوضع الداكن" src="after-not-confirmed-dark.png"></details></article><article class="state"><h4>not-confirmed-database</h4><img loading="lazy" alt="not-confirmed-database" src="after-not-confirmed-database-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="not-confirmed-database، الوضع الداكن" src="after-not-confirmed-database-dark.png"></details></article><article class="state"><h4>short-not-done</h4><img loading="lazy" alt="short-not-done" src="after-short-not-done-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="short-not-done، الوضع الداكن" src="after-short-not-done-dark.png"></details></article><article class="state"><h4>candidate-at-outcome</h4><img loading="lazy" alt="candidate-at-outcome" src="after-candidate-at-outcome-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="candidate-at-outcome، الوضع الداكن" src="after-candidate-at-outcome-dark.png"></details></article><h3>لم يعد المحرك</h3><article class="state"><h4>never-back-checking</h4><img loading="lazy" alt="never-back-checking" src="after-never-back-checking-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="never-back-checking، الوضع الداكن" src="after-never-back-checking-dark.png"></details></article><article class="state"><h4>never-back-checking-run</h4><img loading="lazy" alt="never-back-checking-run" src="after-never-back-checking-run-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="never-back-checking-run، الوضع الداكن" src="after-never-back-checking-run-dark.png"></details></article><article class="state"><h4>never-back</h4><span class="tag">قبل</span><img loading="lazy" alt="never-back، قبل التغيير" src="before-never-back-light.png"><span class="tag">بعد</span><img loading="lazy" alt="never-back" src="after-never-back-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="never-back، الوضع الداكن" src="after-never-back-dark.png"></details></article><article class="state"><h4>never-back-run</h4><img loading="lazy" alt="never-back-run" src="after-never-back-run-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="never-back-run، الوضع الداكن" src="after-never-back-run-dark.png"></details></article><article class="state"><h4>never-back-database</h4><span class="tag">قبل</span><img loading="lazy" alt="never-back-database، قبل التغيير" src="before-never-back-database-light.png"><span class="tag">بعد</span><img loading="lazy" alt="never-back-database" src="after-never-back-database-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="never-back-database، الوضع الداكن" src="after-never-back-database-dark.png"></details></article><article class="state"><h4>never-back-behind-run</h4><img loading="lazy" alt="never-back-behind-run" src="after-never-back-behind-run-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="never-back-behind-run، الوضع الداكن" src="after-never-back-behind-run-dark.png"></details></article><article class="state"><h4>never-back-check-silent</h4><img loading="lazy" alt="never-back-check-silent" src="after-never-back-check-silent-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="never-back-check-silent، الوضع الداكن" src="after-never-back-check-silent-dark.png"></details></article><article class="state"><h4>never-back-helper-gone</h4><span class="tag">قبل</span><img loading="lazy" alt="never-back-helper-gone، قبل التغيير" src="before-never-back-helper-gone-light.png"><span class="tag">بعد</span><img loading="lazy" alt="never-back-helper-gone" src="after-never-back-helper-gone-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="never-back-helper-gone، الوضع الداكن" src="after-never-back-helper-gone-dark.png"></details></article><article class="state"><h4>never-back-blocked</h4><span class="tag">قبل</span><img loading="lazy" alt="never-back-blocked، قبل التغيير" src="before-never-back-blocked-light.png"><span class="tag">بعد</span><img loading="lazy" alt="never-back-blocked" src="after-never-back-blocked-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="never-back-blocked، الوضع الداكن" src="after-never-back-blocked-dark.png"></details></article><article class="state"><h4>never-back-blocked-database</h4><img loading="lazy" alt="never-back-blocked-database" src="after-never-back-blocked-database-light.png"><details><summary>الوضع الداكن</summary><img loading="lazy" alt="never-back-blocked-database، الوضع الداكن" src="after-never-back-blocked-database-dark.png"></details></article>
+</main>
+
+</body></html>

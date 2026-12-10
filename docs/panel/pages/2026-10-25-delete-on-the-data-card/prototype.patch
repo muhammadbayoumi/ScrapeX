@@ -1,0 +1,2871 @@
+# Prototype for #1669, a drawing aid only (never built or merged).
+# Base: origin/main 0951118. Apply with: git apply prototype.patch
+diff --git a/design/datagrid.js b/design/datagrid.js
+index a9449c5..2a28b0c 100644
+--- a/design/datagrid.js
++++ b/design/datagrid.js
+@@ -34,6 +34,9 @@ import {
+   tableFeatures,
+ } from "./vendor/tanstack/table-core/index.js";
+ import { storeReactivityBindings } from "./vendor/tanstack/table-core/store-reactivity-bindings.js";
++// MOCK-UP (#1669 round 2): the submenu's placement and arrow keys, shared with the
++// Data card's "Delete ›" (PROPOSAL-v2 §5.1). Moved, not changed.
++import { menuArrowKeys, placeFloating } from "./menus.js";
+ import {
+   Virtualizer,
+   elementScroll,
+@@ -1218,6 +1221,9 @@ export class DataGrid {
+     child.classList.add("dg-submenu");
+     document.body.append(child);
+     const box = parentItem.getBoundingClientRect();
++    // The grid's rule as shipped: NO `avoid`. D1's clause (b) is the Data card's child
++    // only (stage-5 round 1, refs-r1-R6-2); passing the trigger here moved the Pin Column
++    // submenu above its item at 240 and 320 px, a change he never saw.
+     this._position(child, box.right, box.top, box.left);
+     parentMenu._child = {element: child, parentItem};
+     parentItem.setAttribute("aria-expanded", "true");
+@@ -1234,26 +1240,20 @@ export class DataGrid {
+ 
+   _menuKeys(event, menu) {
+     const items = Array.from(menu.querySelectorAll(":scope > .dg-menu-item:not([disabled])"));
+-    const index = items.indexOf(document.activeElement);
+-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+-      event.preventDefault();
+-      const step = event.key === "ArrowDown" ? 1 : -1;
+-      const next = items[(index + step + items.length) % items.length];
+-      if (next) next.focus();
+-    } else if (event.key === "ArrowRight" && document.activeElement &&
+-               document.activeElement.classList.contains("dg-menu-parent")) {
+-      event.preventDefault();
+-      document.activeElement.click();
+-      const child = menu._child && menu._child.element.querySelector(".dg-menu-item:not([disabled])");
+-      if (child) child.focus();
+-    } else if (event.key === "ArrowLeft" && menu.classList.contains("dg-submenu")) {
+-      event.preventDefault();
+-      event.stopPropagation();
+-      const owner = this._popup && this._popup.element;
+-      const parentItem = owner && owner._child && owner._child.parentItem;
+-      if (owner) this._closeSubmenu(owner);
+-      if (parentItem) parentItem.focus();
+-    }
++    menuArrowKeys(event, items, {
++      isParent: (item) => item.classList.contains("dg-menu-parent"),
++      openChild: (item) => {
++        item.click();
++        return menu._child && menu._child.element.querySelector(".dg-menu-item:not([disabled])");
++      },
++      inChild: menu.classList.contains("dg-submenu"),
++      closeChild: () => {
++        const owner = this._popup && this._popup.element;
++        const parentItem = owner && owner._child && owner._child.parentItem;
++        if (owner) this._closeSubmenu(owner);
++        return parentItem;
++      },
++    });
+   }
+ 
+   _showFloating(anchor, element) {
+@@ -1297,18 +1297,9 @@ export class DataGrid {
+     }, 0);
+   }
+ 
+-  /** Place a floating element at (x, y), kept inside the viewport. */
++  /** Place a floating element at (x, y), kept inside the viewport (menus.js). */
+   _position(element, x, y, flipX) {
+-    element.style.position = "fixed";
+-    element.style.left = "0px";
+-    element.style.top = "0px";
+-    const box = element.getBoundingClientRect();
+-    const maxX = window.innerWidth - box.width - 8;
+-    const maxY = window.innerHeight - box.height - 8;
+-    let left = x;
+-    if (left > maxX) left = flipX !== null && flipX !== undefined ? flipX - box.width : maxX;
+-    element.style.left = px(Math.max(8, left));
+-    element.style.top = px(Math.max(8, Math.min(y, maxY)));
++    placeFloating(element, x, y, flipX);
+   }
+ 
+   // ---- the rows ------------------------------------------------------------------
+diff --git a/design/gallery.html b/design/gallery.html
+index 65afa49..94c842a 100644
+--- a/design/gallery.html
++++ b/design/gallery.html
+@@ -250,6 +250,11 @@
+   <symbol id="material-add" viewBox="0 0 24 24">
+     <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+   </symbol>
++  <!-- MOCK-UP (#1669): Material Icons "delete" (classic filled), Apache-2.0, for the
++       Data card's "Delete ›" (M3). In the canon so tools/sync_design_assets.py keeps it. -->
++  <symbol id="material-delete" viewBox="0 0 24 24">
++    <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
++  </symbol>
+   <symbol id="material-expand-more" viewBox="0 0 24 24">
+     <path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"/>
+   </symbol>
+diff --git a/design/material-icons.svg b/design/material-icons.svg
+index 1b6b9b9..f384708 100644
+--- a/design/material-icons.svg
++++ b/design/material-icons.svg
+@@ -154,6 +154,11 @@
+   <symbol id="material-add" viewBox="0 0 24 24">
+     <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+   </symbol>
++  <!-- MOCK-UP (#1669): Material Icons "delete" (classic filled), Apache-2.0, for the
++       Data card's "Delete ›" (M3). In the canon so tools/sync_design_assets.py keeps it. -->
++  <symbol id="material-delete" viewBox="0 0 24 24">
++    <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
++  </symbol>
+   <symbol id="material-expand-more" viewBox="0 0 24 24">
+     <path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"/>
+   </symbol>
+diff --git a/extension/app.css b/extension/app.css
+index d710260..2f89260 100644
+--- a/extension/app.css
++++ b/extension/app.css
+@@ -295,6 +295,11 @@
+     inset-inline-end: calc(var(--panel-rail-width) + var(--sp-4));
+     bottom: var(--sp-4);
+     pointer-events: none;
++    /* MOCK-UP (#1669, stage-5 round 4, a11y-r4-1): UNDER an open dialog's veil, as shipped.
++       Round 3 lifted it above the veil and kept it click-through, so at 320 px a press on
++       its text reached the typed dialog's Erase or the restore's button hidden under it.
++       A deletion that settles while a dialog is open is now HELD until the dialog closes
++       (heldSettle, app.js), so no settle toast is written over a dialog at all. */
+     z-index: var(--z-modal);
+     padding: var(--sp-3) var(--sp-5);
+     border: 1px solid var(--line);
+@@ -303,8 +308,16 @@
+     color: var(--text);
+     font-size: var(--fs-sm);
+     box-shadow: var(--shadow-lg);
++    /* MOCK-UP (#1669 round 2, §6.5): "onlinestore.heidelbergmaterials.eg" is one
++       unbroken word wider than the toast at 320 px. */
++    overflow-wrap: anywhere;
+   }
+   .toast:empty { display: none; }
++  /* MOCK-UP (#1669, stage-5 round 4), REFERENCE ONLY, a drawing aid (G3-23s): Sonner's form
++     above a dialog -- the toaster over Radix modals and taking the pointer
++     (sonner.tsx@86c813ec:21-23 `pointer-events-auto`). Set only with
++     window.__SCRAPEX_TOAST_FORM = "sonner"; not the design. */
++  .toast.toast-sonner-form { z-index: calc(var(--z-modal) + 20); pointer-events: auto; }
+   .sched-fields { gap: var(--sp-2); }
+ 
+   /* Small layout primitives, declared once instead of repeated as inline styles. */
+@@ -612,6 +625,49 @@
+      The floor keeps a one-word option from making a menu too narrow to read. */
+   .dataset-card .split-button-options { min-width: 11rem; max-width: 12rem; }
+ 
++  /* MOCK-UP (#1669 round 2, design-the-experience stage 4): "Delete ›" AND ITS SIDE
++     SUBMENU. Every value is an existing token; the 1px is a border width, as every
++     border in components.css. M1, the separator: dropdown-menu.tsx@86c813ec:179
++     `-mx-1 my-1 h-px bg-border-overlay`, which the panel's menu paints as --line-strong. */
++  .source-delete-separator {
++    margin-block: var(--sp-1);
++    margin-inline: calc(var(--sp-1) * -1);
++    border-block-start: 1px solid var(--line-strong);
++  }
++  /* M3: the trash glyph in the row's text colour, not the accent and not red. */
++  .source-delete-trigger .split-button-option-icon { color: inherit; }
++  /* M4': SubTrigger's chevron (dropdown-menu.tsx@86c813ec:58, `ml-auto!`,
++     `text-foreground-lighter` = --text-subtle) in the row's last column -- without the
++     glyph it would fall into the 1fr column beside the word -- and it never turns. The
++     open state is the row's hover fill (:51, `data-[state=open]:bg-overlay-hover`). */
++  .source-delete-trigger .source-delete-chevron { grid-column: -2; color: var(--text-subtle); }
++  .source-delete-trigger[aria-expanded="true"] {
++    background: var(--control-hover);
++    border-color: var(--line);
++  }
++  /* M6': the child is the menu's own box (.split-button-options, the card's 11-12rem),
++     fixed by menus.js `placeFloating`, not by the shared rule's offsets; SubContent's
++     `shadow-lg` (dropdown-menu.tsx@86c813ec:70), as .dg-submenu (grid-theme.css:399). */
++  .source-delete-choices { inset: auto; box-shadow: var(--shadow-lg); }
++  /* M7: each choice's consequence under its label, in Supabase's description colour:
++     `text-foreground-lighter` (PauseFailedState.tsx@86c813ec:143) = --text-subtle. */
++  .source-delete-consequence { display: block; color: var(--text-subtle); font-size: var(--fs-xs); }
++  /* cmpS, FOR THE COMPARISON ONLY (G1-03c): what he saw, portaled above the rail at
++     SubContent's `min-w-32` (8rem). Not proposed. */
++  .source-delete-portal {
++    z-index: calc(var(--z-modal) + 1);
++    width: 8rem;
++    min-width: 8rem;
++    font-size: var(--fs-sm);
++  }
++  /* The empty Data list takes focus when the card that held it was the last (§5.7): a
++     block, so its ring is one box rather than one per line. */
++  .dataset-list [data-empty] { display: block; }
++  .dataset-list [data-empty]:focus-visible {
++    outline: var(--focus-ring-width) solid var(--focus-ring-color);
++    outline-offset: var(--focus-ring-offset);
++  }
++
+   /* FOUR: IT WAS DRESSED AS THE RIGHT-HAND HALF OF A SPLIT BUTTON, because that
+      is what it is — and on a card there is no left-hand half for it to be beside.
+      He photographed the result and named the fix himself (`REQ-36`): «توجد ال3 نقاط بشكل غير
+@@ -1319,6 +1375,14 @@
+                       align-items: center; gap: var(--sp-2); }
+   .mini-status-line .name { overflow: hidden; text-overflow: ellipsis;
+                             white-space: nowrap; }
++  /* MOCK-UP (#1669 round 2): a deletion's name wraps whole (renderMiniplayer), the
++     progress on the line under it and the chevron kept top right. */
++  .sx-mini.mini-wraps .mini-status-line { grid-template-columns: minmax(0, 1fr) 1.125rem;
++                                          align-items: start; }
++  .sx-mini.mini-wraps .mini-status-line .name { white-space: normal;
++                                                 overflow-wrap: anywhere; }
++  .sx-mini.mini-wraps #mini-pct { grid-row: 2; grid-column: 1; }
++  .sx-mini.mini-wraps .mini-toggle { grid-row: 1; grid-column: 2; }
+   .mini-toggle { width: 1rem; height: 1rem; justify-self: end;
+                  color: var(--muted); transform: rotate(90deg);
+                  transition: transform var(--dur); }
+@@ -2568,6 +2632,9 @@
+     margin: 0;
+     font-size: var(--fs-sm);
+     color: var(--muted);
++    /* MOCK-UP (#1669, his E3): the restore confirmation names a Windows path, one token
++       wider than the dialog at 320 px (G3-26b); it wraps rather than run past the card. */
++    overflow-wrap: anywhere;
+   }
+   .modal-copy p {
+     margin: 0 0 var(--sp-2);
+@@ -2584,6 +2651,19 @@
+     justify-content: flex-end;
+     gap: var(--sp-2);
+   }
++  /* MOCK-UP (#1669 round 2): D6, the typed confirmation inside #confirm-veil
++     (TextConfirmModal.tsx@86c813ec:183-205); D9', its inline outcome below the actions,
++     in the red .err already gives it; the named line, whose long domain wraps whole
++     (G4-07). */
++  .confirm-typed { display: grid; gap: var(--sp-2); font-size: var(--fs-sm); }
++  .confirm-alert { margin: 0; font-size: var(--fs-sm); }
++  .confirm-alert:empty { display: none; }
++  .confirm-named { overflow-wrap: anywhere; }
++  /* A3-1: what focusInConfirm scrolls to keeps room for its focus ring inside the
++     card's scrollport. */
++  #confirm-dialog :is(#confirm-typed-input, #confirm-keep, #confirm-go, #confirm-alert) {
++    scroll-margin-block: var(--sp-3);
++  }
+ 
+   /* Appearance is a complete Android-style destination. It uses the same
+      persistent page model as Source, Data and Settings; it is not a modal
+diff --git a/extension/app.html b/extension/app.html
+index 8e43c80..b78abaf 100644
+--- a/extension/app.html
++++ b/extension/app.html
+@@ -621,6 +621,13 @@
+           Add source
+         </button>
+       </header>
++      <!-- MOCK-UP (#1669, stage-5 round 3, a11y-r3-1): why the panel brought him here, when
++           it did -- the editor he was in closed because its source's Delete took it out of
++           every list. A changed page is said in the page, not only in a 4 s toast
++           (sonner.mdx@86c813ec:71-72); the panel's inline state component, `.banner`.
++           Focus lands on it; any navigation clears it (showView). -->
++      <div id="source-manager-notice" class="banner info hidden" role="status"
++           tabindex="-1"></div>
+ 
+       <section class="card source-manager-panel" aria-labelledby="source-library-heading">
+         <div class="section-head source-manager-section-head">
+@@ -914,8 +921,12 @@
+       <section class="card" aria-labelledby="source-edit-danger-heading" data-price-only>
+         <div class="section-head">
+           <div>
+-            <h2 id="source-edit-danger-heading">Remove or erase</h2>
+-            <p>Two different things. Read which one you want.</p>
++            <!-- MOCK-UP (#1669 round 2): tabindex -1, so focus has a home here when the
++                 editor's own press queued an Erase and "Erase data" is withheld (§6.1);
++                 the intro has an id, so it goes with "Erase data" -- with one action left
++                 there are not two things to tell apart. -->
++            <h2 id="source-edit-danger-heading" tabindex="-1">Remove or erase</h2>
++            <p id="source-edit-danger-intro">Two different things. Read which one you want.</p>
+           </div>
+         </div>
+         <div class="stack">
+@@ -927,11 +938,17 @@
+               undo that.</p>
+             <button id="source-edit-remove" type="button" class="ghost">Stop tracking</button>
+           </div>
+-          <div class="fieldset">
++          <!-- MOCK-UP (#1669 round 2): an id, so the editor can withhold "Erase data"
++               while a deletion job is open or when it holds nothing (PROPOSAL-v2 §4).
++               C-e3: today's "A backup is taken first, always." is no longer true -- the
++               Erase job takes no backup of a source with no rows (§2.4) -- so the backup
++               is stated with its condition, as the dialog's C-d5 does. True of an old
++               engine too, whose synchronous /wipe backs up every time. -->
++          <div class="fieldset" id="source-edit-erase">
+             <strong>Erase its collected data</strong>
+             <p class="hint">Deletes every row this source ever ingested and KEEPS
+               the source itself, so the next run starts clean. A backup is taken
+-              first, always. <span id="source-edit-wipe-scope"></span></p>
++              first whenever it has collected data. <span id="source-edit-wipe-scope"></span></p>
+             <button id="source-edit-wipe" type="button" class="ghost danger">Erase data</button>
+           </div>
+           <span id="source-edit-danger-result" class="hint" role="status" aria-live="polite"></span>
+@@ -2292,6 +2309,34 @@
+               <input id="crawl_parallel_sources" type="number" step="1" min="1" max="8" dir="ltr">
+               <p class="muted text-xs" id="crawl-parallel-effect">&nbsp;</p>
+ 
++              <!-- MOCK-UP (#1669, his decision D4, 2026-10-11): WHICH ORDER an Erase or a
++                   Delete takes when it meets running jobs. HIS choice, so a setting with a
++                   default, beside "Sites crawled at the same time" -- the other rule for what
++                   runs beside what -- and NOT a control inside the typed dialog: 0 of the 22
++                   TextConfirmModal blocks in Studio at the pin hold a control
++                   (delete-mock2/scripts/count_dialog_controls.py), and modality.mdx@86c813ec:26
++                   keeps a dialog "Simple". The markup is the panel's own radio choice
++                   (app.html:413-428), RadioGroupStacked's label + description
++                   (radio-group-stacked.mdx@86c813ec). Hidden unless the engine deploys
++                   `source_delete`: a capability and its control ship together. -->
++              <fieldset class="stack hidden" id="deletion-order">
++                <legend>When you erase or delete a source while jobs are running</legend>
++                <label class="check">
++                  <input type="radio" name="deletion_order" value="now">
++                  <span><strong>Start it now</strong>
++                    <span class="hint muted">Running crawls keep going. Any write they make
++                      while it backs up and erases waits for it instead of failing.</span></span>
++                </label>
++                <label class="check">
++                  <input type="radio" name="deletion_order" value="after">
++                  <span><strong>Wait for running jobs to finish</strong>
++                    <span class="hint muted">Nothing new starts beside it, so scheduled runs
++                      wait too. It can wait as long as the longest running crawl.</span></span>
++                </label>
++                <p class="muted text-xs">An erase or delete already in Jobs keeps the order it
++                  was queued with.</p>
++              </fieldset>
++
+               <label for="directory_crawl_workers">Cells of one directory at the same time</label>
+               <input id="directory_crawl_workers" type="number" step="1" min="1" max="8" dir="ltr">
+               <p class="muted text-xs" id="directory-workers-effect">&nbsp;</p>
+@@ -2670,15 +2715,32 @@
+   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+ 
+   <div id="confirm-veil" class="modal-veil hidden">
++    <!-- MOCK-UP (#1669, stage-5 round 1, a11y-r1-A3-3): tabindex="-1", so a press on the
++         question's own text (selecting the key to copy it) leaves focus on the card, inside
++         the dialog, rather than on <body>; Tab then re-enters its controls. -->
+     <div class="modal-card" role="alertdialog" aria-modal="true"
+          aria-labelledby="confirm-title" aria-describedby="confirm-copy"
+-         id="confirm-dialog">
++         id="confirm-dialog" tabindex="-1">
+       <h2 class="modal-title" id="confirm-title"></h2>
+       <div class="modal-copy" id="confirm-copy"></div>
++      <!-- MOCK-UP (#1669 round 2): the typed confirmation, TextConfirmModal.tsx@86c813ec:183-247.
++           Hidden for every question that does not ask for it. -->
++      <div class="confirm-typed hidden" id="confirm-typed">
++        <label for="confirm-typed-input" id="confirm-typed-label"></label>
++        <input id="confirm-typed-input" type="text" autocomplete="off" spellcheck="false"
++               autocapitalize="off" dir="ltr" aria-describedby="confirm-alert">
++      </div>
+       <div class="modal-actions">
+         <button class="ghost" type="button" id="confirm-keep"></button>
+         <button class="danger" type="button" id="confirm-go"></button>
+       </div>
++      <!-- MOCK-UP (#1669 round 2, D9'): a refused or unanswered press, BELOW the actions
++           (connect-interstitials.mdx@86c813ec:214-216, forms.mdx@86c813ec:60), in a
++           role="alert" element (sonner.mdx@86c813ec:69-70). -->
++      <p class="confirm-alert err" id="confirm-alert" role="alert"></p>
++      <!-- The working label ("Queueing the erase…"), heard politely and never drawn
++           twice: the action already shows it (SC 4.1.3). -->
++      <p class="visually-hidden" id="confirm-status" role="status" aria-live="polite"></p>
+     </div>
+   </div>
+ 
+@@ -2850,6 +2912,11 @@
+   <symbol id="material-add" viewBox="0 0 24 24">
+     <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+   </symbol>
++  <!-- MOCK-UP (#1669): Material Icons "delete" (classic filled), Apache-2.0, for the
++       Data card's "Delete ›" (M3). In the canon so tools/sync_design_assets.py keeps it. -->
++  <symbol id="material-delete" viewBox="0 0 24 24">
++    <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
++  </symbol>
+   <symbol id="material-expand-more" viewBox="0 0 24 24">
+     <path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"/>
+   </symbol>
+diff --git a/extension/app.js b/extension/app.js
+index 69b4499..62eff20 100644
+--- a/extension/app.js
++++ b/extension/app.js
+@@ -17,7 +17,12 @@ import {
+   jobWaitingLine, liveJob, menuControls, noResultsLine, observeRate, othersLine,
+   primaryControl, progressFraction, progressLine, recentRate, refusalLine, sourceOf,
+   sourceMatches, sourceTitle, statusLook, statusWords, summaryClass, timeLine,
++  // MOCK-UP (#1669 round 2): the deletion kinds' rules (PROPOSAL-v2 §3).
++  controlsFor, isDeletion, retryOffered,
+ } from "./jobsview.js";
++// MOCK-UP (#1669 round 2): the submenu model the card menu shares with the Data page
++// grid (PROPOSAL-v2 §5.1): one source for its placement and its arrow keys.
++import { menuArrowKeys, placeFloating } from "./menus.js";
+ import { getToken, accountFor, authorize, forgetToken, revokeToken } from "./identity.js";
+ import {
+   clearCurrentAccount, forgetAccount, readAccounts, rememberAccount,
+@@ -350,6 +355,9 @@ function showView(name, animate = true) {
+   // was visibly open, so the only symptom was Escape quietly doing nothing
+   // somewhere else entirely.
+   closeAccountMenu();
++  // MOCK-UP (#1669, stage-5 round 3, a11y-r3-1): the Library's one-line notice says why
++  // the panel brought him there; it is about that arrival, so any navigation clears it.
++  sourcesNotice("");
+   for (const v of VIEWS) $(`view-${v}`).classList.toggle("hidden", v !== name);
+   const activeButton = document.querySelector(
+     `nav.side-rail button[data-view="${navigationName}"]`);
+@@ -1038,6 +1046,19 @@ async function loadCrawlSettings() {
+   $("crawl_timeout_s").value = value("crawl_timeout_s") || "30";
+   $("crawl_user_agent").value = value("crawl_user_agent") || "";
+   $("log_retention_days").value = value("log_retention_days") || "30";
++  // MOCK-UP (#1669, D4): the order an Erase or Delete takes beside running jobs. Drawn
++  // only where the engine deploys `deletion_order`, and checked as the engine says --
++  // the default is the engine's catalogue value, not a second copy of it here.
++  // ITS OWN KEY, NOT `source_delete`'s (stage-5 round 2, refs-r2-rules-r2-order-capability):
++  // PR B is over 1,000 lines by the sheet's own count, so it splits by capability -- B1
++  // under `source_delete` with every deletion run "now", B2 the setting and the "after"
++  // drain under `deletion_order`, whose ledger entry claims the setting. A B1 engine
++  // refuses an unknown `deletion_order` (400), so the control and its save follow B2.
++  const orderShown = capabilityMode("deletion_order") === "present";
++  $("deletion-order").classList.toggle("hidden", !orderShown);
++  document.querySelectorAll('input[name="deletion_order"]').forEach((radio) => {
++    radio.checked = orderShown && radio.value === value("deletion_order");
++  });
+   crawlPaceEffect();
+   crawlParallelEffect();
+ }
+@@ -1059,8 +1080,14 @@ async function saveCrawlSettings() {
+   const refusal = capabilityRefusal("crawl_parallel_sources");
+   if (refusal) { out("crawl-msg", esc(refusal), "err"); return; }
+   out("crawl-msg", "saving…");
++  // MOCK-UP (#1669, D4): sent only to an engine that has the setting (`deletion_order`,
++  // the capability that claims it), so an older one -- B1's included -- is never handed a
++  // key it would refuse.
++  const order = capabilityMode("deletion_order") === "present"
++    ? (document.querySelector('input[name="deletion_order"]:checked') || {}).value : "";
+   try {
+     await post("/api/settings", {
++      ...(order ? { deletion_order: order } : {}),
+       crawl_honour_delay: $("crawl_honour_delay").checked ? "1" : "0",
+       crawl_min_interval_s: String(interval),
+       directory_crawl_workers: String(Math.min(
+@@ -1880,6 +1907,69 @@ function wireSourceColumns() {
+   }
+ }
+ 
++/**
++ * MOCK-UP (#1669 round 2, PROPOSAL-v2 §4, E3): what a deletion changes in the source
++ * editor, and nothing else -- its holds line, its scope line and whether "Erase data" is
++ * offered. On an engine that runs Erase as a job, "Erase data" is not offered while a
++ * deletion job for this source is open (the engine's yes/no `deletion_live`) -- a press
++ * already owed is not offered twice -- nor once its holds read as nothing ("no live
++ * action, no trigger"). Legacy and refused engines keep today's button.
++ *
++ * IT WRITES NO INPUT (stage-5 round 2, states-r2-shwc-r2-1): a settled deletion redraws
++ * this, never `renderSourceEditor`, which rewrites the form from the stored row -- that
++ * redraw, run on every job's hand-off, put "Madar" back over a name he had typed and not
++ * saved, with the caret still in the field. Three callers: the editor's own render, any
++ * settle that moved this source's list row (refreshEditorHolds, stage-5 round 3) and the
++ * editor's own Erase press (wipeSourceData).
++ */
++function drawEditorHolds(source) {
++  const price = !source.kind;
++  // The list row these holds were drawn beside (refreshEditorHolds, stage-5 round 3).
++  state.editingRowSeen = {products: source.products, observations: source.observations,
++                          deletion_live: Boolean(source.deletion_live)};
++  $("source-edit-wipe-scope").textContent = "";
++  state.editingHolds = null;
++  state.editingDeleteMode = price ? capabilityMode("source_delete") : "";
++  offerEraseData(!(state.editingDeleteMode === "present" && Boolean(source.deletion_live)));
++  // His order (D4), read beside the holds so "Erase data" opens its dialog at once
++  // (readDeletionOrder, stage-5 round 1).
++  if (state.editingDeleteMode === "present") readDeletionOrder();
++  if (!price) {
++    // What a card holds is on the card itself; this route is the manifest's.
++    $("source-edit-holds").textContent = "—";
++    return;
++  }
++  $("source-edit-holds").textContent = "…";
++  // What it HOLDS, fetched rather than guessed: a destructive button that says
++  // how much it is about to erase is the difference between a choice and a
++  // guess. Failure here must not block the editor, so it degrades to a dash.
++  api("/api/sources/" + encodeURIComponent(source.source_key)).then((detail) => {
++    if (state.editingSourceKey !== source.source_key) return;   // moved on
++    const holds = detail.holds || {};
++    const parts = [];
++    // MOCK-UP (#1669 round 2): "rows", the card's word for this count ([Row 48,213])
++    // and the shared dialog's and the job summary's -- the editor's Erase now opens
++    // that dialog over this line, and one count reads with one noun. Was "prices".
++    // Stage-5 round 1 (states-r1-R5-W2): through the dialog's own `countOf`, so at 1
++    // this line reads "1 product · 1 row" as the dialog over it does, not "1 products".
++    if (holds.products) parts.push(countOf(holds.products, "product", "products"));
++    if (holds.observations) parts.push(countOf(holds.observations, "row", "rows"));
++    if (holds.details) parts.push(countOf(holds.details, "detail", "details"));
++    $("source-edit-holds").textContent = parts.length ? parts.join(" · ") : "nothing yet";
++    $("source-edit-wipe-scope").textContent = parts.length
++      ? `This would erase ${parts.join(", ")}.` : "";
++    // MOCK-UP (#1669 round 2): the counts the shared dialog names (D13), read once.
++    state.editingHolds = {products: Number(holds.products || 0),
++                          rows: Number(holds.observations || 0)};
++    if (state.editingDeleteMode === "present" && !parts.length) offerEraseData(false);
++  }).catch(() => {
++    if (state.editingSourceKey !== source.source_key) return;   // moved on
++    $("source-edit-holds").textContent = "—";
++    // The dialog says the counts could not be read, rather than say nothing (R6-4).
++    state.editingHolds = {failed: true};
++  });
++}
++
+ function renderSourceEditor(source) {
+   state.editingSourceKey = source.source_key;
+   state.editingRulesKey = source.site_key || source.source_key;
+@@ -1934,28 +2024,8 @@ function renderSourceEditor(source) {
+   if ($("source-edit-vat")) $("source-edit-vat").value = source.vat_mode || "incl";
+   out("source-edit-rename-result", "");
+   out("source-edit-danger-result", "");
+-  $("source-edit-wipe-scope").textContent = "";
+-  if (!price) {
+-    // What a card holds is on the card itself; this route is the manifest's.
+-    $("source-edit-holds").textContent = "—";
+-  } else {
+-    $("source-edit-holds").textContent = "…";
+-    loadSourceColumns(source.source_key);
+-    // What it HOLDS, fetched rather than guessed: a destructive button that says
+-    // how much it is about to erase is the difference between a choice and a
+-    // guess. Failure here must not block the editor, so it degrades to a dash.
+-    api("/api/sources/" + encodeURIComponent(source.source_key)).then((detail) => {
+-      if (state.editingSourceKey !== source.source_key) return;   // moved on
+-      const holds = detail.holds || {};
+-      const parts = [];
+-      if (holds.products) parts.push(`${holds.products.toLocaleString()} products`);
+-      if (holds.observations) parts.push(`${holds.observations.toLocaleString()} prices`);
+-      if (holds.details) parts.push(`${holds.details.toLocaleString()} details`);
+-      $("source-edit-holds").textContent = parts.length ? parts.join(" · ") : "nothing yet";
+-      $("source-edit-wipe-scope").textContent = parts.length
+-        ? `This would erase ${parts.join(", ")}.` : "";
+-    }).catch(() => { $("source-edit-holds").textContent = "—"; });
+-  }
++  if (price) loadSourceColumns(source.source_key);
++  drawEditorHolds(source);
+ 
+   $("source-edit-fold").checked = Boolean(source.fold_variants);
+   $("source-edit-active").checked = Boolean(source.active);
+@@ -1992,10 +2062,31 @@ function renderSourceEditor(source) {
+ // the capability, or Chrome did not say its version -- so the refusal is said and his
+ // crawl choices are held. Guessing `legacy` there sends robots to an /edit that, on a
+ // new engine, refuses them.
++/** MOCK-UP (#1669 round 2, PROPOSAL-v2 §4): "Erase data" and the intro that tells it
++ *  apart from "Stop tracking" are shown or withheld together. Two callers: the editor's
++ *  render (a deletion open) and its holds read (nothing to erase). */
++function offerEraseData(shown) {
++  $("source-edit-erase").hidden = !shown;
++  $("source-edit-danger-intro").hidden = !shown;
++}
++
+ function sourceRulesMode() {
+-  if (!capabilityRefusal("source_rules")) return "rules";
++  const mode = capabilityMode("source_rules");
++  return mode === "present" ? "rules" : mode;
++}
++
++/**
++ * MOCK-UP (#1669 round 2, PROPOSAL-v2 §2.9): `sourceRulesMode`'s three-way gate, for
++ * any key. `present`: this engine deploys it. `legacy`: it is KNOWN not to -- its report
++ * lists no such key, or it is too old to report at all (404). `refused`: nothing can be
++ * known -- the report failed or timed out, this extension is older than the capability,
++ * or Chrome did not say its version. Told apart BEFORE the press, never from the
++ * answer's shape. Two callers: `source_rules` and `source_delete`.
++ */
++function capabilityMode(key) {
++  if (!capabilityRefusal(key)) return "present";
+   const deployed = deployedFrom(state.versionReport);
+-  if ((deployed && !deployed.source_rules) || state.versionStatus === "unsupported") {
++  if ((deployed && !deployed[key]) || state.versionStatus === "unsupported") {
+     return "legacy";
+   }
+   return "refused";
+@@ -2488,6 +2579,41 @@ async function stopTrackingSource() {
+ async function wipeSourceData() {
+   const source = state.sources.find((i) => i.source_key === state.editingSourceKey);
+   if (!source) return;
++  // MOCK-UP (#1669 round 2, PROPOSAL-v2 §2.9): WHICH ENGINE, decided before the press.
++  // `present`: the shared typed dialog, and the press queues a job (his decision 3).
++  // `refused`: nothing can be known, so the refusal is said and nothing is sent -- the
++  // `source_rules` precedent. `legacy`: today's path below, unchanged.
++  const mode = capabilityMode("source_delete");
++  if (mode === "refused") {
++    out("source-edit-danger-result",
++        `${icon("material-close", "sm")} ${esc(capabilityRefusal("source_delete"))}`,
++        "err icon-label");
++    // The line sits below the button, under the fold of a panel this short: brought
++    // into view, or a press would change nothing he can see (G2-17b, G4-06b).
++    $("source-edit-danger-result").scrollIntoView({ block: "nearest" });
++    return;
++  }
++  if (mode === "present") {
++    out("source-edit-danger-result", "");
++    const button = $("source-edit-wipe");
++    const answer = await askDeletion({key: source.source_key, kind: "source_erase",
++      counts: state.editingHolds, returnFocus: button});
++    if (!answer) return;
++    // A PRESS ALREADY OWED IS NOT OFFERED TWICE (§4), here as on the card: what a
++    // deletion changes in the editor is drawn again from a fresh read, which lists a
++    // deletion open for this key, so "Erase data" is withheld -- and nothing he typed in
++    // the form is rewritten (drawEditorHolds, stage-5 round 2). Focus, which went back to
++    // it, moves to the section's heading -- the logical place left when the invoker is
++    // gone (APG Dialog) -- kept clear of the toast.
++    await loadSources();
++    const same = state.sources.find((i) => i.source_key === state.editingSourceKey);
++    if (same && currentViewName() === "source-edit") drawEditorHolds(same);
++    if (!$("source-edit-erase").hidden) { keepClearOfToast(button); return; }
++    const heading = $("source-edit-danger-heading");
++    heading.focus({ preventScroll: true });
++    keepClearOfToast(heading);
++    return;
++  }
+   // Typed, like the rename and for the same reason: this one cannot be
+   // undone except from the backup it takes on the way.
+   const typed = window.prompt(
+@@ -2516,6 +2642,12 @@ async function wipeSourceData() {
+   }
+ }
+ 
++// MOCK-UP (#1669, stage-5 round 3): whether GET /api/sources has answered once. Retry's
++// third clause asks the list (`retryOffered`), and a list never read is not a list that
++// lacks the key: until then the clause asks nothing and a press's own 404 answers.
++let sourcesRead = false;
++function listedSources() { return sourcesRead ? state.sources : null; }
++
+ async function loadSources() {
+   try {
+     const [{ sources }, schedules] = await Promise.all([
+@@ -2524,6 +2656,7 @@ async function loadSources() {
+       scheduleSwitchOn() ? api("/api/schedules").catch(() => null) : null,
+     ]);
+     state.sources = sources;
++    sourcesRead = true;
+     if (scheduleSwitchOn()) {
+       state.schedules = schedules
+         ? new Map(schedules.schedules.map((item) => [item.source_key, item])) : null;
+@@ -3859,6 +3992,8 @@ function closeDisconnectDialog({ restoreFocus = true } = {}) {
+     disconnectReturnFocus.focus({ preventScroll: true });
+   }
+   disconnectReturnFocus = null;
++  // MOCK-UP (#1669, stage-5 round 4): a deletion held while this dialog was open.
++  sayHeldSettle();
+ }
+ 
+ function disconnectDialogIsOpen() {
+@@ -5842,6 +5977,16 @@ function renderMiniplayer(job, queued) {
+   // question use, from the Sources identity -- "3 sites" named none of them.
+   const named = jobLabel(job, state.sources);
+   $("mini-title").textContent = `${named} — ${job.status.replace(/_/g, " ")}`;
++  // MOCK-UP (#1669 round 2, §3-§4): a deletion is named WHOLE here. The card draws no
++  // status line for it and the toast is gone after 4 s, so this bar is what names it on
++  // every other tab -- and the shipped ellipsis cut "Erase collected data · madar.com"
++  // to "Erase col…" at 320 px, the action and the source both lost. Its name wraps, with
++  // the progress under it; every other kind keeps today's one line.
++  // DRAWING AID ONLY (stage-5 round 3, the G4-08b inspection): his Q4's second option,
++  // the wrap only where the panel is at least `__SCRAPEX_MINI_WRAP_MIN_HEIGHT` px tall,
++  // drawn so he chooses from the picture (G4-08c, G4-08d). Unset, the design as drawn.
++  const minHeight = Number(window.__SCRAPEX_MINI_WRAP_MIN_HEIGHT || 0);
++  box.classList.toggle("mini-wraps", isDeletion(job) && window.innerHeight >= minHeight);
+   const prog = miniProgress(job);
+   $("mini-pct").textContent = prog.text;
+   $("mini-bar").style.width = prog.pct + "%";
+@@ -5855,6 +6000,11 @@ function renderMiniplayer(job, queued) {
+   const paused = job.status === "paused";
+   $("mini-pause").textContent = paused ? "Resume" : "Pause";
+   $("mini-pause").dataset.control = paused ? "resume" : "pause";
++  // MOCK-UP (#1669 round 2, J7): only the controls this job can take -- a deletion is
++  // never paused, and is cancelled only before it changes anything (`controlsFor`).
++  const can = controlsFor(job);
++  $("mini-pause").classList.toggle("hidden", !can.some((c) => c === "pause" || c === "resume"));
++  $("mini-cancel").classList.toggle("hidden", !can.includes("cancel"));
+ }
+ 
+ function armIdleProbe() {
+@@ -5914,6 +6064,7 @@ async function pollJobOnce() {
+   jobs = jobs.filter((job) => job && !isSettled(job));
+   jobsTick(jobs, order);
+   noticeActiveSet(jobs);
++  const settledDeletions = deletionsThatSettled(jobs);
+ 
+   // ISSUE 778. This was `jobs[0]`, and the list comes back newest first -- so a job
+   // entered eighteen seconds after the one doing the work was drawn instead of it.
+@@ -5945,7 +6096,9 @@ async function pollJobOnce() {
+     // interpretation's own log opens by naming the crawl that started it
+     // (`scrapex/directoryjob.py`). That is durable, it survives every poll, and it is
+     // there when he scrolls back.
+-    if (state.jobRef && state.jobRef !== job.job_ref) await redrawWhatTheJobChanged();
++    const handoff = Boolean(state.jobRef && state.jobRef !== job.job_ref);
++    if (handoff) await redrawWhatTheJobChanged();
++    await sayDeletionsSettled(settledDeletions, handoff, jobs);
+     state.jobRef = job.job_ref;
+     renderMiniplayer(job, Math.max(0, jobs.length - 1));
+     renderActivity(job);
+@@ -5964,6 +6117,7 @@ async function pollJobOnce() {
+   }
+   // Nothing active. Report how the last one ended, then refresh the counts.
+   renderMiniplayer(null);
++  const redrawn = Boolean(state.jobRef);
+   if (state.jobRef) {
+     // The same redraw as the handoff, for the same reason -- see the function.
+     // NOTHING ACTIVE, so `#activity` has no live job to belong to and the verdict can
+@@ -5978,10 +6132,171 @@ async function pollJobOnce() {
+     state.jobRef = null;
+     await redrawWhatTheJobChanged();
+   }
++  await sayDeletionsSettled(settledDeletions, redrawn, jobs);
+   refreshRunButton();
+   if (document.visibilityState === "visible") armIdleProbe();
+ }
+ 
++/**
++ * MOCK-UP (#1669, stage-5 round 1, a11y-r1-A3-4): A DELETION THAT SETTLES IS SAID ON THE
++ * PAGE HE IS ON. The dialog closed when the job was queued, the mini-player hides when it
++ * settles, and its status was announced only in #jobs-announce, inside the Jobs view -- so
++ * on Data a card vanished, or a failed erase left everything as it was, with no word.
++ * The toast is the region on every view (app.html, role=status), Sonner's tool for an
++ * outcome whose surface has closed (sonner.mdx@86c813ec:63-64); a failure names its next
++ * step (:74). On Jobs, jobsAnnounce already says it, so the toast stays quiet there.
++ *
++ * `openDeletions`: the deletion jobs the last tick saw open. One GET /api/jobs/{ref} per
++ * deletion that leaves the list, for its final status; a read that fails is asked again
++ * at the next tick rather than dropped.
++ */
++const openDeletions = new Set();
++
++function deletionsThatSettled(jobs) {
++  const now = jobs.filter((job) => isDeletion(job)).map((job) => job.job_ref);
++  const gone = [...openDeletions].filter((ref) => !now.includes(ref));
++  openDeletions.clear();
++  now.forEach((ref) => openDeletions.add(ref));
++  return gone;
++}
++
++let heldSettle = null;     // {text, rank}: the outcome a dialog is holding back
++
++function dialogIsOpen() {
++  return Boolean(document.querySelector(".modal-veil:not(.hidden)"));
++}
++
++const settleRank = (job) => (["failed", "partially_completed"].includes(job.status) ? 0
++  : job.status === "completed" ? 1 : 2);
++
++/** The outcome a dialog held, said once it has closed and `after` (the redraw it waited
++ *  for) has run -- unless the close put its own outcome in the toast, the hand-off after
++ *  a press ("Queued in Jobs: …"): one outcome per toast, and the held one is on its Jobs
++ *  row, where that hand-off points. */
++function sayHeldSettle(after = null) {
++  if (!heldSettle) return;
++  Promise.resolve(after).finally(() => setTimeout(() => {
++    if (!heldSettle || dialogIsOpen()) return;
++    const { text } = heldSettle;
++    heldSettle = null;
++    if ($("toast").textContent) return;
++    showToast(text);
++    const at = document.activeElement;
++    if (at && at !== document.body) keepClearOfToast(at);
++  }, 0));
++}
++
++/** `redrawn`: this tick already redrew what a job changed (the cards, the lists), so the
++ *  toast never names an outcome the page under it does not show yet. `open`: this tick's
++ *  active jobs, which decide whether Jobs offers a Retry (`retryOffered`).
++ *
++ *  ONE OUTCOME PER TOAST (stage-5 round 3; refs-r3-J11, a11y-r3-2, words-r3-shwc-8), as
++ *  Sonner gives each outcome its own toast, for Sonner's 4 s (sonner.tsx@86c813ec:9).
++ *  When more than one deletion settles in a tick -- an Erase that fails on free space
++ *  right after the one before it used the room -- the toast says the most urgent, a
++ *  failed or partial one first. What must persist or be reached is not a 4 s message:
++ *  every outcome stays on its Jobs row, with its summary, its log and its Retry, the
++ *  surface the panel already has for that. Round 2 wrote every outcome into one toast, up
++ *  to 28 words and eight lines at 320 px, dimmed under an open dialog's veil.
++ *
++ *  HELD WHILE A DIALOG IS OPEN (stage-5 round 4, a11y-r4-1), as the Data and Jobs
++ *  redraws already are (datasetsHolding, jobsHolding; answerConfirm runs them on close):
++ *  the outcome waits in `heldSettle` (the most urgent one) and is said when the
++ *  dialog closes, after the Data list it is an outcome of has redrawn. Round 3 drew it
++ *  above the veil, click-through: at 320 px it hid the typed dialog's actions and a press
++ *  on its words reached the Erase or the restore under it, and Tab landed on a Cancel it
++ *  covered whole. Sonner's own form, the toaster above the modal taking the pointer
++ *  (sonner.tsx@86c813ec:21-23), is drawn beside this as a reference (G3-23s,
++ *  window.__SCRAPEX_TOAST_FORM = "sonner"); it still hides the actions and the focus.
++ *
++ *  THE EDITOR (stage-5 round 3, a11y-r3-1): a source no list holds any more -- its
++ *  Delete completed, or closed its registration -- has no editor to stay on, so the
++ *  panel goes back to the Library, as Stop tracking does (stopTrackingSource). That
++ *  swaps the page he was typing in, a materially changed page state, which a toast
++ *  must not be the only word for (sonner.mdx@86c813ec:66, :71-72): the Library says it
++ *  in its own line, an Admonition-style status (`sourcesNotice`), and focus goes there;
++ *  that job takes no toast. The editor's holds follow its list row on any settle
++ *  (`refreshEditorHolds`, called by redrawWhatTheJobChanged). */
++async function sayDeletionsSettled(refs, redrawn, open = []) {
++  if (!refs.length) return;
++  if (!redrawn) await redrawWhatTheJobChanged();
++  const settled = [];
++  for (const ref of refs) {
++    let job;
++    try { job = await api(`/api/jobs/${encodeURIComponent(ref)}`); }
++    catch (_) { openDeletions.add(ref); continue; }
++    if (!isSettled(job)) { openDeletions.add(ref); continue; }
++    settled.push(job);
++  }
++  const key = state.editingSourceKey;
++  const ofEditor = (job) => (job.source_keys || []).includes(key);
++  let toSay = settled;
++  if (currentViewName() === "source-edit" && !confirmIsOpen() && settled.some(ofEditor)
++      && !state.sources.some((i) => i.source_key === key)) {
++    const job = settled.find(ofEditor);
++    const inside = $("view-source-edit").contains(document.activeElement)
++      || document.activeElement === document.body;
++    showView("sources");
++    // WHY THE PAGE CHANGED, FIRST, AND SHORT: the job's outcome in full is its Jobs row's.
++    // The summary's sentence made this line 228 px tall at 320 px, and #view-sources does
++    // not scroll (app.css:432), so in a 320 px-high panel its end was cut and unreachable.
++    sourcesNotice(`${key} is no longer in your sources, so its editor closed. `
++      + settledSentence(job, open, { summary: false }));
++    if (inside) $("source-manager-notice").focus({preventScroll: true});
++    toSay = settled.filter((one) => !ofEditor(one));
++  }
++  if (!toSay.length || currentViewName() === "jobs") return;
++  const [first] = [...toSay].sort((a, b) => settleRank(a) - settleRank(b));
++  const sonner = window.__SCRAPEX_TOAST_FORM === "sonner";   // REFERENCE ONLY (G3-23s)
++  if (dialogIsOpen() && !sonner) {
++    if (!heldSettle || settleRank(first) <= heldSettle.rank) {
++      heldSettle = { text: settledSentence(first, open), rank: settleRank(first) };
++    }
++    return;
++  }
++  $("toast").classList.toggle("toast-sonner-form", sonner);
++  showToast(settledSentence(first, open));
++  const at = document.activeElement;
++  if (at && at !== document.body) keepClearOfToast(at);
++}
++
++/** C-t2 (stage-5 round 2; round 3): one settled deletion, in words. Its name and how it
++ *  ended, as its Jobs row says them; then the FIRST SENTENCE of its summary, which the
++ *  engine writes to say what decided the state AND, for a failure, its cause and what to
++ *  do first ("Nothing was erased: not enough free space for its backup, so free some
++ *  space or choose another backup folder first."; states-r3-shwc-3), leaving the backup
++ *  path to the row; then, for a failed or partial one, its next step -- "Retry it in
++ *  Jobs." where Jobs offers Retry (copywriting.mdx@86c813ec:66, :91; sonner.mdx@
++ *  86c813ec:74 "Keep error copy specific and include the next step"). A job with no
++ *  summary (a cancel) is named with how it ended. `summary: false` leaves the summary's
++ *  sentence to the Jobs row (the Library's line, G4-13). */
++function settledSentence(job, open = [], { summary = true } = {}) {
++  const ended = `${jobLabel(job, state.sources)}: ${statusWords(job.status)}.`;
++  const fact = !summary ? "" : String(job.error_summary || "").trim().split(/(?<=\.)\s+/)[0] || "";
++  const failed = ["failed", "partially_completed"].includes(job.status);
++  const next = !failed ? ""
++    : retryOffered(job, open, listedSources()) ? "Retry it in Jobs." : "Its log is in Jobs.";
++  return [ended, fact, next].filter(Boolean).join(" ");
++}
++
++/** MOCK-UP (#1669, stage-5 round 3, a11y-r3-1): the Library's one line saying why the
++ *  panel brought him there. The panel's inline state component, `.banner`
++ *  (components.css:370, Jobs' own `jobsBanner`), as Supabase's Admonition with a
++ *  description and no title (admonition.mdx@86c813ec:20). Empty text hides it.
++ *
++ *  IT CLEARS ONCE FOCUS MOVES ON (stage-5 round 4, a11y-r4-2): it was focused and is
++ *  role=status, so it has been said, and the Library does not scroll (app.css:432): while
++ *  it is up its height comes out of the card, and in a 320 px-high panel that left the
++ *  list 0 px tall, so every Edit a Tab reached was painted 0 of its 26 px and the focus
++ *  scrolled a card that has no scrollbar. Focus leaving it (Tab, a press elsewhere), or
++ *  first landing anywhere else, clears it; any navigation still does (showView). */
++function sourcesNotice(text) {
++  const line = $("source-manager-notice");
++  if (!line) return;
++  line.textContent = text;
++  line.classList.toggle("hidden", !text);
++}
++
+ /** Redraw what a finished job changed — BOTH surfaces, not only the one on Run.
+  *
+  * `loadSources()` redraws `#sites`, which lives in `<section id="view-run">`. The
+@@ -5995,6 +6310,33 @@ async function pollJobOnce() {
+ async function redrawWhatTheJobChanged() {
+   await loadSources();
+   if (currentViewName() === "data") await loadDatasets();
++  // MOCK-UP (#1669, stage-5 round 3, states-r3-shwc-4): and the open editor's holds,
++  // when ANY job moved its source's row -- a crawl of it included.
++  if (currentViewName() === "source-edit") refreshEditorHolds();
++}
++
++/** MOCK-UP (#1669, stage-5 round 3, states-r3-shwc-4): THE EDITOR'S HOLDS FOLLOW ITS LIST
++ *  ROW. Round 2 redrew them only when a deletion of the edited source settled, so a crawl
++ *  of it that settled left the old counts in the holds line, in "This would erase …" and
++ *  in the Erase dialog the editor opens -- an undercount of what the job would erase,
++ *  while the list the panel had just read held the new one. Now: whenever the row's
++ *  counts or its deletion flag differ from the ones the holds were drawn beside, the
++ *  holds are drawn again (`drawEditorHolds`: one GET /api/sources/{key}, and no input
++ *  written, so G4-12's typing survives). A settle that did not move this row reads
++ *  nothing (G4-12: 0). Held while the dialog is open over the editor; its close asks
++ *  again (`answerConfirm`). */
++function refreshEditorHolds() {
++  if (currentViewName() !== "source-edit" || confirmIsOpen()) return;
++  const same = state.sources.find((i) => i.source_key === state.editingSourceKey);
++  if (!same) return;
++  const seen = state.editingRowSeen;
++  if (seen && seen.products === same.products && seen.observations === same.observations
++      && seen.deletion_live === Boolean(same.deletion_live)) return;
++  // The identity card's "[Row N]" is the same list row's count: redrawn with it, or it
++  // reads the old number beside the new holds (G4-12b). Its HTML holds no input.
++  $("source-edit-identity").innerHTML = sourceIdentity(
++    same, false, Number(same.observations || 0).toLocaleString());
++  drawEditorHolds(same);
+ }
+ 
+ /** `fresh`: a NEW read issued after the caller's own change, never one already in
+@@ -6094,6 +6436,24 @@ async function confirmedControl(control, label) {
+ 
+ let confirmReturnFocus = null;
+ let confirmSettle = null;
++// MOCK-UP (#1669 round 2): the typed question that is open, or null for a plain one:
++// {typed, go, working, run, busy}. `run` is the press itself -- here, the POST that
++// QUEUES a job, usually under a second -- awaited inside the dialog so a refusal stays
++// in front of him with what he typed (TextConfirmModal's composition). Nothing waits
++// in here for the work: the work is a job in Jobs (his decision 1).
++let confirmAsked = null;
++
++/** MOCK-UP (#1669 round 2, F7): both sides trimmed, as TextConfirmModal.tsx@86c813ec:94-101
++ *  does; still case-sensitive. */
++const typedMatches = (asked) =>
++  $("confirm-typed-input").value.trim() === String(asked.typed || "").trim();
++
++/** MOCK-UP (#1669 round 2, A3-1): focus a control inside the dialog and scroll the card
++ *  only as far as it takes to show it -- `.modal-card` scrolls on a short panel. */
++function focusInConfirm(node) {
++  node.focus({ preventScroll: true });
++  node.scrollIntoView({ block: "nearest", inline: "nearest" });
++}
+ 
+ /**
+  * Ask one irreversible question in `#confirm-veil` and resolve to his answer.
+@@ -6102,41 +6462,191 @@ let confirmSettle = null;
+  * Cancel its "Cancel" meant KEEP. Focus opens on the choice that changes nothing, Tab
+  * stays inside, and Escape or a click on the veil answers no -- the alertdialog pattern
+  * (WAI-ARIA APG). Focus goes back to whatever he pressed.
++ *
++ * MOCK-UP (#1669 round 2, PROPOSAL-v2 §6): `typed` asks him to type that string first
++ * (TextConfirmModal): focus opens in the field, and the action stays disabled until the
++ * trimmed value matches, with no message while it does not. `run` makes the press here,
++ * with `working` on the action while it is in flight; the promise resolves to
++ * {answer} on success, or to false when he cancels. `returnFocus` may be a function,
++ * asked when the dialog closes, so focus finds an invoker a redraw replaced. `named`
++ * may be a node and `copy` a list of paragraphs. Existing callers pass none of these.
+  */
+-function askToConfirm({ title, named = "", copy, keep, go, tone = "danger" }) {
++function askToConfirm({ title, named = "", copy, keep, go, tone = "danger",
++                        typed = "", working = "", run = null, returnFocus = null }) {
+   if (confirmSettle) confirmSettle(false);
+-  confirmReturnFocus = document.activeElement;
++  confirmReturnFocus = returnFocus || document.activeElement;
++  confirmAsked = typed || run ? { typed, go, working, run, busy: false } : null;
+   $("confirm-title").textContent = title;
+   const body = $("confirm-copy");
+   body.textContent = "";
+-  if (named) {
++  if (named instanceof Node) {
++    body.append(named);
++  } else if (named) {
+     const who = document.createElement("strong");
+     who.textContent = named;
+     body.append(who, document.createElement("br"));
+   }
+-  body.append(document.createTextNode(copy));
++  if (Array.isArray(copy)) {
++    for (const line of copy) {
++      const paragraph = document.createElement("p");
++      paragraph.textContent = line;
++      body.append(paragraph);
++    }
++  } else {
++    body.append(document.createTextNode(copy));
++  }
+   $("confirm-keep").textContent = keep;
+   $("confirm-go").textContent = go;
+   // danger, warning, or "" for primary: the button variant the question needs.
+   $("confirm-go").className = tone;
++  $("confirm-go").removeAttribute("aria-disabled");
++  $("confirm-go").removeAttribute("aria-busy");
++  $("confirm-keep").disabled = false;
++  $("confirm-alert").textContent = "";
++  $("confirm-status").textContent = "";
++  const field = $("confirm-typed-input");
++  field.value = "";
++  $("confirm-typed").classList.toggle("hidden", !typed);
++  if (typed) {
++    const label = $("confirm-typed-label");
++    const key = document.createElement("code");
++    key.textContent = typed;
++    label.textContent = "";
++    label.append("Type ", key, " to confirm.");
++    field.placeholder = "Type the source key";
++  }
++  $("confirm-go").disabled = Boolean(typed);
+   $("confirm-veil").classList.remove("hidden");
+-  $("confirm-keep").focus({ preventScroll: true });
++  $("confirm-dialog").scrollTop = 0;
++  if (typed) focusInConfirm(field);
++  else $("confirm-keep").focus({ preventScroll: true });
+   return new Promise((resolve) => { confirmSettle = resolve; });
+ }
+ 
+ function answerConfirm(yes) {
+   const veil = $("confirm-veil");
+   if (!veil || veil.classList.contains("hidden")) return;
++  // MOCK-UP (#1669 round 2, D8'): while the press is in flight nothing closes the
++  // dialog -- not Cancel, Escape or the veil (DeleteProjectModal.tsx@86c813ec:147-149).
++  if (confirmAsked && confirmAsked.busy) return;
+   veil.classList.add("hidden");
++  confirmAsked = null;
+   const settle = confirmSettle;
+   confirmSettle = null;
+-  if (confirmReturnFocus && confirmReturnFocus.isConnected) {
+-    confirmReturnFocus.focus({ preventScroll: true });
++  const back = typeof confirmReturnFocus === "function" ? confirmReturnFocus()
++    : confirmReturnFocus;
++  if (back && back.isConnected) {
++    back.focus({ preventScroll: true });
+   }
+   confirmReturnFocus = null;
+   if (settle) settle(yes);
+   // A Jobs redraw waits while the question is open; it happens now.
+   if (jobsPage.held) renderJobs();
++  // MOCK-UP (#1669 round 2, §5.7): and so does a Data redraw.
++  const caughtUp = datasetsHeld ? loadDatasets() : null;
++  // Stage-5 round 3: the editor under it catches up with its list row.
++  refreshEditorHolds();
++  // Stage-5 round 4 (a11y-r4-1): and a deletion that settled meanwhile is said now, after
++  // that redraw -- unless this close said its own outcome (the hand-off).
++  sayHeldSettle(caughtUp);
++}
++
++/**
++ * MOCK-UP (#1669 round 2, D8'): the press in flight. aria-disabled, NOT disabled
++ * (components.css:449-455, #1542): disabling the focused button drops focus to <body>.
++ * Cancel is disabled (TextConfirmModal.tsx@86c813ec:220-229); the field stays enabled
++ * (:207-212). The working label is also written to `#confirm-status`, a polite
++ * role=status region that is visually hidden, so it is heard once and drawn once.
++ */
++function setConfirmBusy(asked, busy) {
++  asked.busy = busy;
++  const go = $("confirm-go");
++  if (busy) {
++    focusInConfirm(go);
++    go.setAttribute("aria-disabled", "true");
++    go.setAttribute("aria-busy", "true");
++    $("confirm-alert").textContent = "";
++  } else {
++    go.removeAttribute("aria-disabled");
++    go.removeAttribute("aria-busy");
++  }
++  go.textContent = busy ? asked.working : asked.go;
++  go.disabled = !busy && Boolean(asked.typed) && !typedMatches(asked);
++  $("confirm-keep").disabled = busy;
++  $("confirm-status").textContent = busy ? asked.working : "";
++}
++
++/**
++ * MOCK-UP (#1669 round 2, D9', §6.4): what a failed press says, inside the dialog. The
++ * engine's own sentence, verbatim, with nothing appended; and where no HTTP answer came,
++ * only what the panel can know. A refused connection and a dropped one look the same
++ * from here, so neither sentence says which, and both say where to look.
++ */
++function confirmFailure(error) {
++  // A 409 `source_busy` names the open job by the Jobs row's own name (`jobLabel`,
++  // "one name for one job"), from the refusal's fields (proposed engine fields, PR B):
++  // a job ref is shown on no row and the Jobs search does not match one, while the
++  // label is what the row, the mini-player and the search all carry. An engine that
++  // sends no such fields keeps its own sentence, verbatim.
++  //
++  // "OR CANCEL IT IN JOBS" ONLY WHEN JOBS OFFERS IT (stage-5 round 1, states-r1-R5-H1): a
++  // deletion past its backup takes no Cancel (`set_control`, mirrored by `controlsFor`),
++  // and nothing else in the refusal says which stage it is in. The engine says so in
++  // `cancellable` (proposed engine field, PR B), from the rule `set_control` applies.
++  //
++  // A PAUSED JOB DOES NOT FINISH ON ITS OWN (stage-5 round 2, states-r2-shwc-r2-5): Jobs
++  // offers it Resume and Cancel (controlsFor), and says it "moves when you resume it", so
++  // "Let it finish" would send him to wait for nothing. The next step follows the status.
++  //
++  // AND SO DO THE TWO ON THEIR WAY THERE (stage-5 round 3, words-r3-shwc-7): a PAUSING job
++  // will not finish either -- it stops at its next boundary and waits for Resume -- and
++  // Jobs offers it Cancel only; a CANCELLING job is already ending, and Jobs offers it no
++  // Cancel (menuControls), so its only next step is to wait for it to stop.
++  const busy = error && error.kind === "http" && error.status === 409 && error.body;
++  if (busy && busy.error === "source_busy" && busy.job_kind && busy.status) {
++    const next = busy.status === "paused"
++      ? "Resume it and let it finish, or cancel it in Jobs, then try again."
++      : busy.status === "pausing"
++        ? "Cancel it in Jobs, or resume it once it has paused, then try again."
++      : busy.status === "cancelling" ? "Try again once it has stopped."
++      : busy.cancellable === false ? "Let it finish, then try again."
++      : "Let it finish, or cancel it in Jobs, then try again.";
++    return `${jobLabel(busy, state.sources)} is ${statusWords(busy.status)}. ${next} `
++      + "Nothing new was queued.";
++  }
++  if (error && error.kind === "http") return (error && error.message) || "";
++  if (isTimeoutError(error)) {
++    return "No answer from the engine. If your press reached it, the job is listed in Jobs.";
++  }
++  return "Couldn't reach the engine. If your press reached it, the job is listed in Jobs.";
++}
++
++async function pressConfirmGo() {
++  const asked = confirmAsked;
++  if (!asked) { answerConfirm(true); return; }
++  if (asked.busy) return;
++  if (asked.typed && !typedMatches(asked)) return;
++  if (!asked.run) { answerConfirm(true); return; }
++  setConfirmBusy(asked, true);
++  let answer;
++  try {
++    answer = await asked.run();
++  } catch (error) {
++    if (asked !== confirmAsked) return;
++    setConfirmBusy(asked, false);
++    // role="alert", BELOW the actions (sonner.mdx@86c813ec:69-70,
++    // connect-interstitials.mdx@86c813ec:214-216). Written fresh, so a failure that
++    // repeats its words is announced again. Focus stays on the action.
++    const line = $("confirm-alert");
++    line.textContent = "";
++    line.textContent = confirmFailure(error);
++    line.scrollIntoView({ block: "nearest", inline: "nearest" });
++    focusInConfirm($("confirm-go"));
++    return;
++  }
++  if (asked !== confirmAsked) return;
++  setConfirmBusy(asked, false);
++  answerConfirm({ answer });
+ }
+ 
+ function confirmIsOpen() {
+@@ -6144,15 +6654,18 @@ function confirmIsOpen() {
+   return Boolean(veil) && !veil.classList.contains("hidden");
+ }
+ 
+-/** Keep Tab inside the question while it is open. */
++/** Keep Tab inside the question while it is open: the field (when it asks for one),
++ *  Cancel, the action -- each that can take focus now. */
+ function trapConfirmFocus(event) {
+   if (event.key !== "Tab" || !confirmIsOpen()) return;
+-  const choices = [$("confirm-keep"), $("confirm-go")];
+-  const at = choices.indexOf(document.activeElement);
++  const choices = [$("confirm-typed-input"), $("confirm-keep"), $("confirm-go")]
++    .filter((node) => !node.disabled && node.offsetParent !== null);
+   event.preventDefault();
++  if (!choices.length) return;
++  const at = choices.indexOf(document.activeElement);
+   const next = event.shiftKey ? (at <= 0 ? choices.length - 1 : at - 1)
+     : (at + 1) % choices.length;
+-  choices[next].focus({ preventScroll: true });
++  focusInConfirm(choices[next]);
+ }
+ 
+ async function controlJob(control) {
+@@ -6191,13 +6704,69 @@ const storedNotRows = (source) => {
+     && Boolean(waiting.interpret || waiting.interpretation_live);
+ };
+ 
++// MOCK-UP (#1669 round 2): the rows the cards were drawn from, so the shared dialog
++// names the counts the card shows without asking the engine again (D13).
++const datasetSources = new Map();
++// MOCK-UP (#1669 round 2, PROPOSAL-v2 §5.7): a redraw that arrived while a card's menu,
++// its child or the shared dialog was open, run when they close -- the Jobs page's
++// precedent (`jobsHolding`, `jobsPage.held`). The wholesale rewrite below would close the
++// menu and drop focus to <body> under his hands.
++let datasetsHeld = false;
++
++function datasetsHolding() {
++  return Boolean($("datasets").querySelector(".split-button-menu[open]")) || confirmIsOpen();
++}
++
++/** Where focus is in the list, by card key and position, so a redraw that replaces
++ *  every card can put it back: on the card itself, or on its ⋮ (a menu row maps to its
++ *  ⋮, since the redraw draws every menu closed). */
++function focusInDatasets() {
++  const at = document.activeElement;
++  const card = at && at.closest ? at.closest("#datasets .dataset-card[data-open]") : null;
++  if (!card) return null;
++  const cards = [...$("datasets").querySelectorAll(".dataset-card[data-open]")];
++  return {key: card.dataset.open, index: cards.indexOf(card), onCard: at === card};
++}
++
++/** After a redraw: the same card by key; if it is gone, the card now at its position,
++ *  else the last card; with no card left, the empty-state line (§5.7). */
++function restoreDatasetsFocus(was) {
++  if (!was) return;
++  const box = $("datasets");
++  const cards = [...box.querySelectorAll(".dataset-card[data-open]")];
++  const same = cards.find((card) => card.dataset.open === was.key);
++  const card = same || cards[Math.min(was.index, cards.length - 1)];
++  if (!card) {
++    const empty = box.querySelector("[data-empty]");
++    if (empty) { empty.focus({ preventScroll: true }); scrollIntoScroller(empty); }
++    return;
++  }
++  const target = was.onCard && same ? card : card.querySelector(".split-button-trigger") || card;
++  // Not a plain focus(): it scrolls #view-data > .card too (G4-08b), see scrollIntoScroller.
++  target.focus({ preventScroll: true });
++  scrollIntoScroller(target);
++}
++
+ async function loadDatasets() {
+   const box = $("datasets");
++  if (datasetsHolding()) { datasetsHeld = true; box.dataset.held = "true"; return; }
++  datasetsHeld = false;
++  delete box.dataset.held;
++  const was = focusInDatasets();
+   try {
++    // MOCK-UP (#1669, D4): his order read beside the list's own read, so a card's Delete
++    // opens its dialog at once (readDeletionOrder) -- and NOT awaited, so a slow settings
++    // read never holds the cards back. Only where "Delete ›" is drawn.
++    if (capabilityMode("source_delete") === "present") readDeletionOrder();
+     const { sources } = await api("/api/sources");
+     const cards = sources.filter((s) => s.observations > 0 || storedNotRows(s));
++    datasetSources.clear();
++    cards.forEach((s) => datasetSources.set(s.source_key, s));
+     if (!cards.length) {
+-      box.innerHTML = `<div class="card"><span class="muted">No data yet. Run a crawl from the Run tab.</span></div>`;
++      // MOCK-UP (#1669 round 2): `tabindex="-1"`, so focus has somewhere to go when the
++      // card that held it was the last one (§5.7).
++      box.innerHTML = `<div class="card"><span class="muted" data-empty tabindex="-1">No data yet. Run a crawl from the Run tab.</span></div>`;
++      restoreDatasetsFocus(was);
+       return;
+     }
+     // A CARD IS A LINK ONLY WHEN IT HAS ROWS TO OPEN. `openDataset` goes to
+@@ -6225,6 +6794,9 @@ async function loadDatasets() {
+       window.ScrapeXSplitButton.wire(
+         root, (action) => runSourceAction(action, card.dataset.open, card.dataset.site,
+                                           card.dataset.resume));
++      // MOCK-UP (#1669 round 2): "Delete ›", and the redraw a closing menu releases.
++      const menu = root.querySelector(".split-button-menu");
++      if (menu) wireDeleteSubmenu(menu);
+     });
+     box.querySelectorAll('[data-open][role="link"]').forEach((card) => {
+       // THE MENU IS INSIDE THE CARD, AND THE CARD IS ITSELF A LINK. Without
+@@ -6262,6 +6834,7 @@ async function loadDatasets() {
+         openDataset(card.dataset.open);
+       });
+     });
++    restoreDatasetsFocus(was);
+   } catch (_) {
+     // NOT A DEAD END ANY MORE. This is the machine with no engine on it — the
+     // case the whole bundle format was designed for — and until now the panel
+@@ -6808,6 +7381,10 @@ function sourceMenu(source) {
+   // `some`, not `length`: an entry can be present and disabled (`ready: false`),
+   // and a card whose whole menu is not built yet must draw no trigger at all.
+   if (!actions.some((item) => item.ready !== false)) return "";
++  // MOCK-UP (#1669 round 2): "Delete ›" last, after a separator, and its two choices in
++  // a sibling menu inside the same <details> (PROPOSAL-v2 §5.2). Empty strings where the
++  // card is not a price card, the engine lacks `source_delete`, or a deletion is open.
++  const deletion = deleteSubmenu(source);
+   const options = actions.map((item) => `
+     <button class="split-button-option" role="menuitem" type="button"
+             data-split-action="${esc(item.action)}"${item.ready === false ? " disabled" : ""}
+@@ -6820,11 +7397,420 @@ function sourceMenu(source) {
+         <summary class="split-button-trigger" aria-haspopup="menu"
+                  aria-expanded="false" title="Actions for this source">
+           ${icon("material-more-vert", "sm")}</summary>
+-        <div class="split-button-options" role="menu">${options}</div>
++        <div class="split-button-options" role="menu">${options}${deletion.row}</div>${
++          deletion.child}
+       </details>
+     </div>`;
+ }
+ 
++// ---- MOCK-UP (#1669 round 2, design-the-experience stage 4): "Delete ›" --------------
++//
++// A DRAWING AID, NOT THE BUILD. The card menu's last row opens its two choices BESIDE the
++// menu (his decision 2), through the grid's submenu model in menus.js. Two switches the
++// render script sets, so each picture comes from this one code path:
++// `window.__SCRAPEX_SUBMENU_RULE` -- "b" (default: never over its own trigger, HIS CHOICE
++// on 2026-10-11, D1), "a" (the grid's rule as shipped) or "cmpS" (round 1's picture,
++// portaled over the rail). "a" and "cmpS" are DECLINED (D1) and kept only so the
++// reference sheets come from this same code -- and `window.__SCRAPEX_DELETE_ICON =
++// "trash"`, which draws "Delete ›" WITH a trash glyph: the departure (M3), drawn only for
++// the comparison. No glyph is the default (stage-5 round 2, refs-r2-M3): this menu's rows
++// carry none, and Studio glyphs a destructive row only where every row of its menu has
++// one -- 30 menus all glyphed, 2 icon-less ones leaving it bare, none glyphing it alone.
++
++const DELETE_CHOICES = [
++  {action: "erase", kind: "source_erase", label: "Erase collected data",
++   why: "Keeps the source and its schedule."},
++  {action: "delete", kind: "source_delete", label: "Delete source and data",
++   why: "Removes the source and what it collected."},
++];
++
++const submenuRule = () => (["a", "cmpS"].includes(window.__SCRAPEX_SUBMENU_RULE)
++  ? window.__SCRAPEX_SUBMENU_RULE : "b");
++
++/** A price card on an engine that deploys `source_delete`, with no deletion open. Both
++ *  routes 404 for a dataset or directory key, so those cards never get it. */
++function deleteOffered(source) {
++  return !source.kind && capabilityMode("source_delete") === "present"
++    && !source.deletion_live;
++}
++
++function deleteSubmenu(source) {
++  if (!deleteOffered(source)) return {row: "", child: ""};
++  const id = `del-${source.source_key}`;
++  const trash = window.__SCRAPEX_DELETE_ICON === "trash"
++    ? `<span class="split-button-option-icon">${icon("material-delete")}</span>` : "";
++  // NO `data-split-action` ON THE TRIGGER: split-button.js closes the whole menu on any
++  // press of one (split-button.js:70-74). The trigger only opens its child.
++  return {
++    row: `<div class="source-delete-separator" role="separator"></div>
++      <button class="split-button-option source-delete-trigger" role="menuitem" type="button"
++              aria-haspopup="menu" aria-expanded="false" aria-controls="${esc(id)}">
++        ${trash}<span class="split-button-option-copy">Delete</span>${
++        icon("material-chevron-right", "sm source-delete-chevron")}</button>`,
++    child: `<div class="split-button-options source-delete-choices" id="${esc(id)}"
++                 role="menu" aria-label="Delete" hidden>${DELETE_CHOICES.map((choice) => `
++        <button class="split-button-option" role="menuitem" type="button"
++                data-split-action="${choice.action}">
++          <span class="split-button-option-copy">${esc(choice.label)}
++            <span class="source-delete-consequence">${esc(choice.why)}</span></span>
++        </button>`).join("")}
++      </div>`,
++  };
++}
++
++/** Open the child beside its trigger and return its first item. Already open: the
++ *  same, as the grid's `_openSubmenu` returns early. */
++function openDeleteChild(trigger) {
++  const child = document.getElementById(trigger.getAttribute("aria-controls"));
++  if (!child) return null;
++  const first = child.querySelector('[role="menuitem"]');
++  if (!child.hidden) return first;
++  child.hidden = false;
++  trigger.setAttribute("aria-expanded", "true");
++  const box = trigger.getBoundingClientRect();
++  const rule = submenuRule();
++  // Measured at rest: the menu's entrance (split-button-options-in) starts at scale .98,
++  // and a box measured mid-animation is placed 3 px off. The animation runs from the
++  // placed position once the style is cleared.
++  child.style.animation = "none";
++  if (rule === "cmpS") placeAsHeSawIt(trigger, child);
++  else placeFloating(child, box.right, box.top, box.left, rule === "b" ? box : null);
++  child.style.animation = "";
++  child.dataset.rule = rule;
++  return first;
++}
++
++/** Close the child; return its trigger, which ArrowLeft focuses. A close the pointer
++ *  scheduled (hover intent, wireDeleteSubmenu) is dropped: it has happened. */
++function closeDeleteChild(trigger) {
++  clearTimeout(trigger._closeLater);
++  const child = document.getElementById(trigger.getAttribute("aria-controls"));
++  if (child && !child.hidden) {
++    child.hidden = true;
++    trigger.setAttribute("aria-expanded", "false");
++  }
++  return trigger;
++}
++
++/**
++ * cmpS, FOR THE COMPARISON ONLY (G1-03c): what he saw in round 1 and chose from. The box
++ * is portaled to <body> above the rail, `min-w-32` wide (dropdown-menu.tsx@86c813ec:70),
++ * beside the MENU: right of it if the window has room, else left of it, else shifted into
++ * the window. [I] Radix's collision code was not read (outside the sparse checkout).
++ */
++function placeAsHeSawIt(trigger, child) {
++  const menu = trigger.closest(".split-button-options").getBoundingClientRect();
++  const row = trigger.getBoundingClientRect();
++  child.classList.add("source-delete-portal");
++  document.body.append(child);
++  const width = child.getBoundingClientRect().width;
++  const x = window.innerWidth - menu.right >= width ? menu.right
++    : menu.left >= width ? menu.left - width : Math.max(0, window.innerWidth - width);
++  const height = child.getBoundingClientRect().height;
++  const y = Math.max(0, Math.min(row.top, window.innerHeight - height));
++  child.style.position = "fixed";
++  child.style.left = `${Math.round(x)}px`;
++  child.style.top = `${Math.round(y)}px`;
++}
++
++/**
++ * The card menu's keys and pointer, on the grid's model (PROPOSAL-v2 §5.4-5.5): arrows
++ * through `menuArrowKeys`; Enter or Space on "Delete ›" opens the child where focus
++ * stays (the grid's click); Escape anywhere is split-button.js's -- the whole menu
++ * closes, focus to ⋮; Tab moves on. NO `focusout` HANDLER: a press on the menu's own
++ * padding, the separator or the gap between rows is inside the <details>, so nothing
++ * closes and nothing runs.
++ *
++ * TWO RULES THE GRID DOES NOT NEED, because under D1 (b) the child sits OVER the parent
++ * rows above "Delete ›" (stage-5 round 1):
++ * - FOCUS ON ANOTHER PARENT ROW CLOSES THE CHILD (a11y-r1-A3-1), the pointer rule copied
++ *   to the keyboard. Without it, Enter on "Delete ›" then ArrowUp put focus on "Export
++ *   to Google Sheets" entirely under the child at 320 px (WCAG 2.2 SC 2.4.11), and Enter
++ *   there ran it. A `focus` listener on those rows, not `focusout`: nothing runs for a
++ *   press on the menu's padding.
++ * - HOVER INTENT (a11y-r1-A3-2): the pointer entering another parent row closes the child
++ *   only after it rests there CLOSE_AFTER_MS, and entering the child or "Delete ›" again
++ *   cancels that. A straight move from "Delete ›" up to "Erase collected data" crosses
++ *   the uncovered part of "Export to Google Sheets" at 480 px; an immediate close there
++ *   sent the press to ALSWEED's card behind the menu. 300 ms is Radix's submenu pointer
++ *   grace as recalled -- its source is outside the sparse checkout, not re-read [I].
++ *   Focus inside the child goes back to "Delete ›" when it closes, as on a scroll.
++ */
++const CLOSE_AFTER_MS = 300;
++
++function wireDeleteSubmenu(menu) {
++  const trigger = menu.querySelector(".source-delete-trigger");
++  const options = menu.querySelector(".split-button-options");
++  const childOf = () => trigger && document.getElementById(trigger.getAttribute("aria-controls"));
++  if (trigger) {
++    const keep = () => clearTimeout(trigger._closeLater);
++    trigger.addEventListener("click", () => openDeleteChild(trigger));
++    trigger.addEventListener("pointerenter", () => { keep(); openDeleteChild(trigger); });
++    const child = childOf();
++    if (child) child.addEventListener("pointerenter", keep);
++    options.querySelectorAll('[role="menuitem"]').forEach((row) => {
++      if (row === trigger) return;
++      row.addEventListener("pointerenter", () => {
++        keep();
++        trigger._closeLater = setTimeout(() => {
++          const had = Boolean(child && child.contains(document.activeElement));
++          closeDeleteChild(trigger);
++          if (had) trigger.focus({ preventScroll: true });
++        }, CLOSE_AFTER_MS);
++      });
++      row.addEventListener("focus", () => closeDeleteChild(trigger));
++    });
++  }
++  menu.addEventListener("keydown", (event) => {
++    if (!menu.open || !["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"].includes(event.key)) {
++      return;
++    }
++    const child = childOf();
++    const inChild = Boolean(child && !child.hidden && child.contains(document.activeElement));
++    const level = inChild ? child : options;
++    const items = [...level.querySelectorAll(':scope > [role="menuitem"]:not([disabled])')];
++    menuArrowKeys(event, items, {
++      isParent: (item) => item === trigger,
++      openChild: (item) => openDeleteChild(item),
++      inChild,
++      closeChild: () => closeDeleteChild(trigger),
++    });
++  });
++  // A PRESS ON THE MENU'S OWN PADDING, ITS SEPARATOR OR THE GAP BETWEEN ROWS lands on
++  // nothing focusable, so the browser hands focus to the nearest focusable ancestor: the
++  // card, a link (role=link, tabindex 0) OUTSIDE the <details>. From there Escape and the
++  // arrows no longer reach the menu, and Enter opens the dataset behind it (G1-07). Such
++  // a press keeps focus where it was -- the veil's mousedown precedent -- and still
++  // closes and opens nothing; a row's own press is untouched.
++  menu.addEventListener("mousedown", (event) => {
++    if (!menu.open || !(event.target instanceof Element)) return;
++    if (event.target.closest('[role="menuitem"]')) return;
++    if (event.target.closest(".split-button-options")) event.preventDefault();
++  });
++  menu.addEventListener("toggle", () => {
++    if (menu.open) return;
++    if (trigger) closeDeleteChild(trigger);
++    // A redraw that waited for this menu runs now (§5.7).
++    if (datasetsHeld) loadDatasets();
++  });
++}
++
++// The Data list scrolls under an open child: the child is fixed and its trigger moves,
++// so it closes, as the grid closes what a scroll would strand (datagrid.js:1145-1148).
++// Focus inside it goes back to "Delete ›".
++document.addEventListener("scroll", (event) => {
++  const target = event.target;
++  if (!(target instanceof Element)) return;
++  for (const trigger of target.querySelectorAll('.source-delete-trigger[aria-expanded="true"]')) {
++    const child = document.getElementById(trigger.getAttribute("aria-controls"));
++    const had = Boolean(child && child.contains(document.activeElement));
++    closeDeleteChild(trigger);
++    if (had) trigger.focus({ preventScroll: true });
++  }
++}, true);
++
++const countOf = (n, one, many) => `${fmtCount(n)} ${n === 1 ? one : many}`;
++
++/** The named line: `madar.com · MADAR`, the Arabic name under it, with sourceIdentity's
++ *  bidi: the domain left-to-right, the Arabic name `dir="auto"`. A key Sources does not
++ *  list stands alone. */
++function deletionNamed(key) {
++  const source = sourceOf(key, state.sources) || datasetSources.get(key) || {source_key: key};
++  const line = document.createElement("p");
++  line.className = "confirm-named";
++  const domain = sourceDomain(source.base_url);
++  if (domain) {
++    const strong = document.createElement("strong");
++    strong.dir = "ltr";
++    // A break after each dot, never inside a label: sourceIdentity's `wrap` (his choice D
++    // for Jobs), so “onlinestore.heidelbergmaterials.eg” wraps at a dot at 320 px.
++    domain.split(".").forEach((label, i, all) => {
++      strong.append(label + (i < all.length - 1 ? "." : ""));
++      if (i < all.length - 1) strong.append(document.createElement("wbr"));
++    });
++    line.append(strong, " · ");
++  }
++  const code = document.createElement("code");
++  code.textContent = key;
++  line.append(code);
++  if (source.source_name_ar) {
++    const arabic = document.createElement("span");
++    arabic.dir = "auto";
++    arabic.textContent = source.source_name_ar;
++    line.append(document.createElement("br"), arabic);
++  }
++  return line;
++}
++
++/** C-d3, C-d4, C-d4b, C-d5 (PROPOSAL-v2 §7): the consequences, with the counts the entry
++ *  point read -- many, 1, 0 (a retry after its erase finished), unknown (null: not read
++ *  yet) or unreadable ({failed: true}) -- and the ORDER the engine will run it in (his
++ *  decision D4, from his setting): "now", "after", "" when the engine has no such
++ *  setting, or null/undefined when it could not be read.
++ *
++ *  His second set of decisions (2026-10-11): pinned prices go with the data (D6), so
++ *  both bodies say "including any pinned prices" -- the card does not know whether there
++ *  are any, so the words claim none; Delete also deletes its settings for the key (D7),
++ *  so its body says so and names their kinds (sources_admin.py:43-53), and Erase's says
++ *  it keeps them.
++ *
++ *  WHAT IS COLLECTED IS NOT CALLED HIS (stage-5 round 1, states-r1-R5-H3): a key's
++ *  currency_rate rows are written by its crawls (rates.py:312, ingest.py:1201,
++ *  capture.py:366), so Delete names them among what it COLLECTED, and its settings
++ *  paragraph lists only what he made. Delete names the schedule its close step removes.
++ *  Erase keeps the rates (wipe_source does not delete currency_rate, storage.py:1803-1822),
++ *  so its body says so and no longer says "everything it collected".
++ *
++ *  NOTHING IS PROMISED THAT THE JOB MAY NOT DO. The engine backs up only when there is
++ *  something to restore (rows; for a Delete, anything it deletes -- PROPOSAL-v2 §2.4), so
++ *  the backup is stated as certain only when the counts say there are rows; at 0 or
++ *  unknown it is stated with its condition. And a source already paused (`paused`, from
++ *  the row the entry read) is not told "Deleting pauses it".
++ *
++ *  A READ THAT FAILED IS SAID (stage-5 round 1, refs-r1-R6-4): an unread count or order
++ *  adds one sentence naming it, rather than a body that reads as complete.
++ *
++ *  WHAT THE ENGINE WROTE IS NOT CALLED HIS EITHER (stage-5 round 2, states-r2-shwc-r2-4):
++ *  a key's tax rules are copied from its sources.yaml entry by the ingest (ingest.py:950-958,
++ *  tax.py:143), and its column settings (dataset_field) are registered for every column
++ *  an export or the Columns card touches (publish.py:239-241, fields.py:65). So the D7
++ *  paragraph names those as ITS, and only the saved views, retention policy and attribute
++ *  promotions as ones he set -- each with "any", since the panel does not know whether the
++ *  key has a tax rule or a column setting (ELSEWEDYSHOP has none). D7 still decides what is
++ *  deleted; only the words changed.
++ *  A source already paused is told "Deleting removes it…", never "Deleting deletes". */
++function deletionCopy(kind, key, counts, order, paused = false) {
++  const known = counts && Number.isFinite(counts.products) && Number.isFinite(counts.rows);
++  const unread = Boolean(counts && counts.failed)
++    ? ` How many products and rows ${key} holds couldn't be read just now.` : "";
++  const what = known
++    ? `the ${countOf(counts.products, "product", "products")} and ${countOf(counts.rows, "row", "rows")}`
++    : "the products and rows";
++  const none = known && !counts.products && !counts.rows;
++  const deleting = kind === "source_delete";
++  const kept = "Its run history stays in Jobs.";
++  const collected = "(including any pinned prices and any currency rates it published)";
++  const paragraphs = deleting
++    ? [none
++        ? (paused
++          ? `${key} has no products or rows left and is already paused. Deleting removes it `
++            + `from your sources with any currency rates it published. ${kept}`
++          : `${key} has no products or rows left. Deleting pauses it, deletes any currency `
++            + `rates it published and removes it from your sources. ${kept}`)
++        : (paused
++          ? `${key} is already paused. Deleting removes it from your sources with ${what} it `
++            + `collected ${collected}. ${kept}${unread}`
++          : `Deleting pauses ${key}, deletes ${what} it collected ${collected} and removes it `
++            + `from your sources. ${kept}${unread}`),
++       "It also deletes its schedule, any tax rules and column settings it has, and any saved "
++        + "views, retention policy and attribute promotions you set for it."]
++    : [none
++        ? `${key} has no products or rows left, so erasing finds nothing to delete. ${key} stays `
++          + "in your sources with its schedule, its settings and any currency rates it published."
++        : `Erasing deletes ${what} ${key} has collected, including any pinned prices. ${key} stays `
++          + "in your sources with its schedule, its settings and any currency rates it published, "
++          + `so its next run collects again from scratch.${unread}`];
++  // Whether the job will back up: certain only with rows to erase (§2.4).
++  const certain = known && !none;
++  const backup = certain ? ""
++    : !deleting && none ? "With nothing to erase, it takes no backup."
++    : deleting ? `It backs up the whole database first if anything of ${key}'s is left to `
++      + "delete; with nothing left, it takes no backup."
++    : `It backs up the whole database first if ${key} has products or rows; with none, it `
++      + "takes no backup.";
++  const restore = certain
++    ? "Restoring that backup from the Database page also undoes every change made after it."
++    : !deleting && none ? ""
++    : "Restoring a backup from the Database page also undoes every change made after it.";
++  const tail = [backup, restore].filter(Boolean).join(" ");
++  const orderUnread = order === null || order === undefined
++    ? " Whether it starts now or waits for running jobs follows your setting in Settings, "
++      + "which couldn't be read just now." : "";
++  paragraphs.push(order === "now"
++    ? (certain
++      ? "ScrapeX runs it now as a job in Jobs and backs up the whole database first; running "
++        + `crawls' writes wait for it. ${restore}`
++      : `ScrapeX runs it now as a job in Jobs; running crawls' writes wait for it. ${tail}`)
++    : order === "after"
++      ? "ScrapeX runs it as a job in Jobs once any running jobs finish, and nothing new starts "
++        + `beside it. ${certain ? `It backs up the whole database first. ${restore}` : tail}`
++      : certain
++        ? `ScrapeX runs it as a job in Jobs and backs up the whole database first.${orderUnread} `
++          + restore
++        : `ScrapeX runs it as a job in Jobs.${orderUnread} ${tail}`);
++  return paragraphs;
++}
++
++/** MOCK-UP (#1669, his decision D4): the order his setting gives an Erase or Delete that
++ *  meets running jobs -- "now" or "after" -- so the dialog says what the press will do.
++ *
++ *  READ WITH EACH ENTRY PAGE'S OWN READ, NOT WHEN THE DIALOG OPENS (stage-5 round 1,
++ *  states-r1-R5-S1): a read at the press left up to 5 s with nothing drawn, focus on
++ *  <body>, and a second press swapping the dialog. The Data list reads it beside
++ *  /api/sources, the source editor beside its holds, a Jobs Retry beside its counts
++ *  (under the row's working label); the dialog then opens at once from what was read.
++ *  `state.deletionOrder`: "now" or "after"; "" when the engine sends no such setting;
++ *  null when the read failed or has not answered -- the dialog then SAYS it could not
++ *  read it (refs-r1-R6-4: a swallowed failure is a silent one). */
++async function readDeletionOrder() {
++  // A B1 ENGINE (`source_delete` without `deletion_order`, stage-5 round 2) runs every
++  // Erase and Delete now: it has no order to choose, so the dialog says "now" with no
++  // read. The setting, its read and its save arrive with B2's key.
++  if (capabilityMode("deletion_order") !== "present") { state.deletionOrder = "now"; return; }
++  try {
++    const raw = ((await api("/api/settings")).settings || {}).deletion_order;
++    const value = raw && typeof raw === "object" ? raw.value : raw;
++    state.deletionOrder = ["now", "after"].includes(value) ? value : "";
++  } catch (_) {
++    state.deletionOrder = null;
++  }
++}
++
++/**
++ * THE ONE DIALOG, three entry points (his decision 3; PROPOSAL-v2 §6.1): the card's two
++ * choices, the source editor's "Erase data" and a Jobs row's Retry. The press QUEUES a
++ * job and the dialog closes; a toast says where it went (sonner.mdx@86c813ec:63-64), the
++ * mini-player picks it up from a fresh read, and focus goes back to the invoker.
++ * Resolves to the engine's answer, or null when he cancelled.
++ */
++async function askDeletion({ key, kind, counts = null, returnFocus = null, retryOf = "" }) {
++  // NOTHING IS AWAITED BEFORE THE DIALOG IS DRAWN (states-r1-R5-S1): the counts and the
++  // order come from the entry point's own reads, and the names from the rows it drew.
++  const verb = kind === "source_delete" ? "delete" : "erase";
++  const label = KIND_WORDS[kind];
++  // Not read yet (undefined) is unread, as a failed read is: null, never the default "".
++  const order = state.deletionOrder === undefined ? null : state.deletionOrder;
++  // Already paused (a Retry of a Delete that paused it, or his own pause): the row the
++  // entry point read says so, and the body does not promise to pause it again.
++  const row = sourceOf(key, state.sources) || datasetSources.get(key);
++  const paused = Boolean(row) && row.active === false;
++  const result = await askToConfirm({
++    title: `${label}?`,
++    named: deletionNamed(key),
++    copy: deletionCopy(kind, key, counts, order, paused),
++    keep: "Cancel",
++    go: label,
++    typed: key,
++    working: `Queueing the ${verb}…`,
++    returnFocus,
++    run: () => post(`/api/sources/${encodeURIComponent(key)}/${verb === "delete" ? "delete" : "wipe"}`,
++      retryOf ? {confirm: true, retry_of: retryOf} : {confirm: true}),
++  });
++  if (!result || !result.answer) return null;
++  // The card's rows name the source where Sources has not been read (on Data).
++  const names = state.sources.length ? state.sources : [...datasetSources.values()];
++  showToast(`Queued in Jobs: ${jobLabel({job_kind: kind, source_keys: [key]}, names)}`);
++  pollJob({ fresh: true });
++  return result.answer;
++}
++
++// The kind's own words, the same `KIND_LABELS` the row names it by (jobLabel without a
++// source is the bare label).
++const KIND_WORDS = {
++  source_erase: jobLabel({job_kind: "source_erase"}),
++  source_delete: jobLabel({job_kind: "source_delete"}),
++};
++
+ /**
+  * Take the owner to the job a card just started, and put it in front of him.
+  *
+@@ -6865,6 +7851,27 @@ async function followStartedJob(jobRef) {
+ 
+ /** Everything a source menu can do, in one place so the card stays a template. */
+ async function runSourceAction(action, key, siteKey = "", resumeRef = "") {
++  // MOCK-UP (#1669 round 2): the card's two deletion choices open the shared dialog,
++  // with the counts the card itself shows (no request) and focus going back to the
++  // card's ⋮, found by key, since the press may have redrawn the list.
++  if (action === "erase" || action === "delete") {
++    const row = datasetSources.get(key);
++    const counts = row ? {products: Number(row.products || 0),
++                          rows: Number(row.observations || 0)} : null;
++    const trigger = () => document.querySelector(
++      `#datasets .dataset-card[data-open="${CSS.escape(key)}"] .split-button-trigger`);
++    const answer = await askDeletion({key, kind: action === "delete" ? "source_delete" : "source_erase",
++      counts, returnFocus: trigger});
++    if (answer && currentViewName() === "data") {
++      // The engine now lists the job open for this key, so "Delete ›" is withheld.
++      await loadDatasets();
++      // The ⋮ that holds focus, not its card: centring a whole card in a short list
++      // carried the ⋮ above the list's visible part (G4-08b).
++      const kebab = trigger();
++      if (kebab) keepClearOfToast(kebab);
++    }
++    return;
++  }
+   // chrome.runtime.getURL, NOT openTab: openTab prefixes the engine's address,
+   // and this page ships in the extension. It still reads the engine for its
+   // rows — the difference is that the PAGE is ours.
+@@ -7171,7 +8178,31 @@ function keepClearOfToast(row) {
+   const toast = $("toast").getBoundingClientRect();
+   const box = row.getBoundingClientRect();
+   if (box.bottom > toast.top && box.top < toast.bottom) {
+-    row.scrollIntoView({block: "center"});
++    scrollIntoScroller(row, "center");
++  }
++}
++
++// MOCK-UP (#1669 round 2, G4-08b): ONLY A BOX HE CAN SCROLL BACK MOVES. scrollIntoView,
++// and a focus() without preventScroll, scroll every ancestor that is a scroll container,
++// and `overflow: hidden` makes one: in a short panel they scrolled #view-data > .card
++// (app.css:426-433) and sliced its "Browse Data" heading, with no scrollbar to undo it.
++// So only the nearest ancestor whose overflow is auto or scroll moves -- `el` centred in
++// its visible part, or brought just inside it ("nearest"). Two callers: keepClearOfToast
++// and restoreDatasetsFocus.
++function scrollIntoScroller(el, block = "nearest") {
++  let scroller = el.parentElement;
++  while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) {
++    scroller = scroller.parentElement;
++  }
++  if (!scroller) return;
++  const port = scroller.getBoundingClientRect();
++  const box = el.getBoundingClientRect();
++  if (block === "center") {
++    scroller.scrollTop += (box.top + box.height / 2) - (port.top + port.height / 2);
++  } else if (box.top < port.top) {
++    scroller.scrollTop -= port.top - box.top;
++  } else if (box.bottom > port.bottom) {
++    scroller.scrollTop += Math.min(box.bottom - port.bottom, box.top - port.top);
+   }
+ }
+ 
+@@ -7717,7 +8748,11 @@ function renderSnapshots(backups, { detail = '' } = {}) {
+       // `financeDateTime` and `fmtMegabytes` despite their names: they are the
+       // panel's one instant and size formatters, so this screen cannot invent
+       // a second format for either.
+-      sub: financeDateTime(snapshot.taken_at, "Time not recorded"),
++      // MOCK-UP (#1669, his E3, 2026-10-20): a Delete's backup has a copy of sources.yaml
++      // beside it (`sources_copy`, proposed engine field, PR B), and restoring the backup
++      // puts that file back too; the row says it carries one.
++      sub: financeDateTime(snapshot.taken_at, "Time not recorded")
++        + (snapshot.sources_copy ? " · with its copy of sources.yaml" : ""),
+       figure: fmtMegabytes(snapshot.bytes || 0),
+       lead: "material-history",
+       onClick: () => openRestoreDialog(snapshot),
+@@ -7856,7 +8891,14 @@ function openRestoreDialog(snapshot) {
+   restoreReturnFocus = document.activeElement;
+   $("restore-dialog-copy").textContent =
+     `${snapshotLabel(snapshot)} — ${financeDateTime(snapshot.taken_at, "time not recorded")}, ${fmtMegabytes(snapshot.bytes || 0)}. `
+-    + "The database in use now is moved aside under a name that says what it is, not deleted, and this copy takes its place. Anything collected since this copy was taken is not in it.";
++    + "The database in use now is moved aside under a name that says what it is, not deleted, and this copy takes its place. Anything collected since this copy was taken is not in it."
++    // MOCK-UP (#1669, his E3): the file goes back with the database, so the two never
++    // disagree about which sources are his. Said before the press, with where it goes.
++    + (snapshot.sources_copy
++      // HIS E5 (2026-10-24): only the deleted source's own entry goes back into the file in
++      // use; every later change to that file stays. The full copy stays beside the backup.
++      ? ` A copy of sources.yaml was saved with this backup. Restoring also puts ${snapshot.sources_copy.source_key}'s entry back into ${snapshot.sources_copy.restores_to}; nothing else in that file changes, and the full copy stays beside the backup.`
++      : "");
+   veil.classList.remove("hidden");
+   $("restore-dialog").focus({ preventScroll: true });
+   // EVERY TIME IT OPENS, not once per session: the answer is about a file on
+@@ -7878,6 +8920,9 @@ function closeRestoreDialog({ restoreFocus = true } = {}) {
+     restoreReturnFocus.focus({ preventScroll: true });
+   }
+   restoreReturnFocus = null;
++  // MOCK-UP (#1669, stage-5 round 4, a11y-r4-1): a deletion that settled while this
++  // dialog was open was held; it is said now.
++  sayHeldSettle();
+ }
+ 
+ async function restoreSnapshot() {
+@@ -7902,8 +8947,11 @@ async function restoreSnapshot() {
+     // The page, not just the list: a restore changes the size, the schema
+     // version and the health verdict as well as which copies are on disk.
+     await loadDatabase();
+-    out("db-msg", esc(
+-      `${snapshotLabel(snapshot)} is live. The database that was in use has been moved aside, not deleted.`), "ok");
++    // MOCK-UP (#1669, his E3): with a copy of sources.yaml, both files are named -- what
++    // is back, and what was moved aside (PROPOSED PANEL TEXT).
++    out("db-msg", esc(snapshot.sources_copy
++      ? `${snapshotLabel(snapshot)} is live, and ${snapshot.sources_copy.source_key}'s entry is back in sources.yaml; nothing else in that file changed. The database that was in use has been moved aside, not deleted.`
++      : `${snapshotLabel(snapshot)} is live. The database that was in use has been moved aside, not deleted.`), "ok");
+   } catch (error) {
+     // THE DIALOG STAYS OPEN, showing what went wrong. Closing it would leave
+     // somebody who pressed a destructive button with no idea whether it
+@@ -8134,8 +9182,11 @@ function renderJobs() {
+     // are every input fillJobRow reads, compared by identity: a read hands over new job
+     // objects only for the jobs it carries.
+     const ref = job.job_ref;
++    // MOCK-UP (#1669 round 2): whether this row offers Retry depends on OTHER rows (a
++    // newer job for its source withdraws it), so it is one of the row's inputs.
+     const inputs = [job, down, jobsPage.pressing.get(ref), jobsPage.notes.get(ref),
+-      jobsPage.openLogs.has(ref), jobsPage.logs.get(ref), state.sources, zoneNow];
++      jobsPage.openLogs.has(ref), jobsPage.logs.get(ref), state.sources, zoneNow,
++      retryOffered(job, all, listedSources()), jobWaitingLine(job, { jobs: all, sources: state.sources })];
+     const drawn = jobsRowInputs.get(row);
+     if (!drawn || inputs.some((value, i) => value !== drawn[i])) {
+       fillJobRow(row, job, { down });
+@@ -8406,7 +9457,10 @@ function fillJobRow(row, job, { down = false } = {}) {
+   const label = jobLabel(job, sources);
+   const when = timeLine(job, (v, m) => window.ScrapeXTime.format(v, m));
+   const named = `${label}, ${when}`;
+-  const control = primaryControl(job);
++  // MOCK-UP (#1669 round 2, J5; stage-5 round 3): Retry by `retryOffered`'s one rule,
++  // read from the whole list and the sources list (null until it was first read).
++  const control = primaryControl(job, jobsPage.order.map((one) => jobsPage.jobs.get(one)?.job)
++    .filter(Boolean), listedSources());
+   const pressing = jobsPage.pressing.get(ref);
+   const primary = jobsPart(row, "primary");
+   const button = primary.firstElementChild;
+@@ -8421,7 +9475,13 @@ function fillJobRow(row, job, { down = false } = {}) {
+     const word = verb[0].toUpperCase() + verb.slice(1);
+     const busy = Boolean(pressing);
+     button.dataset.control = verb;
+-    button.textContent = busy ? `${word === "Pause" ? "Pausing" : word === "Resume" ? "Resuming" : "Cancelling"}…` : word;
++    // MOCK-UP (#1669, stage-5 round 1): Retry's press reads the counts the dialog names
++    // (retryDeletion) and keeps its word: the in-flight look (aria-disabled, aria-busy,
++    // components.css:440-455) is what shows it. A working word ("Reading…", the log's own,
++    // LOG_PLACEHOLDER) was drawn and measured: at 320 px it widens the button past the
++    // status line's room, and "Partially completed" runs under it by 12-18 px (G2-23).
++    button.textContent = busy && verb !== "retry"
++      ? `${word === "Pause" ? "Pausing" : word === "Resume" ? "Resuming" : "Cancelling"}…` : word;
+     button.setAttribute("aria-label", `${button.textContent} ${named}`);
+     if (busy || down) button.setAttribute("aria-disabled", "true");
+     else button.removeAttribute("aria-disabled");
+@@ -8444,7 +9504,10 @@ function fillJobRow(row, job, { down = false } = {}) {
+     jobsText(jobsPart(row, "progress"), progressLine(job));
+   }
+   const note = jobsPart(row, "note");
+-  const waiting = jobWaitingLine(job);
++  // MOCK-UP (#1669, D4): the line can depend on OTHER rows -- a deletion holding the
++  // write lock beside this job, or one that runs alone ahead of it -- so it reads the list.
++  const waiting = jobWaitingLine(job, { jobs: jobsPage.order.map((one) => jobsPage.jobs.get(one)?.job)
++    .filter(Boolean), sources });
+   jobsText(note, waiting);
+   note.classList.toggle("hidden", !waiting);
+ 
+@@ -8454,7 +9517,7 @@ function fillJobRow(row, job, { down = false } = {}) {
+   const error = jobsPart(row, "error");
+   jobsText(error, job.error_summary || "");
+   // A SKIP'S REASON IS NOT AN ERROR (#1596): drawn muted, where a failure's is red.
+-  error.className = `${summaryClass(job.status)} job-clamp`;
++  error.className = `${summaryClass(job.status, job.job_kind)} job-clamp`;
+   const open = jobsPage.openLogs.has(ref);
+   const toggle = jobsPart(row, "logtoggle");
+   toggle.textContent = open ? "Hide log" : "View log";
+@@ -8653,6 +9716,9 @@ async function openJobLog(ref) {
+  */
+ async function pressJobControl(job, control, button) {
+   if (!job) return;
++  // MOCK-UP (#1669 round 2, §6.1): Retry opens the shared dialog -- the typed key again
++  // (SR-11) -- with the counts read afresh, and never POSTs a control.
++  if (control === "retry") { await retryDeletion(job, button); return; }
+   const ref = job.job_ref;
+   const label = jobLabel(job, state.sources);
+   if (!(await confirmedControl(control, label))) return;
+@@ -8680,7 +9746,7 @@ async function pressJobControl(job, control, button) {
+   pollJob({ fresh: true });
+   if (refused) {
+     const now = jobsPage.jobs.get(ref)?.job;
+-    jobsPage.notes.set(ref, refusalLine(control, label, now ? now.status : "finished"));
++    jobsPage.notes.set(ref, refusalLine(control, label, now ? now.status : "finished", now));
+     renderJobs();
+   }
+   // FOCUS: on the control he pressed while it still offers the same action; on the
+@@ -8697,6 +9763,77 @@ async function pressJobControl(job, control, button) {
+   }
+ }
+ 
++/**
++ * MOCK-UP (#1669 round 2, PROPOSAL-v2 §2.7, §6.1): the Jobs row's Retry. A NEW job of the
++ * same kind, through the same route, with `retry_of`; the dialog names the counts read
++ * now (one GET), or none if that read fails. Afterwards the new row is on top, this row
++ * no longer offers Retry, and focus goes to this row's ⋮.
++ */
++async function retryDeletion(job, button) {
++  const key = (job.source_keys || [])[0];
++  const ref = job.job_ref;
++  // THE PRESS IS SHOWN WHILE ITS READS RUN (stage-5 round 1, states-r1-R5-S1): the row's
++  // own pressing state -- aria-busy and aria-disabled, the panel's in-flight look; focus
++  // stays on Retry and a second press does nothing -- for the counts and his order, read
++  // side by side; then the dialog.
++  if (jobsPage.pressing.has(ref)) return;
++  jobsPage.pressing.set(ref, "retry");
++  renderJobs();
++  let counts = null;
++  let gone = false;
++  try {
++    const [detail] = await Promise.all([
++      api(`/api/sources/${encodeURIComponent(key)}`).catch((error) => {
++        gone = Boolean(error && error.kind === "http" && error.status === 404);
++        return null;
++      }),
++      readDeletionOrder(),
++    ]);
++    const holds = detail && detail.holds;
++    // A failed read is said in the dialog (R6-4), not swallowed into a count-free body.
++    counts = holds ? {products: Number(holds.products || 0), rows: Number(holds.observations || 0)}
++      : {failed: true};
++  } finally {
++    jobsPage.pressing.delete(ref);
++    renderJobs();
++  }
++  // A 404 IS AN ANSWER, NOT A READ THAT FAILED (stage-5 round 2, states-r2-shwc-r2-6): the
++  // detail read and the queue door ask the same question -- is the key in the manifest
++  // (app.py:2359-2362; PROPOSAL-v2 §2.3, refusal 1) -- so the press could only meet the
++  // same 404. Nothing is offered to press, and the dialog's "stays in your sources" is
++  // never drawn over a source that is gone.
++  //
++  // SAID IN THE ROW, AND RETRY WITHDRAWN (stage-5 round 3, a11y-r3-3, states-r3-shwc-2).
++  // The source left between the list this row was drawn from and the press (another
++  // window's Stop tracking, a rename). The row's own refusal line says only what the 404
++  // tells -- no promise of where the data is now: a rename moved it under another key --
++  // in the line a refused Cancel uses (role=alert, it stays until the job moves). The
++  // sources list is read again; it no longer holds the key, so `retryOffered` withdraws
++  // Retry; focus goes to the row's ⋮, as after any press whose action is gone. No toast:
++  // a sentence he must be able to reach is not a 4 s message (sonner.mdx@86c813ec:66-72).
++  if (gone) {
++    const verb = job.job_kind === "source_delete" ? "delete" : "erase";
++    jobsPage.notes.set(ref, `${key} is no longer in your sources, so this ${verb} can't run again.`);
++    jobsPage.kept.add(ref);
++    await loadSources();
++    renderJobs();
++    const row = jobsPage.rows.get(ref);
++    if (row) jobsPart(row, "kebab").focus();
++    return;
++  }
++  const answer = await askDeletion({key, kind: job.job_kind, counts, retryOf: job.job_ref,
++    returnFocus: button});
++  if (!answer) return;
++  jobsPage.kept.add(job.job_ref);
++  await loadJobs();
++  const row = jobsPage.rows.get(job.job_ref);
++  if (row) {
++    const kebab = jobsPart(row, "kebab");
++    kebab.focus();
++    keepClearOfToast(row);
++  }
++}
++
+ async function loadDatabase() {
+   const upgrade = $("runtime-upgrade");
+   try {
+@@ -9786,10 +10923,40 @@ function wireStartupShell() {
+   document.addEventListener("keydown", trapDisconnectFocus, true);
+ 
+   $("confirm-keep").addEventListener("click", () => answerConfirm(false));
+-  $("confirm-go").addEventListener("click", () => answerConfirm(true));
++  // MOCK-UP (#1669 round 2): the action presses through `pressConfirmGo`, which answers
++  // a plain question at once and makes a typed one's press first.
++  $("confirm-go").addEventListener("click", () => pressConfirmGo());
++  // The typed key enables the action as it is typed; Enter in the field presses it, as
++  // TextConfirmModal's form submits.
++  $("confirm-typed-input").addEventListener("input", () => {
++    if (confirmAsked && !confirmAsked.busy && confirmAsked.typed) {
++      $("confirm-go").disabled = !typedMatches(confirmAsked);
++    }
++  });
++  $("confirm-typed-input").addEventListener("keydown", (event) => {
++    if (event.key !== "Enter" || !confirmAsked) return;
++    event.preventDefault();
++    pressConfirmGo();
++  });
+   // The veil, not the card: a click on the question must not answer it.
++  //
++  // MOCK-UP (#1669, stage-5 round 1, a11y-r1-A3-3): A PRESS THAT STARTED ON THE VEIL. A drag
++  // that selects the key in the card and is released on the veil fires its click on their
++  // nearest common ancestor -- the veil -- and closed the dialog, the typed key with it.
++  // Radix's Dialog, under TextConfirmModal (TextConfirmModal.tsx@86c813ec:135-144),
++  // dismisses on a pointerdown outside, so a drag from inside never closes it.
++  let veilPressed = false;
+   $("confirm-veil").addEventListener("click", (event) => {
+-    if (event.target === $("confirm-veil")) answerConfirm(false);
++    const fromVeil = veilPressed;
++    veilPressed = false;
++    if (event.target === $("confirm-veil") && fromVeil) answerConfirm(false);
++  });
++  // MOCK-UP (#1669 round 2, G2-09): a press on the veil does not take focus with it. While
++  // the press is in flight the veil answers nothing (D8'), and the mousedown alone moved
++  // focus from the busy action to <body>.
++  $("confirm-veil").addEventListener("mousedown", (event) => {
++    veilPressed = event.target === $("confirm-veil");
++    if (veilPressed) event.preventDefault();
+   });
+   document.addEventListener("keydown", trapConfirmFocus, true);
+ 
+@@ -10381,6 +11548,13 @@ function wireDeferredControls() {
+     state.sourceFilter = e.target.value;
+     renderSourceManager();
+   });
++  // MOCK-UP (#1669, stage-5 round 4, a11y-r4-2): the Library's line clears once focus
++  // moves on from it, or lands anywhere else first (sourcesNotice).
++  $("source-manager-notice").addEventListener("focusout", () => sourcesNotice(""));
++  document.addEventListener("focusin", (event) => {
++    const line = $("source-manager-notice");
++    if (event.target !== line && !line.classList.contains("hidden")) sourcesNotice("");
++  });
+   $("source-manager-add").addEventListener("click", () => {
+     showView("source");
+     const choice = $("source-addsite");
+diff --git a/extension/backend.js b/extension/backend.js
+index fffd307..8cfec00 100644
+--- a/extension/backend.js
++++ b/extension/backend.js
+@@ -156,8 +156,12 @@ async function request(path, options = {}) {
+   );
+   if (!res.ok && throwOnHttpError) {
+     let detail = res.statusText;
+-    try { detail = (await res.json()).detail || detail; } catch (_) {}
+-    throw Object.assign(new Error(detail), {status: res.status, kind: "http"});
++    // MOCK-UP (#1669 round 2): the refusal's other fields ride along as `body`, so a
++    // caller can name what refused it by the panel's own words (the deletion dialog's
++    // 409 names the open job by `jobLabel`, PROPOSAL-v2 §6.4). `detail` is unchanged.
++    let body = null;
++    try { body = await res.json(); detail = (body && body.detail) || detail; } catch (_) {}
++    throw Object.assign(new Error(detail), {status: res.status, kind: "http", body});
+   }
+   return res;
+ }
+diff --git a/extension/datagrid.js b/extension/datagrid.js
+index a9449c5..2a28b0c 100644
+--- a/extension/datagrid.js
++++ b/extension/datagrid.js
+@@ -34,6 +34,9 @@ import {
+   tableFeatures,
+ } from "./vendor/tanstack/table-core/index.js";
+ import { storeReactivityBindings } from "./vendor/tanstack/table-core/store-reactivity-bindings.js";
++// MOCK-UP (#1669 round 2): the submenu's placement and arrow keys, shared with the
++// Data card's "Delete ›" (PROPOSAL-v2 §5.1). Moved, not changed.
++import { menuArrowKeys, placeFloating } from "./menus.js";
+ import {
+   Virtualizer,
+   elementScroll,
+@@ -1218,6 +1221,9 @@ export class DataGrid {
+     child.classList.add("dg-submenu");
+     document.body.append(child);
+     const box = parentItem.getBoundingClientRect();
++    // The grid's rule as shipped: NO `avoid`. D1's clause (b) is the Data card's child
++    // only (stage-5 round 1, refs-r1-R6-2); passing the trigger here moved the Pin Column
++    // submenu above its item at 240 and 320 px, a change he never saw.
+     this._position(child, box.right, box.top, box.left);
+     parentMenu._child = {element: child, parentItem};
+     parentItem.setAttribute("aria-expanded", "true");
+@@ -1234,26 +1240,20 @@ export class DataGrid {
+ 
+   _menuKeys(event, menu) {
+     const items = Array.from(menu.querySelectorAll(":scope > .dg-menu-item:not([disabled])"));
+-    const index = items.indexOf(document.activeElement);
+-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+-      event.preventDefault();
+-      const step = event.key === "ArrowDown" ? 1 : -1;
+-      const next = items[(index + step + items.length) % items.length];
+-      if (next) next.focus();
+-    } else if (event.key === "ArrowRight" && document.activeElement &&
+-               document.activeElement.classList.contains("dg-menu-parent")) {
+-      event.preventDefault();
+-      document.activeElement.click();
+-      const child = menu._child && menu._child.element.querySelector(".dg-menu-item:not([disabled])");
+-      if (child) child.focus();
+-    } else if (event.key === "ArrowLeft" && menu.classList.contains("dg-submenu")) {
+-      event.preventDefault();
+-      event.stopPropagation();
+-      const owner = this._popup && this._popup.element;
+-      const parentItem = owner && owner._child && owner._child.parentItem;
+-      if (owner) this._closeSubmenu(owner);
+-      if (parentItem) parentItem.focus();
+-    }
++    menuArrowKeys(event, items, {
++      isParent: (item) => item.classList.contains("dg-menu-parent"),
++      openChild: (item) => {
++        item.click();
++        return menu._child && menu._child.element.querySelector(".dg-menu-item:not([disabled])");
++      },
++      inChild: menu.classList.contains("dg-submenu"),
++      closeChild: () => {
++        const owner = this._popup && this._popup.element;
++        const parentItem = owner && owner._child && owner._child.parentItem;
++        if (owner) this._closeSubmenu(owner);
++        return parentItem;
++      },
++    });
+   }
+ 
+   _showFloating(anchor, element) {
+@@ -1297,18 +1297,9 @@ export class DataGrid {
+     }, 0);
+   }
+ 
+-  /** Place a floating element at (x, y), kept inside the viewport. */
++  /** Place a floating element at (x, y), kept inside the viewport (menus.js). */
+   _position(element, x, y, flipX) {
+-    element.style.position = "fixed";
+-    element.style.left = "0px";
+-    element.style.top = "0px";
+-    const box = element.getBoundingClientRect();
+-    const maxX = window.innerWidth - box.width - 8;
+-    const maxY = window.innerHeight - box.height - 8;
+-    let left = x;
+-    if (left > maxX) left = flipX !== null && flipX !== undefined ? flipX - box.width : maxX;
+-    element.style.left = px(Math.max(8, left));
+-    element.style.top = px(Math.max(8, Math.min(y, maxY)));
++    placeFloating(element, x, y, flipX);
+   }
+ 
+   // ---- the rows ------------------------------------------------------------------
+diff --git a/extension/icons/material-icons.svg b/extension/icons/material-icons.svg
+index 1b6b9b9..f384708 100644
+--- a/extension/icons/material-icons.svg
++++ b/extension/icons/material-icons.svg
+@@ -154,6 +154,11 @@
+   <symbol id="material-add" viewBox="0 0 24 24">
+     <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+   </symbol>
++  <!-- MOCK-UP (#1669): Material Icons "delete" (classic filled), Apache-2.0, for the
++       Data card's "Delete ›" (M3). In the canon so tools/sync_design_assets.py keeps it. -->
++  <symbol id="material-delete" viewBox="0 0 24 24">
++    <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
++  </symbol>
+   <symbol id="material-expand-more" viewBox="0 0 24 24">
+     <path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"/>
+   </symbol>
+diff --git a/extension/jobsview.js b/extension/jobsview.js
+index 68591d1..ec3e8a5 100644
+--- a/extension/jobsview.js
++++ b/extension/jobsview.js
+@@ -33,8 +33,39 @@ const KIND_LABELS = {
+   profile_crawl: "Profile fetch",
+   dataset_interpret: "Interpretation",
+   organization_enrichment: "Enrichment",
++  // MOCK-UP (#1669 round 2, PROPOSAL-v2 §3): the label repeats the entry point's words
++  // (modality.mdx@86c813ec:25), so `jobLabel` names the job "Erase collected data ·
++  // madar.com" on the row, the mini-player, the Cancel question and the toast.
++  source_erase: "Erase collected data",
++  source_delete: "Delete source and data",
+ };
+ 
++/** MOCK-UP (#1669 round 2): the two deletion kinds (PROPOSAL-v2 §2.1). */
++const DELETION_KINDS = new Set(["source_erase", "source_delete"]);
++
++/** The stages in which a deletion has changed nothing yet, so Cancel can still act
++ *  (PROPOSAL-v2 §2.8). The engine's `set_control` holds the same rule; this mirrors it,
++ *  as `controlsFor` mirrors the status rules. */
++const BEFORE_ANY_CHANGE = new Set(["waiting for the write lock", "backing up"]);
++
++export function isDeletion(job) {
++  return DELETION_KINDS.has(String(job?.job_kind || ""));
++}
++
++/** MOCK-UP (#1669, D4): a running deletion that HOLDS the write lock. It holds it from its
++ *  backup through its erase (an Erase) or through closing the registration (a Delete,
++ *  steps 1-5 of 6); the sources.yaml step runs after release.
++ *
++ *  NOT WHILE IT WAITS FOR THE LOCK (stage-5 round 1, states-r1-R5-H4): then it holds
++ *  nothing, and the writer it waits for may be the very crawl a "its writes wait for …"
++ *  note would sit on -- a crawl's only lock is its ingest (capture.py:308), and an
++ *  in-engine holder is a lane of this same process (db.py:450, :455-470). */
++function holdsTheWriteLock(job) {
++  if (!isDeletion(job) || String(job.status) !== "running") return false;
++  if (!["backing up", "erasing", "removing"].includes(String(job.stage))) return false;
++  return job.job_kind !== "source_delete" || Number(job.progress?.done || 0) < 5;
++}
++
+ export function isSettled(job) {
+   return SETTLED.has(String(job?.status || ""));
+ }
+@@ -214,10 +245,42 @@ export function progressFraction(job) {
+  * `fetch` as `done`/`total`, in a second field: an assumed payload is the same defect as
+  * an assumed file path.
+  */
+-export function jobWaitingLine(job) {
++export function jobWaitingLine(job, { jobs = [], sources = [] } = {}) {
+   const status = String(job?.status || "");
++  // MOCK-UP (#1669 round 2, PROPOSAL-v2 §3, J3): a running deletion that is not moving
++  // says why, from its `stage` -- the lock it waits for, or the copy it is making.
++  if (isDeletion(job) && status === "running") {
++    if (job.stage === "waiting for the write lock") {
++      return "waiting for the write lock — another job or app is writing to the warehouse";
++    }
++    if (job.stage === "backing up") return "backing up the whole database first";
++    return "";
++  }
++  // MOCK-UP (#1669, his decision D4, order "now"): a job running BESIDE a deletion that
++  // holds the write lock writes only after it -- the engine's one
++  // writer at a time, with the wait raised to the whole-copy bound (PROPOSAL-v2 §2.5).
++  // A rule the panel can state from the list; it does not claim the job is writing now.
++  if (status === "running" && !isDeletion(job)) {
++    const holder = (jobs || []).find((one) => one && one !== job && holdsTheWriteLock(one));
++    if (holder) return `its writes wait for ${jobLabel(holder, sources)}`;
++  }
+   if (isSettled(job) || ownsAWorker(job) && status === "running") return "";
+   const behind = job?.queued_behind;
++  // MOCK-UP (#1669, D4, order "after"): a deletion that waits for the running jobs to
++  // finish, with nothing starting beside it, says so -- `exclusive`, a fact the worker
++  // enforces, from `_queued_behind` (proposed engine field, PR B) -- and a job queued
++  // behind it names it, since the free slot it sees is not free for it.
++  if (behind && behind.exclusive) {
++    const running = (behind.running || []).map((one) => one?.source_keys || [])
++      .map((keys) => keys.map((key) => sourceTitle(key, sources)).join(", ")).filter(Boolean);
++    const count = Number(behind.running_count || running.length);
++    return `waiting for ${count} running job${count === 1 ? "" : "s"} to finish`
++      + (running.length ? ` (${running.join("; ")})` : "")
++      + "; nothing new starts beside it";
++  }
++  if (behind && behind.behind_exclusive) {
++    return `waiting for ${jobLabel(behind.behind_exclusive, sources)}, which runs alone`;
++  }
+   if (behind) {
+     // A JOB INSIDE THE FREE SLOTS IS NOT WAITING FOR ANYTHING. `_queued_behind` says so
+     // with `starting_now`, and its own comment forbids the panel calling that "queued":
+@@ -253,6 +316,18 @@ export function jobWaitingLine(job) {
+ export function controlsFor(job) {
+   if (isSettled(job)) return [];
+   const status = String(job?.status || "");
++  // MOCK-UP (#1669 round 2, PROPOSAL-v2 §2.8, J4): a deletion is never paused -- it would
++  // resume with a stale backup -- and is cancelled only while it has changed nothing.
++  if (isDeletion(job)) {
++    if (["queued", "scheduled", "preparing", "cancelling"].includes(status)) return ["cancel"];
++    if (status === "running" && BEFORE_ANY_CHANGE.has(String(job.stage || ""))) return ["cancel"];
++    // A DRAWING AID, NOT THE BUILD (stage-5 round 1, refs-r1-R1-1): Supabase's form of J4,
++    // drawn beside this design's for him -- Studio offers Cancel while a batched deletion
++    // deletes (CronJobsTab.CleanupNotice.tsx@86c813ec:233-236). Only the reference sheet
++    // G3-05s sets it; the engine would refuse it, the erase being one transaction.
++    if (status === "running" && globalThis.__SCRAPEX_CANCEL_WINDOW === "studio") return ["cancel"];
++    return [];
++  }
+   if (status === "paused") return ["resume", "cancel"];
+   if (status === "pausing" || status === "cancelling") return ["cancel"];
+   if (status === "requires_review") return ["cancel"];
+@@ -261,10 +336,61 @@ export function controlsFor(job) {
+ 
+ /** The class a job's `error_summary` is drawn in. A skipped job's summary is the reason
+  *  the schedule passed it over (#1596), not an error, so it is muted rather than red. */
+-export function summaryClass(status) {
++export function summaryClass(status, kind = "") {
++  // MOCK-UP (#1669 round 2, J6): a completed deletion's summary is its RESULT ("Erased
++  // 1,284 products and 48,213 rows. Backup: …"), the skip's precedent: muted, not red.
++  if (String(status || "") === "completed" && DELETION_KINDS.has(String(kind || ""))) {
++    return "muted";
++  }
+   return String(status || "") === "skipped" ? "muted" : "err";
+ }
+ 
++/**
++ * MOCK-UP (#1669 round 2, PROPOSAL-v2 §3, J5): whether this row offers Retry. Only a
++ * deletion that failed or stopped partway, and only where pressing it can still do
++ * something the source needs -- a retry that has since been queued withdraws the old
++ * row's.
++ *
++ * ONE RULE, THREE CLAUSES, each a fact the page already holds (stage-5 round 3):
++ *  1. no job of its source is open (a press already owed is not offered twice);
++ *  2. NO NEWER DELETION OF ITS SOURCE DOES AT LEAST AS MUCH. A Delete does at least as
++ *     much as either kind; an Erase only as much as an Erase. So a newer Delete withdraws
++ *     an older Erase's Retry (G3-24), and a newer Erase does NOT withdraw an older partial
++ *     Delete's: the Erase keeps the source, its schedule and its settings, so only the
++ *     Delete's Retry can still finish the Delete (states-r3-shwc-1, G3-24b). Round 2
++ *     compared kinds by "either", which left that Delete with no way to finish. A
++ *     cancelled deletion did nothing (Cancel ends one only before its first change), so
++ *     it withdraws nothing;
++ *  3. THE ROUTE CAN STILL TAKE ITS SOURCE: the sources list holds the key, or this very
++ *     Delete took it out (it stopped after closing the registration, step 5, so only its
++ *     file step is left and its detail read still answers). A key the list does not hold
++ *     is a key whose detail read and queue door answer 404 (app.py:2181, :2359-2362), so
++ *     a Retry there could never work, and a button that cannot work is not drawn
++ *     (refs-r3-rules-r3-retry-on-a-gone-key, G3-25). `sources` null means the list was
++ *     never read: then this clause asks nothing, and the press's own 404 path answers.
++ * Pure: computed from the lists the page already holds, jobs newest first.
++ */
++export function retryOffered(job, jobs = [], sources = null) {
++  if (!isDeletion(job) || !["failed", "partially_completed"].includes(String(job?.status))) {
++    return false;
++  }
++  const key = (job.source_keys || [])[0];
++  const same = (one) => (one?.source_keys || []).includes(key);
++  const list = (jobs || []).filter(Boolean);
++  if (list.some((one) => same(one) && !isSettled(one))) return false;
++  const at = list.findIndex((one) => one.job_ref === job.job_ref);
++  const newer = at < 0 ? list : list.slice(0, at);
++  // A CANCELLED deletion did nothing -- Cancel is offered only before its first change
++  // (BEFORE_ANY_CHANGE) -- so it never does "as much": Cancel on a Retry's queued job gives
++  // the partial Delete it retried its Retry back, which a 0-row source (no card) needs.
++  const covers = (one) => String(one.status) !== "cancelled"
++    && (one.job_kind === "source_delete" || one.job_kind === job.job_kind);
++  if (newer.some((one) => isDeletion(one) && same(one) && covers(one))) return false;
++  if (!Array.isArray(sources)) return true;
++  const closedItself = job.job_kind === "source_delete" && Number(job.progress?.done) >= 5;
++  return closedItself || sources.some((source) => source?.source_key === key);
++}
++
+ // ---- the Jobs page's own rules (#1542) ---------------------------------------------
+ 
+ /** Each status's glyph and tone. The WORD is the engine's own, sentence-cased: no job
+@@ -379,7 +505,8 @@ export function filterOptions(jobs, selected = new Set()) {
+ }
+ 
+ /** The one action a row shows (table.mdx@86c813ec:201): Pause or Resume. */
+-export function primaryControl(job) {
++export function primaryControl(job, jobs = [], sources = null) {
++  if (retryOffered(job, jobs, sources)) return "retry";
+   return controlsFor(job).find((control) => control !== "cancel") || null;
+ }
+ 
+@@ -390,8 +517,15 @@ export function menuControls(job) {
+   return cancel ? ["log", "cancel"] : ["log"];
+ }
+ 
+-export function refusalLine(control, label, status) {
++export function refusalLine(control, label, status, job = null) {
+   const verb = control[0].toUpperCase() + control.slice(1);
++  // MOCK-UP (#1669 round 2, C-j10): a Cancel that lands after the backup -- the poll is
++  // 1.5 s -- finds the deletion still running, and "is already running" would be untrue
++  // about why it was refused.
++  if (control === "cancel" && isDeletion(job) && String(status) === "running") {
++    const verbing = job.job_kind === "source_delete" ? "deleting" : "erasing";
++    return `${verb} was refused: ${label} had already started ${verbing}.`;
++  }
+   return `${verb} was refused: ${label} is already ${statusWords(status)}`;
+ }
+ 
+diff --git a/scrapex/settings.py b/scrapex/settings.py
+index e9944f9..308f73d 100644
+--- a/scrapex/settings.py
++++ b/scrapex/settings.py
+@@ -102,6 +102,11 @@ SETTINGS: dict[str, Setting] = {s.key: s for s in [
+     # in the order the job listed them. Raising it crawls that many SITES at
+     # once — never two sources of one site, whatever the number says.
+     Setting("crawl_parallel_sources", "1", label="Sources crawled at the same time"),
++    # MOCK-UP ONLY (#1669, D4, stage-5 round 2): the order an Erase or Delete takes when it
++    # meets running jobs -- "now" (their writes wait for it) or "after" (it waits for them,
++    # and nothing starts beside it). Owned by the `deletion_order` capability. The default
++    # "now" is HIS decision E2 (2026-10-20), as drawn.
++    Setting("deletion_order", "now", label="When an erase or delete meets running jobs"),
+     # Cells of ONE directory read at once -- a different axis from the line above, which
+     # is how many SITES. Three, not one, because the panel cannot type `--workers` and a
+     # default of 1 leaves that capability reachable only from a terminal he does not use.
+diff --git a/scrapex/version.py b/scrapex/version.py
+index 223bf7b..d1a8297 100644
+--- a/scrapex/version.py
++++ b/scrapex/version.py
+@@ -313,6 +313,41 @@ CAPABILITIES: tuple[Capability, ...] = (
+         # lands that way, cite the merge commit instead.
+         commit="4cddd19a",
+     ),
++    # MOCK-UP ONLY (#1669 round 2, design-the-experience stage 4), so the harness's REAL
++    # version_report carries the key the card's "Delete ›" and the editor's shared
++    # dialog are gated on. Not a decision: `since` and the extension floor it raises
++    # (0.3.9 -> 0.3.10) are his (PROPOSAL-v2 §10 Q2). ONE key for both, because
++    # Erase-as-a-job and Delete ship in one change (§2.9).
++    Capability(
++        key="source_delete",
++        since="0.3.10",
++        summary="Erase a source's collected data, or delete the source and its data, "
++                "as a job in Jobs, from its card on the Data page.",
++        surfaces=(Surface.PANEL, Surface.ENGINE),
++        panel_control="source-delete-trigger",
++        settings=(),
++        # Not a commit: `_validate_ledger` refuses an empty one below VERSION, and no
++        # commit built this. The label says so rather than citing a hash that did not.
++        commit="mock-up #1669, not built",
++    ),
++    # MOCK-UP ONLY (#1669, stage-5 round 2, refs-r2-rules-r2-order-capability): his order
++    # (D4) under ITS OWN key, because PR B splits by capability -- B1 `source_delete`,
++    # every deletion run "now"; B2 this key, the setting and the "after" drain. It owns
++    # the setting, so `test_every_setting_a_capability_claims_is_a_setting_the_engine_has`
++    # covers it (the crawl_-only guard would not). `since` is his (Q1), like the key above:
++    # 0.3.10 is Q1's recommended option (i), B1 and B2 in ONE release (stage-5 round 3,
++    # states-r3-cost-r3-shwc-6). Under option (ii), B2 ships alone later and this reads
++    # 0.3.11, moving the floor a second time.
++    Capability(
++        key="deletion_order",
++        since="0.3.10",
++        summary="Choose whether an erase or delete that meets running jobs starts now "
++                "or waits for them to finish.",
++        surfaces=(Surface.PANEL, Surface.ENGINE),
++        panel_control="deletion-order",
++        settings=("deletion_order",),
++        commit="mock-up #1669, not built",
++    ),
+ )
+ 
+ 
+diff --git a/scrapex/webui/static/datagrid.js b/scrapex/webui/static/datagrid.js
+index a9449c5..2a28b0c 100644
+--- a/scrapex/webui/static/datagrid.js
++++ b/scrapex/webui/static/datagrid.js
+@@ -34,6 +34,9 @@ import {
+   tableFeatures,
+ } from "./vendor/tanstack/table-core/index.js";
+ import { storeReactivityBindings } from "./vendor/tanstack/table-core/store-reactivity-bindings.js";
++// MOCK-UP (#1669 round 2): the submenu's placement and arrow keys, shared with the
++// Data card's "Delete ›" (PROPOSAL-v2 §5.1). Moved, not changed.
++import { menuArrowKeys, placeFloating } from "./menus.js";
+ import {
+   Virtualizer,
+   elementScroll,
+@@ -1218,6 +1221,9 @@ export class DataGrid {
+     child.classList.add("dg-submenu");
+     document.body.append(child);
+     const box = parentItem.getBoundingClientRect();
++    // The grid's rule as shipped: NO `avoid`. D1's clause (b) is the Data card's child
++    // only (stage-5 round 1, refs-r1-R6-2); passing the trigger here moved the Pin Column
++    // submenu above its item at 240 and 320 px, a change he never saw.
+     this._position(child, box.right, box.top, box.left);
+     parentMenu._child = {element: child, parentItem};
+     parentItem.setAttribute("aria-expanded", "true");
+@@ -1234,26 +1240,20 @@ export class DataGrid {
+ 
+   _menuKeys(event, menu) {
+     const items = Array.from(menu.querySelectorAll(":scope > .dg-menu-item:not([disabled])"));
+-    const index = items.indexOf(document.activeElement);
+-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+-      event.preventDefault();
+-      const step = event.key === "ArrowDown" ? 1 : -1;
+-      const next = items[(index + step + items.length) % items.length];
+-      if (next) next.focus();
+-    } else if (event.key === "ArrowRight" && document.activeElement &&
+-               document.activeElement.classList.contains("dg-menu-parent")) {
+-      event.preventDefault();
+-      document.activeElement.click();
+-      const child = menu._child && menu._child.element.querySelector(".dg-menu-item:not([disabled])");
+-      if (child) child.focus();
+-    } else if (event.key === "ArrowLeft" && menu.classList.contains("dg-submenu")) {
+-      event.preventDefault();
+-      event.stopPropagation();
+-      const owner = this._popup && this._popup.element;
+-      const parentItem = owner && owner._child && owner._child.parentItem;
+-      if (owner) this._closeSubmenu(owner);
+-      if (parentItem) parentItem.focus();
+-    }
++    menuArrowKeys(event, items, {
++      isParent: (item) => item.classList.contains("dg-menu-parent"),
++      openChild: (item) => {
++        item.click();
++        return menu._child && menu._child.element.querySelector(".dg-menu-item:not([disabled])");
++      },
++      inChild: menu.classList.contains("dg-submenu"),
++      closeChild: () => {
++        const owner = this._popup && this._popup.element;
++        const parentItem = owner && owner._child && owner._child.parentItem;
++        if (owner) this._closeSubmenu(owner);
++        return parentItem;
++      },
++    });
+   }
+ 
+   _showFloating(anchor, element) {
+@@ -1297,18 +1297,9 @@ export class DataGrid {
+     }, 0);
+   }
+ 
+-  /** Place a floating element at (x, y), kept inside the viewport. */
++  /** Place a floating element at (x, y), kept inside the viewport (menus.js). */
+   _position(element, x, y, flipX) {
+-    element.style.position = "fixed";
+-    element.style.left = "0px";
+-    element.style.top = "0px";
+-    const box = element.getBoundingClientRect();
+-    const maxX = window.innerWidth - box.width - 8;
+-    const maxY = window.innerHeight - box.height - 8;
+-    let left = x;
+-    if (left > maxX) left = flipX !== null && flipX !== undefined ? flipX - box.width : maxX;
+-    element.style.left = px(Math.max(8, left));
+-    element.style.top = px(Math.max(8, Math.min(y, maxY)));
++    placeFloating(element, x, y, flipX);
+   }
+ 
+   // ---- the rows ------------------------------------------------------------------
+diff --git a/scrapex/webui/static/material-icons/material-icons.svg b/scrapex/webui/static/material-icons/material-icons.svg
+index 1b6b9b9..f384708 100644
+--- a/scrapex/webui/static/material-icons/material-icons.svg
++++ b/scrapex/webui/static/material-icons/material-icons.svg
+@@ -154,6 +154,11 @@
+   <symbol id="material-add" viewBox="0 0 24 24">
+     <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+   </symbol>
++  <!-- MOCK-UP (#1669): Material Icons "delete" (classic filled), Apache-2.0, for the
++       Data card's "Delete ›" (M3). In the canon so tools/sync_design_assets.py keeps it. -->
++  <symbol id="material-delete" viewBox="0 0 24 24">
++    <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
++  </symbol>
+   <symbol id="material-expand-more" viewBox="0 0 24 24">
+     <path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"/>
+   </symbol>
+diff --git a/tests/test_datagrid_dom.py b/tests/test_datagrid_dom.py
+index 25b3fbd..40c0a79 100644
+--- a/tests/test_datagrid_dom.py
++++ b/tests/test_datagrid_dom.py
+@@ -93,6 +93,7 @@ def browser():
+ def base(tmp_path_factory):
+     tmp = tmp_path_factory.mktemp("datagrid")
+     shutil.copyfile(EXT / "datagrid.js", tmp / "datagrid.js")
++    shutil.copyfile(EXT / "menus.js", tmp / "menus.js")  # MOCK-UP (#1669): its import
+     shutil.copytree(EXT / "vendor" / "tanstack", tmp / "vendor" / "tanstack")
+     (tmp / "index.html").write_text(PAGE, encoding="utf-8")
+     with tabpage_harness.serve(tmp) as url:
+diff --git a/tests/test_the_grid_theme_draws_the_renderer.py b/tests/test_the_grid_theme_draws_the_renderer.py
+index c443761..dbe6643 100644
+--- a/tests/test_the_grid_theme_draws_the_renderer.py
++++ b/tests/test_the_grid_theme_draws_the_renderer.py
+@@ -52,6 +52,7 @@ def base(tmp_path_factory):
+         (tmp / sheet).parent.mkdir(parents=True, exist_ok=True)
+         shutil.copyfile(EXT / sheet, tmp / sheet)
+     shutil.copyfile(EXT / "datagrid.js", tmp / "datagrid.js")
++    shutil.copyfile(EXT / "menus.js", tmp / "menus.js")  # MOCK-UP (#1669): its import
+     shutil.copytree(EXT / "vendor" / "tanstack", tmp / "vendor" / "tanstack")
+     (tmp / "index.html").write_text(PAGE, encoding="utf-8")
+     with tabpage_harness.serve(tmp) as url:
+diff --git a/tools/grid_harness.py b/tools/grid_harness.py
+index b976948..e41ee29 100644
+--- a/tools/grid_harness.py
++++ b/tools/grid_harness.py
+@@ -202,6 +202,7 @@ def build_page(tmp: Path, payload: dict, *, source_key: str = "TESTSRC",
+     # The modules grid.js imports, copied rather than inlined: an import is
+     # resolved by the browser against this page's address.
+     shutil.copyfile(STATIC / "datagrid.js", tmp / "datagrid.js")
++    shutil.copyfile(STATIC / "menus.js", tmp / "menus.js")  # MOCK-UP (#1669): its import
+     shutil.copytree(STATIC / "vendor" / "tanstack", tmp / "vendor" / "tanstack",
+                     dirs_exist_ok=True)
+     page = tmp / name
+diff --git a/tools/panel_harness.py b/tools/panel_harness.py
+index fb9f7cd..19a1fdd 100644
+--- a/tools/panel_harness.py
++++ b/tools/panel_harness.py
+@@ -1051,6 +1051,8 @@ def build_page(tmp: Path, stub_js: str, name: str = "panel.html") -> Path:
+     # thrown inside `showView`, so the page kept its empty placeholder and every guard
+     # for it failed with "0 of 4 jobs drawn" instead of with the real reason.
+     jobsview_js = flatten((EXT / "jobsview.js").read_text(encoding="utf-8"))
++    # MOCK-UP (#1669 round 2): the submenu model the card menu shares with the grid.
++    menus_js = flatten((EXT / "menus.js").read_text(encoding="utf-8"))
+ 
+     tmp.mkdir(parents=True, exist_ok=True)
+     page = tmp / name
+@@ -1089,7 +1091,7 @@ def build_page(tmp: Path, stub_js: str, name: str = "panel.html") -> Path:
+         # then toggle twice and appear to do nothing at all.
+         f"<script>{startup_js}\n{transport_js}\n{version_js}\n{releases_js}\n{identity_js}\n"
+         f"{accounts_js}\n{drive_js}\n{sheets_js}\n{bundleview_js}\n"
+-        f"{engine_js}\n{backend_js}\n{jobsview_js}\n{app_js}</script></body></html>",
++        f"{engine_js}\n{backend_js}\n{jobsview_js}\n{menus_js}\n{app_js}</script></body></html>",
+         encoding="utf-8")
+     return page
+ 
+diff --git a/tools/sync_design_assets.py b/tools/sync_design_assets.py
+index 6cd7c87..c380448 100644
+--- a/tools/sync_design_assets.py
++++ b/tools/sync_design_assets.py
+@@ -110,6 +110,12 @@ ASSETS = {
+         ROOT / "scrapex" / "webui" / "static" / "datagrid.js",
+         ROOT / "extension" / "datagrid.js",
+     ),
++    # MOCK-UP (#1669 round 2): the submenu model datagrid.js and the panel's card menu
++    # share (PROPOSAL-v2 §5.1). datagrid.js imports it from beside itself.
++    ROOT / "design" / "menus.js": (
++        ROOT / "scrapex" / "webui" / "static" / "menus.js",
++        ROOT / "extension" / "menus.js",
++    ),
+     ROOT / "design" / "ui.js": (
+         ROOT / "scrapex" / "webui" / "static" / "ui.js",
+         ROOT / "extension" / "ui.js",
+diff --git a/design/menus.js b/design/menus.js
+new file mode 100644
+index 0000000..e237fec
+--- /dev/null
++++ b/design/menus.js
+@@ -0,0 +1,95 @@
++/* AUTHORED IN design/menus.js, and copied byte-for-byte into
++ * scrapex/webui/static/menus.js and extension/menus.js by tools/sync_design_assets.py.
++ *
++ * IF THE PATH ABOVE YOUR EDITOR IS NOT design/, THIS IS A GENERATED COPY, and
++ * an edit made here is reverted by the next sync without a word. Edit the
++ * design/ file and run the tool.
++ */
++// MOCK-UP (#1669 round 2, PROPOSAL-v2 §5.1): ONE SUBMENU MODEL, TWO CALLERS.
++//
++// The Data page grid shipped a submenu first: placed beside its item, flipped to the
++// item's other side at the window's edge and kept 8 px inside it (datagrid.js
++// `_position`), and walked by the arrow keys (datagrid.js `_menuKeys`). The Data card's
++// "Delete ›" is the same submenu, and the two would change for the same reason -- #1058's
++// keyboard model, or Supabase's SubContent placement -- so the knowledge lives here once.
++// Each caller keeps what genuinely differs: the grid portals its menus and does its own
++// popup bookkeeping; the card keeps its child inside its <details>.
++//
++// NOT a generic menu: no element is built here, no listener is added, no state is kept.
++
++/** Overlap of two rects, both {left, top, right, bottom}. Touching edges do not count. */
++function overlaps(a, b) {
++  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
++}
++
++/**
++ * Place a floating element at (x, y), kept inside the viewport.
++ *
++ * `flipX`, when given, is where the element's RIGHT edge goes if it would run off the
++ * window's right edge (a submenu flips to its item's other side). Otherwise it is
++ * pushed left until it fits. Either way it stays 8 px inside the window.
++ *
++ * `avoid` (PROPOSAL-v2 §5.3 (b), D-new-1, a study-backed proposal): the trigger's own
++ * rect. When the placement above would cover it, the element's bottom goes to the
++ * trigger's top instead, so the item the pointer is on stays under the pointer. With no
++ * room above, the placement above stands. Omitted, this is the grid's rule as shipped.
++ */
++export function placeFloating(element, x, y, flipX, avoid = null) {
++  element.style.position = "fixed";
++  element.style.left = "0px";
++  element.style.top = "0px";
++  const box = element.getBoundingClientRect();
++  const maxX = window.innerWidth - box.width - 8;
++  const maxY = window.innerHeight - box.height - 8;
++  let left = x;
++  if (left > maxX) left = flipX !== null && flipX !== undefined ? flipX - box.width : maxX;
++  left = Math.max(8, left);
++  let top = Math.max(8, Math.min(y, maxY));
++  if (avoid && overlaps({left, top, right: left + box.width, bottom: top + box.height}, avoid)) {
++    const above = avoid.top - box.height;
++    if (above >= 8) top = above;
++  }
++  // Rounded, as the grid's `px()` always did, so the move changes no pixel.
++  element.style.left = `${Math.round(left)}px`;
++  element.style.top = `${Math.round(top)}px`;
++  return {left, top, width: box.width, height: box.height};
++}
++
++/**
++ * The arrow keys of one menu level. Returns true when the key was this model's.
++ *
++ * - ArrowDown / ArrowUp walk `items` (the level's enabled items), with wrap;
++ * - ArrowRight on an item `isParent` accepts opens its child (`openChild(item)` returns
++ *   the child's first item) and focuses that item;
++ * - ArrowLeft, when `inChild`, closes the child (`closeChild()` returns its parent
++ *   item) and focuses the parent item.
++ *
++ * Escape and Tab are the caller's: the grid closes its whole popup on Escape, the card
++ * menu's <details> does (split-button.js), and Tab moves on in both.
++ */
++export function menuArrowKeys(event, items, { isParent = () => false, openChild = () => null,
++                                              inChild = false, closeChild = () => null } = {}) {
++  const active = document.activeElement;
++  const index = items.indexOf(active);
++  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
++    event.preventDefault();
++    const step = event.key === "ArrowDown" ? 1 : -1;
++    const next = items[(index + step + items.length) % items.length];
++    if (next) next.focus();
++    return true;
++  }
++  if (event.key === "ArrowRight" && active && isParent(active)) {
++    event.preventDefault();
++    const first = openChild(active);
++    if (first) first.focus();
++    return true;
++  }
++  if (event.key === "ArrowLeft" && inChild) {
++    event.preventDefault();
++    event.stopPropagation();
++    const parentItem = closeChild();
++    if (parentItem) parentItem.focus();
++    return true;
++  }
++  return false;
++}
+diff --git a/extension/menus.js b/extension/menus.js
+new file mode 100644
+index 0000000..e237fec
+--- /dev/null
++++ b/extension/menus.js
+@@ -0,0 +1,95 @@
++/* AUTHORED IN design/menus.js, and copied byte-for-byte into
++ * scrapex/webui/static/menus.js and extension/menus.js by tools/sync_design_assets.py.
++ *
++ * IF THE PATH ABOVE YOUR EDITOR IS NOT design/, THIS IS A GENERATED COPY, and
++ * an edit made here is reverted by the next sync without a word. Edit the
++ * design/ file and run the tool.
++ */
++// MOCK-UP (#1669 round 2, PROPOSAL-v2 §5.1): ONE SUBMENU MODEL, TWO CALLERS.
++//
++// The Data page grid shipped a submenu first: placed beside its item, flipped to the
++// item's other side at the window's edge and kept 8 px inside it (datagrid.js
++// `_position`), and walked by the arrow keys (datagrid.js `_menuKeys`). The Data card's
++// "Delete ›" is the same submenu, and the two would change for the same reason -- #1058's
++// keyboard model, or Supabase's SubContent placement -- so the knowledge lives here once.
++// Each caller keeps what genuinely differs: the grid portals its menus and does its own
++// popup bookkeeping; the card keeps its child inside its <details>.
++//
++// NOT a generic menu: no element is built here, no listener is added, no state is kept.
++
++/** Overlap of two rects, both {left, top, right, bottom}. Touching edges do not count. */
++function overlaps(a, b) {
++  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
++}
++
++/**
++ * Place a floating element at (x, y), kept inside the viewport.
++ *
++ * `flipX`, when given, is where the element's RIGHT edge goes if it would run off the
++ * window's right edge (a submenu flips to its item's other side). Otherwise it is
++ * pushed left until it fits. Either way it stays 8 px inside the window.
++ *
++ * `avoid` (PROPOSAL-v2 §5.3 (b), D-new-1, a study-backed proposal): the trigger's own
++ * rect. When the placement above would cover it, the element's bottom goes to the
++ * trigger's top instead, so the item the pointer is on stays under the pointer. With no
++ * room above, the placement above stands. Omitted, this is the grid's rule as shipped.
++ */
++export function placeFloating(element, x, y, flipX, avoid = null) {
++  element.style.position = "fixed";
++  element.style.left = "0px";
++  element.style.top = "0px";
++  const box = element.getBoundingClientRect();
++  const maxX = window.innerWidth - box.width - 8;
++  const maxY = window.innerHeight - box.height - 8;
++  let left = x;
++  if (left > maxX) left = flipX !== null && flipX !== undefined ? flipX - box.width : maxX;
++  left = Math.max(8, left);
++  let top = Math.max(8, Math.min(y, maxY));
++  if (avoid && overlaps({left, top, right: left + box.width, bottom: top + box.height}, avoid)) {
++    const above = avoid.top - box.height;
++    if (above >= 8) top = above;
++  }
++  // Rounded, as the grid's `px()` always did, so the move changes no pixel.
++  element.style.left = `${Math.round(left)}px`;
++  element.style.top = `${Math.round(top)}px`;
++  return {left, top, width: box.width, height: box.height};
++}
++
++/**
++ * The arrow keys of one menu level. Returns true when the key was this model's.
++ *
++ * - ArrowDown / ArrowUp walk `items` (the level's enabled items), with wrap;
++ * - ArrowRight on an item `isParent` accepts opens its child (`openChild(item)` returns
++ *   the child's first item) and focuses that item;
++ * - ArrowLeft, when `inChild`, closes the child (`closeChild()` returns its parent
++ *   item) and focuses the parent item.
++ *
++ * Escape and Tab are the caller's: the grid closes its whole popup on Escape, the card
++ * menu's <details> does (split-button.js), and Tab moves on in both.
++ */
++export function menuArrowKeys(event, items, { isParent = () => false, openChild = () => null,
++                                              inChild = false, closeChild = () => null } = {}) {
++  const active = document.activeElement;
++  const index = items.indexOf(active);
++  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
++    event.preventDefault();
++    const step = event.key === "ArrowDown" ? 1 : -1;
++    const next = items[(index + step + items.length) % items.length];
++    if (next) next.focus();
++    return true;
++  }
++  if (event.key === "ArrowRight" && active && isParent(active)) {
++    event.preventDefault();
++    const first = openChild(active);
++    if (first) first.focus();
++    return true;
++  }
++  if (event.key === "ArrowLeft" && inChild) {
++    event.preventDefault();
++    event.stopPropagation();
++    const parentItem = closeChild();
++    if (parentItem) parentItem.focus();
++    return true;
++  }
++  return false;
++}
+diff --git a/scrapex/webui/static/menus.js b/scrapex/webui/static/menus.js
+new file mode 100644
+index 0000000..e237fec
+--- /dev/null
++++ b/scrapex/webui/static/menus.js
+@@ -0,0 +1,95 @@
++/* AUTHORED IN design/menus.js, and copied byte-for-byte into
++ * scrapex/webui/static/menus.js and extension/menus.js by tools/sync_design_assets.py.
++ *
++ * IF THE PATH ABOVE YOUR EDITOR IS NOT design/, THIS IS A GENERATED COPY, and
++ * an edit made here is reverted by the next sync without a word. Edit the
++ * design/ file and run the tool.
++ */
++// MOCK-UP (#1669 round 2, PROPOSAL-v2 §5.1): ONE SUBMENU MODEL, TWO CALLERS.
++//
++// The Data page grid shipped a submenu first: placed beside its item, flipped to the
++// item's other side at the window's edge and kept 8 px inside it (datagrid.js
++// `_position`), and walked by the arrow keys (datagrid.js `_menuKeys`). The Data card's
++// "Delete ›" is the same submenu, and the two would change for the same reason -- #1058's
++// keyboard model, or Supabase's SubContent placement -- so the knowledge lives here once.
++// Each caller keeps what genuinely differs: the grid portals its menus and does its own
++// popup bookkeeping; the card keeps its child inside its <details>.
++//
++// NOT a generic menu: no element is built here, no listener is added, no state is kept.
++
++/** Overlap of two rects, both {left, top, right, bottom}. Touching edges do not count. */
++function overlaps(a, b) {
++  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
++}
++
++/**
++ * Place a floating element at (x, y), kept inside the viewport.
++ *
++ * `flipX`, when given, is where the element's RIGHT edge goes if it would run off the
++ * window's right edge (a submenu flips to its item's other side). Otherwise it is
++ * pushed left until it fits. Either way it stays 8 px inside the window.
++ *
++ * `avoid` (PROPOSAL-v2 §5.3 (b), D-new-1, a study-backed proposal): the trigger's own
++ * rect. When the placement above would cover it, the element's bottom goes to the
++ * trigger's top instead, so the item the pointer is on stays under the pointer. With no
++ * room above, the placement above stands. Omitted, this is the grid's rule as shipped.
++ */
++export function placeFloating(element, x, y, flipX, avoid = null) {
++  element.style.position = "fixed";
++  element.style.left = "0px";
++  element.style.top = "0px";
++  const box = element.getBoundingClientRect();
++  const maxX = window.innerWidth - box.width - 8;
++  const maxY = window.innerHeight - box.height - 8;
++  let left = x;
++  if (left > maxX) left = flipX !== null && flipX !== undefined ? flipX - box.width : maxX;
++  left = Math.max(8, left);
++  let top = Math.max(8, Math.min(y, maxY));
++  if (avoid && overlaps({left, top, right: left + box.width, bottom: top + box.height}, avoid)) {
++    const above = avoid.top - box.height;
++    if (above >= 8) top = above;
++  }
++  // Rounded, as the grid's `px()` always did, so the move changes no pixel.
++  element.style.left = `${Math.round(left)}px`;
++  element.style.top = `${Math.round(top)}px`;
++  return {left, top, width: box.width, height: box.height};
++}
++
++/**
++ * The arrow keys of one menu level. Returns true when the key was this model's.
++ *
++ * - ArrowDown / ArrowUp walk `items` (the level's enabled items), with wrap;
++ * - ArrowRight on an item `isParent` accepts opens its child (`openChild(item)` returns
++ *   the child's first item) and focuses that item;
++ * - ArrowLeft, when `inChild`, closes the child (`closeChild()` returns its parent
++ *   item) and focuses the parent item.
++ *
++ * Escape and Tab are the caller's: the grid closes its whole popup on Escape, the card
++ * menu's <details> does (split-button.js), and Tab moves on in both.
++ */
++export function menuArrowKeys(event, items, { isParent = () => false, openChild = () => null,
++                                              inChild = false, closeChild = () => null } = {}) {
++  const active = document.activeElement;
++  const index = items.indexOf(active);
++  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
++    event.preventDefault();
++    const step = event.key === "ArrowDown" ? 1 : -1;
++    const next = items[(index + step + items.length) % items.length];
++    if (next) next.focus();
++    return true;
++  }
++  if (event.key === "ArrowRight" && active && isParent(active)) {
++    event.preventDefault();
++    const first = openChild(active);
++    if (first) first.focus();
++    return true;
++  }
++  if (event.key === "ArrowLeft" && inChild) {
++    event.preventDefault();
++    event.stopPropagation();
++    const parentItem = closeChild();
++    if (parentItem) parentItem.focus();
++    return true;
++  }
++  return false;
++}

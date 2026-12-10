@@ -1,0 +1,123 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>دراسة Engine وDatabase</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600&display=swap">
+<style>
+/* One reading column: the verdict first, then each page's evidence beside its picture. */
+:root { --bg:#f7f9f8; --surface:#ffffff; --fg:#17201c; --muted:#56635d; --line:#dde4e0; --accent:#0d7a4f;
+  --body:"IBM Plex Sans Arabic","Segoe UI",Tahoma,sans-serif; --mono:ui-monospace,Consolas,monospace; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#141917; --surface:#1c2320; --fg:#e8eeeb; --muted:#a3b0aa; --line:#303a35; --accent:#4cd195; color-scheme:dark; } }
+:root[data-theme="dark"] { --bg:#141917; --surface:#1c2320; --fg:#e8eeeb; --muted:#a3b0aa; --line:#303a35; --accent:#4cd195; color-scheme:dark; }
+body { background:var(--bg); color:var(--fg); font:15px/1.75 var(--body); padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px)); padding-block:24px 48px; }
+main { max-width:980px; margin-inline:auto; display:grid; gap:12px; }
+main > * { min-width:0; }
+h1 { font-size:24px; font-weight:600; margin:0; text-wrap:balance; }
+h2 { font-size:19px; font-weight:600; margin:28px 0 0; color:var(--accent); text-wrap:balance; }
+h3 { font-size:16px; font-weight:600; margin:16px 0 0; }
+p { margin:0; max-width:72ch; }
+ul, ol { margin:0; padding-inline-start:22px; display:grid; gap:6px; max-width:72ch; }
+.sub { color:var(--muted); }
+.scroll { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; font-size:13px; line-height:1.55; background:var(--surface); }
+th, td { border:1px solid var(--line); padding:6px 8px; vertical-align:top; text-align:start; }
+th { color:var(--muted); font-weight:600; }
+.wide { min-width:620px; }
+code { font:12px/1.5 var(--mono); overflow-wrap:anywhere; direction:ltr; unicode-bidi:isolate; }
+figure { margin:0; display:grid; gap:6px; }
+figcaption { font-size:13px; font-weight:600; }
+figure img { width:100%; height:auto; display:block; border:1px solid var(--line); border-radius:4px; }
+summary { cursor:pointer; color:var(--muted); font-size:13px; }
+summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+</style>
+<main dir="rtl" lang="ar">
+<h1>دراسة صفحتي Engine وDatabase</h1>
+<p class="sub">قِيس هذا كله في اللوحة الفعلية عبر أداة الاختبار، بعرض 320 و400 و480 وبياناتها التجريبية. لم يُبنَ شيء. الأسئلة في المحادثة.</p>
+
+<h2>الخلاصة</h2>
+<ul>
+<li><strong>إحساسك صحيح، وتستحق الشاشات الثلاث إعادة بناء كاملة لشكلها وكلماتها:</strong> قائمة Engine، وصفحة ScrapeX Engine، وDatabase.</li>
+<li><strong>السبب الأول تنظيم، لا ألوان.</strong> الصفحتان مرتبتان كما يخزن الكود بياناته، لا كما تسأل أنت: هل يعمل؟ هل بياناتي بأمان؟ ماذا أفعل الآن؟</li>
+<li><strong>لا يُعاد بناء السلوك.</strong> الطلبات إلى المحرك، والانتظار، والحظر، وحوارات التأكيد تبقى كما هي. هذا أقل خطرًا، ولا يحتاج رفع إصدار المحرك في حدود ما أراه.</li>
+<li><strong>المرجع واضح:</strong> صفحات إعدادات Supabase Studio ونسخها الاحتياطية عند الإصدار المثبت. وأبيّن مكان كل جزء منها في الجدول أدناه.</li>
+</ul>
+
+<h2>المشكلات بالأرقام</h2>
+<h3>Database</h3>
+<ul>
+<li><strong>بلا عنوان صفحة:</strong> لا يوجد <code>h1</code>، و«DATABASE» بحجم 12 بكسل، أصغر من عناوين البطاقات تحتها (13 و15).</li>
+<li><strong>الترتيب بلغة الكود:</strong> تبدأ بـSchema وHealth، وفيها Write-ahead log وShared memory واسم ملف الترقية. والنص 158 كلمة، والطول 1.7 شاشة بعرض 400.</li>
+<li><strong>Restore مخفي:</strong> صف النسخة كله زر يفتح الاستعادة، بلا كلمة Restore ظاهرة، وهي أخطر عملية في الصفحة.</li>
+<li><strong>الأرقام والوقت:</strong> <code>0.0 MB</code> لملف غير فارغ، و<code>49152.0 MB</code> بدل 48 GB، ووقت خام <code>2026-09-03T09:28:39Z</code> فوق الوقت نفسه منسقًا.</li>
+<li><strong>الانكسار:</strong> التاريخ في ستة أسطر بعرض 320، واسم الملف فوق حجمه بعرض 480، وزر Upgrade من سطرين بعرض 400 فقط.</li>
+</ul>
+<h3>صفحة ScrapeX Engine</h3>
+<ul>
+<li><strong>مفتاح ميت:</strong> Engine power معطّل دائمًا، وهو واحد من 8 عناصر تحكم في الصفحة.</li>
+<li><strong>إعادة التشغيل بلا تمييز:</strong> تقع في قائمة واحدة مع نسخ التفاصيل، وعلى 3 إجراءات من الأربعة سهم يوحي بالانتقال إلى صفحة، وأحدها ينسخ فقط.</li>
+<li><strong>التحديث بعيد عن سببه:</strong> الزر مثبت أسفل الشاشة، بينما سطر الإصدار في منتصفها.</li>
+<li><strong>الانكسار:</strong> رقم الإصدار 0.9.1 ينزل في 5 أسطر عمودية بعرض 320، ومسار قاعدة البيانات ينكسر داخل الكلمة.</li>
+<li><strong>أمر قديم:</strong> كلمة <code>Not detected</code> عند توقف المحرك ما زالت قائمة، مع أن التصميم الذي اعتمدته في 2026-10-11 يقول Stopped ويعرض Start engine، ولم يُبنَ بعد.</li>
+</ul>
+<h3>قائمة Engine</h3>
+<ul>
+<li>7 صفوف، منها 6 لا يمكن تثبيتها، وتملأ معظم الشاشة.</li>
+<li>بعرض 320 تتحول الأسماء إلى <code>S…</code> و<code>C…</code> و<code>C…</code>، فلا يمكن التفريق بين Crawlee وCrawl4AI.</li>
+</ul>
+
+<h2>المرجع لكل جزء</h2>
+<div class="scroll"><table class="wide" dir="ltr" style="text-align:left">
+<thead><tr><th>part</th><th>Supabase at the pin</th><th>what it decides</th></tr></thead>
+<tbody>
+<tr><td>Page frame</td><td><code>ui-patterns/layout.mdx</code> Settings pattern, core rule 4; <code>fragments/page-header.mdx:61</code></td><td>One column, an <code>h1</code> and a description, every page the same</td></tr>
+<tr><td>Sections</td><td><code>fragments/page-section.mdx</code>; <code>layout.mdx</code> core rule 7</td><td>A titled group with a sentence of why, then its card</td></tr>
+<tr><td>A row with one action</td><td><code>Settings/General/Project.tsx:57-112</code> (project availability)</td><td>Words on one side, one named button on the other. Restart lives here</td></tr>
+<tr><td>Versions</td><td><code>Settings/General/ServiceVersions/ServiceVersionsSection.tsx:88-92</code>, <code>ProjectUpgradeAlert</code></td><td>Versions in their own section, the upgrade beside them</td></tr>
+<tr><td>Backups list</td><td><code>Database/Backups/BackupItem.tsx:40-60, 89-115</code>; <code>BackupsList.tsx:83</code></td><td>Date first, a badge, a button named Restore</td></tr>
+<tr><td>Where actions go</td><td><code>layout.mdx</code> core rule 6, "where the user is already looking"</td><td>No sticky footer away from what it acts on</td></tr>
+<tr><td>Row behaviour</td><td><code>components/table.mdx:195, 213-217, 229-231</code></td><td>A whole row is for navigation only; a chevron means navigation</td></tr>
+<tr><td>Engine catalogue</td><td><code>Integrations/Landing/IntegrationCard.tsx:93-96</code></td><td>An installed mark on a card that carries the engine's own content</td></tr>
+<tr><td>Words</td><td><code>copywriting.mdx:15, 19-35, 66-73, 231</code></td><td>Verbs, no jargon, sentence case, the fix after the fault</td></tr>
+<tr><td>320 px</td><td>Supabase is silent. WCAG 2.2 SC 1.4.10 (gap)</td><td>A control drops under its words; a value stays on its line; nothing is cut</td></tr>
+</tbody></table></div>
+
+<h2>Database: الآن والاتجاه</h2>
+<p>الاتجاه مسودة بأجزاء اللوحة الحقيقية، للحالة العادية فقط. في أعلى الصفحة ما يحتاج منك فعلًا، ثم الحالة، ثم النسخ وعلى كل منها زر Restore صريح، والأحجام في الأسفل.</p>
+<figure><figcaption>الآن</figcaption><img loading="lazy" alt="صفحة Database الحالية بثلاثة عروض" src="now-database-up.png"></figure>
+<figure><figcaption>الاتجاه المقترح</figcaption><img loading="lazy" alt="الاتجاه المقترح لصفحة Database بثلاثة عروض" src="next-database-light.png"></figure>
+<details><summary>الاتجاه في الوضع الداكن، والصفحة الحالية والمحرك متوقف</summary>
+<figure><img loading="lazy" alt="الاتجاه المقترح لصفحة Database، الوضع الداكن" src="next-database-dark.png"></figure>
+<figure><img loading="lazy" alt="صفحة Database الحالية والمحرك متوقف" src="now-database-down.png"></figure></details>
+
+<h2>ScrapeX Engine: الآن والاتجاه</h2>
+<p>الحالة وإعادة التشغيل أولًا، ثم الإصدار وزر التحديث معه، ثم التفاصيل التقنية، ثم المساعدة. ولا سهم إلا لما ينقلك فعلًا إلى صفحة.</p>
+<figure><figcaption>الآن</figcaption><img loading="lazy" alt="صفحة ScrapeX Engine الحالية بثلاثة عروض" src="now-engine-detail-up.png"></figure>
+<figure><figcaption>الاتجاه المقترح</figcaption><img loading="lazy" alt="الاتجاه المقترح لصفحة ScrapeX Engine بثلاثة عروض" src="next-engine-detail-light.png"></figure>
+<details><summary>الاتجاه في الوضع الداكن، والصفحة الحالية والمحرك متوقف</summary>
+<figure><img loading="lazy" alt="الاتجاه المقترح لصفحة ScrapeX Engine، الوضع الداكن" src="next-engine-detail-dark.png"></figure>
+<figure><img loading="lazy" alt="صفحة ScrapeX Engine الحالية والمحرك متوقف" src="now-engine-detail-down.png"></figure></details>
+
+<h2>قائمة Engine: الآن والاتجاه</h2>
+<p>الاتجاه يفترض قرارك بإخفاء ما لا يمكن تثبيته. وحين يصبح Scrapy قابلًا للتثبيت يظهر هنا بالشكل نفسه، بمحتواه هو.</p>
+<figure><figcaption>الآن</figcaption><img loading="lazy" alt="قائمة Engine الحالية بثلاثة عروض" src="now-engines-up.png"></figure>
+<figure><figcaption>الاتجاه المقترح</figcaption><img loading="lazy" alt="الاتجاه المقترح لقائمة Engine بثلاثة عروض" src="next-engines-light.png"></figure>
+
+<h2>ما يبقى ولا يُفتح من جديد</h2>
+<ul>
+<li><strong>المحرك بزر واحد (معتمد 2026-10-11):</strong> Stopped مع Start engine، وتأكيد كل Start، وإخفاء Restart والمحرك متوقف. يدخل في البناء كما اعتمدته.</li>
+<li><strong>#1771:</strong> انتظار المحرك الجديد، وجملة لكل حالة، والحظر. أوصي بإكماله أولًا لأنه سلوك سيبقى مهما تغير الشكل، و#1802 موقوف عليه.</li>
+<li><strong>#1891 ومشروع المحركات (Scrapy):</strong> كل ميزة تحت محركها، ورسم واحد لكل المحرك بمحتواه الخاص. الاتجاه يترك لها مكانًا، ولا يرسمها قبل أن تُبنى.</li>
+</ul>
+
+<h2>التكلفة والترتيب</h2>
+<p><strong>المقاس الآن:</strong> 427 سطر HTML، و108 قواعد CSS، و87 معرّفًا تستخدم الكود 78 منها والاختبارات 70، ونحو 378 سطرًا من الرسم في <code>app.js</code>. وأبقي المعرّفات حيث يمكن، لتبقى الاختبارات تحرس السلوك.</p>
+<p><strong>تقديري، وليس قياسًا:</strong> بين 1,000 و1,500 سطر خارج الاختبارات، أي أكثر من حد مراجعة واحدة، فيُقسّم إلى PRs يندمج كل منها وحده:</p>
+<ol>
+<li>إطار الصفحة والصف والقسم في <code>components.css</code>، بلا تغيير ظاهر.</li>
+<li>Database.</li>
+<li>ScrapeX Engine، مع حالات التصميم المعتمد.</li>
+<li>قائمة Engine، بعد أن يوضّح مشروع المحركات ما يعرضه.</li>
+</ol>
+<p><strong>تكلفة المراجعة:</strong> مسار #1556 استغرق 14 جولة، و#1771 ما زال في الجولة 11. لذلك أرسم كل الحالات أولًا، وأطلب من جلسة الدمج مراجعًا واحدًا لكل جولة تصميم.</p>
+</main>
+
+</body></html>
