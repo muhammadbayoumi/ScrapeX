@@ -4,7 +4,8 @@ strip_markup's last rule was ``<[^>]+>``: every ``<`` a page holds starts a
 match that scans to the end of the text and gives up when no ``>`` closes it,
 so 160,000 lone ``<`` took about 12 s here (694 ms on the machine that
 measured #1904). The class now refuses ``<`` — a tag cannot hold one — so the
-match gives up at the next ``<`` instead: about 2 ms.
+match gives up at the next ``<`` instead: about 2 ms on a quiet machine, a
+few tens of ms here while ten builds shared this one.
 """
 
 import time
@@ -62,9 +63,10 @@ def test_the_newline_separator_still_folds_as_it_did():
 
 def test_160_000_lone_brackets_strip_within_a_quarter_second():
     """The quadratic bound (#1904): a description of 160,000 lone `<` must not
-    hold the parse. The build finishes in about 2 ms here; 0.25 s keeps it
-    about twenty times that so a slow runner still passes, while main took
-    about 12 s here and cannot."""
+    hold the parse. The build finishes in about 2 ms on the quiet machine that
+    sized this bound, and in 4–55 ms here while ten builds shared it; 0.25 s
+    keeps a loaded or slow runner a wide margin, while main took 12.6 s here
+    and cannot."""
     from scrapex.normalize import strip_markup
 
     page = "<" * 160_000
