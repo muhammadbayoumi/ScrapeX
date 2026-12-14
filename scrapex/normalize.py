@@ -377,6 +377,11 @@ def strip_markup(html: str, *, separator: str = " ") -> str:
     escaped (`&lt;article lang="ar"&gt;…`), so stripping before unescaping left
     the markup in the value as literal text.
 
+    The tag rule's class refuses `<` as well as `>` (#1904): a tag cannot hold
+    one, and without the refusal a lone `<` — `wet life <1 hr` in a stored
+    description — started a match that scanned the whole tail and gave up,
+    quadratic in the `<` a page held.
+
     Scraped content is untrusted (spec 34), which is the other half of why the
     text and not the markup is what gets stored.
     """
@@ -388,7 +393,7 @@ def strip_markup(html: str, *, separator: str = " ") -> str:
     # An unclosed opener would otherwise let the whole tail through.
     text = re.sub(r"<(style|script)\b[^>]*>.*", " ", text,
                   flags=re.IGNORECASE | re.DOTALL)
-    text = re.sub(r"<[^>]+>", separator, text)
+    text = re.sub(r"<[^<>]+>", separator, text)
     if separator == "\n":
         return re.sub(r"\n\s*", "\n", re.sub(r"[^\S\n]+", " ", text)).strip()
     return re.sub(r"\s+", " ", text).strip()
