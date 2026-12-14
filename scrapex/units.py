@@ -221,8 +221,9 @@ class Charter:
         `fields` maps the names used in the charter to whatever the connector
         read. A field the connector did not capture is simply silent — a
         charter naming a field that does not exist yet is a charter written
-        ahead of its connector, which is allowed and which the dry run
-        reports.
+        ahead of its connector, which is allowed. The dry run reads no
+        charter, so nothing reports such a field: a mistyped field name is
+        silent (#1904).
 
         A gated witness speaking for an offer outside the believed categories is
         refused and the next witness is asked, so a container or a sentence the
@@ -380,12 +381,21 @@ class Charter:
             return None
         cleaned = unicodedata.normalize("NFKC", str(text))
         named: list[tuple[int, str, str]] = []
+        unread = False
         for phrase in phrases:
             for match in re.finditer(re.escape(phrase) + r"([^\W\d_]+)", cleaned):
                 unit = _WORD_TO_UNIT.get(match.group(1).lower())
-                if unit is not None:
-                    named.append((match.start(), unit, match.group(0)))
-        if not named or len({unit for _, unit, _ in named}) != 1:
+                if unit is None:
+                    # A declared phrase opened, and the word after it is one
+                    # the vocabulary cannot name — MADAR's «لفة», a roll its
+                    # own charter lists as a container, is one (#1904). The
+                    # text names a unit beside or instead of one this reader
+                    # can read, and that is silence, the way two named units
+                    # are.
+                    unread = True
+                    continue
+                named.append((match.start(), unit, match.group(0)))
+        if unread or not named or len({unit for _, unit, _ in named}) != 1:
             return None
         named.sort()
         _, unit, literal = named[0]
