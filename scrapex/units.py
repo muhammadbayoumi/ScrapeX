@@ -50,6 +50,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from .normalize import fold_digits, parse_money
+
 # The unit words the project understands, mapped to the vocabulary in
 # `selling_unit`. Arabic spellings are DATA the sites publish, not
 # translations: «كيلو» is what the shop wrote, and reading it is capture,
@@ -95,7 +97,33 @@ UNIT_NAMES: dict[str, tuple[str, str]] = {
 # Which vocabulary entry a word belongs to, built once.
 _WORD_TO_UNIT = {word: unit for unit, words in UNIT_WORDS.items() for word in words}
 
-_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+# ONE number reader for the whole charter (#2163 finding 6, the third finding of
+# #1904): every quantity the charter reads goes through _number, so a digit folds
+# in exactly one place — `fold_digits`, which folds both Arabic-Indic ranges and
+# the Arabic decimal and thousands separators, where the table it replaces folded
+# the digits only and read «٢٫٥ كجم» as 5 and «١٬٠٠٠ كجم» as 0 — and a comma
+# regroups as `parse_money` reads it, not as `float` did ("1,000" was 1.0).
+#
+# The shape check keeps a WHOLE FIELD as strict as the `float` it replaced.
+# `parse_money` is lenient by design (#1711 finding QA2, #967): it drops every
+# character that is not a digit, dot, comma or hyphen, so "20 kg" and "SPX32G20"
+# would both hand it a number. A field is read only when it IS one written
+# number — digits with `.` and `,` only between groups. In `_read` the number
+# comes from the pattern's own group, which asserts that shape already.
+_NUMBER_SHAPE = re.compile(r"[0-9]+(?:[.,][0-9]+)*")
+
+
+def _number(text) -> float | None:
+    """The charter's one number reader: a written number, or silence."""
+    if text is None:
+        return None
+    cleaned = fold_digits(str(text)).strip()
+    if not _NUMBER_SHAPE.fullmatch(cleaned):
+        return None
+    try:
+        return float(parse_money(cleaned))
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -271,11 +299,8 @@ class Charter:
             unit = _WORD_TO_UNIT.get(word)
             if text in (None, "") or unit is None or unit not in self.pack:
                 return None
-            try:
-                quantity = float(str(text).replace(",", "."))
-            except ValueError:
-                return None
-            if quantity <= 0:
+            quantity = _number(text)
+            if quantity is None or quantity <= 0:
                 return None
             literal = f"{text} {fields.get(unit_field)}"
             return Resolution(
@@ -361,8 +386,10 @@ class Charter:
             content_unit = _WORD_TO_UNIT.get(match.group(2).lower(), "")
             if not content_unit:
                 continue
-            return (container, float(match.group(1).replace(",", ".")),
-                    content_unit, value.strip())
+            count = _number(match.group(1))
+            if count is None:
+                continue
+            return (container, count, content_unit, value.strip())
         return None
 
     def _read_sold_by(self, text, phrases: tuple[str, ...],
@@ -399,11 +426,8 @@ class Charter:
         says something else or nothing."""
         value = fields.get(confirm["field"])
         word = fields.get(confirm["unit_field"])
-        try:
-            number = float(str(value).replace(",", "."))
-        except (TypeError, ValueError):
-            return None
-        if number != float(confirm["quantity"]):
+        number = _number(value)
+        if number is None or number != confirm["quantity"]:
             return None
         if _WORD_TO_UNIT.get(str(word or "").strip().lower()) != confirm["unit"]:
             return None
@@ -422,19 +446,33 @@ class Charter:
         order the site wrote them, and only the words it declared can be a
         unit are eligible.
         """
-        cleaned = unicodedata.normalize("NFKC", text).translate(_ARABIC_DIGITS)
+        # fold_digits after the NFKC, because the number pattern below matches
+        # ASCII digits and `.` or `,` only: the Arabic decimal separator and
+        # the Eastern Arabic-Indic digits must fold before it, or «٢٫٥ كجم»
+        # matches as 5 (#2163 finding 6).
+        #
+        # The literal is cut from the NFKC text at the same span. fold_digits
+        # maps one character to one, so the span indexes both texts alike, and
+        # what lands in `selling_unit_raw` stays the shop's own digits; the
+        # dimension strike-out spaces same-length for the same reason (#1830).
+        text = unicodedata.normalize("NFKC", text)
+        cleaned = fold_digits(text)
         if self.dimension:
-            cleaned = self._pattern_for(self.dimension).sub(" ", cleaned)
+            cleaned = self._pattern_for(self.dimension).sub(
+                lambda match: " " * (match.end() - match.start()), cleaned)
         matches = list(self._pattern_for(self.pack).finditer(cleaned))
         if not matches:
             return None
         candidates = []
         for match in matches:
-            number = float(match.group(1).replace(",", "."))
+            number = _number(match.group(1))
+            if number is None:
+                continue
             word = match.group(2).lower()
             unit = _WORD_TO_UNIT.get(word)
             if unit is not None and unit in self.pack:
-                candidates.append((number, unit, match.group(0).strip()))
+                candidates.append(
+                    (number, unit, text[match.start():match.end()].strip()))
         if not candidates:
             return None
 
@@ -446,12 +484,9 @@ class Charter:
         # order remains the deterministic rule.
         numbers = set()
         for value in corroborators:
-            try:
-                cleaned_value = unicodedata.normalize("NFKC", str(value)).translate(
-                    _ARABIC_DIGITS).strip().replace(",", ".")
-                numbers.add(float(cleaned_value))
-            except (TypeError, ValueError):
-                continue
+            number = _number(value)
+            if number is not None:
+                numbers.add(number)
         confirmed = [candidate for candidate in candidates if candidate[0] in numbers]
         return confirmed[0] if len(confirmed) == 1 else candidates[0]
 
