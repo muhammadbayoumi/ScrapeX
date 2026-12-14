@@ -46,6 +46,17 @@ _ONE_THOUSAND = f"{_ONE_AR}{_ZERO_AR}{_ZERO_AR}{_ZERO_AR}"  # «١٠٠٠»
 _ONE_THOUSAND_SEP = (f"{_ONE_AR}{_THOUS_AR}{_ZERO_AR}"
                      f"{_ZERO_AR}{_ZERO_AR}")               # «١٬٠٠٠»
 
+# Eastern Arabic-Indic digits (U+06F0-U+06F9), which the old table never folded.
+_ZERO_EAST = chr(0x6F0)
+_TWO_EAST = chr(0x6F2)
+_THREE_EAST = chr(0x6F3)
+_FIVE_AR_IN = chr(0x665)
+
+# Verbatim from a stored attr_1_ar row of SIKAEGSHOP (wh_ro.py, mode=ro).
+_CONSUMPTION_AR = ("معدل الإستهلاك يتراوح بين " + _ZERO_EAST + _DEC_AR + _TWO_EAST
+                   + _FIVE_AR_IN + " الى " + _ZERO_EAST + _DEC_AR + _THREE_EAST
+                   + " كجم / م " + _TWO_EAST + " للوجه الواحد .")
+
 
 def _source(key: str) -> dict:
     manifest = yaml.safe_load((ROOT / "sources.yaml").read_text(encoding="utf-8"))
@@ -225,6 +236,22 @@ def test_a_text_with_no_number_and_a_word_glued_to_digits_are_silent():
 
     assert charter.resolve(_sika(product_name="سيكا باكينج رود")) is None
     assert charter.resolve(_sika(product_name="SPX32G20")) is None
+
+
+def test_the_literal_keeps_the_shops_own_digits():
+    """Verbatim from a stored `attr_1_ar` row: the reading is the shop's 0.3 kg
+    AND the raw evidence is the shop's own digits.
+
+    `fold_digits` maps one character to one, so a match's span indexes the
+    folded text and the shop's own alike: the number is read from the folded
+    one, the literal is cut from the shop's. What lands in
+    `selling_unit_raw` and `unit_basis_witness` is the evidence (#1830)."""
+    resolution = charter_for(_source("SIKAEGSHOP")).resolve(
+        _sika(attr_1_ar=_CONSUMPTION_AR))
+
+    assert resolution is not None
+    assert resolution.quantity == 0.3
+    assert resolution.raw == _ZERO_EAST + _DEC_AR + _THREE_EAST + " كجم"
 
 
 def test_the_module_holds_no_second_digit_table_and_no_second_reader():

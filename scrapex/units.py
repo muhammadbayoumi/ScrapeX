@@ -450,9 +450,16 @@ class Charter:
         # ASCII digits and `.` or `,` only: the Arabic decimal separator and
         # the Eastern Arabic-Indic digits must fold before it, or «٢٫٥ كجم»
         # matches as 5 (#2163 finding 6).
-        cleaned = fold_digits(unicodedata.normalize("NFKC", text))
+        #
+        # The literal is cut from the NFKC text at the same span. fold_digits
+        # maps one character to one, so the span indexes both texts alike, and
+        # what lands in `selling_unit_raw` stays the shop's own digits; the
+        # dimension strike-out spaces same-length for the same reason (#1830).
+        text = unicodedata.normalize("NFKC", text)
+        cleaned = fold_digits(text)
         if self.dimension:
-            cleaned = self._pattern_for(self.dimension).sub(" ", cleaned)
+            cleaned = self._pattern_for(self.dimension).sub(
+                lambda match: " " * (match.end() - match.start()), cleaned)
         matches = list(self._pattern_for(self.pack).finditer(cleaned))
         if not matches:
             return None
@@ -464,7 +471,8 @@ class Charter:
             word = match.group(2).lower()
             unit = _WORD_TO_UNIT.get(word)
             if unit is not None and unit in self.pack:
-                candidates.append((number, unit, match.group(0).strip()))
+                candidates.append(
+                    (number, unit, text[match.start():match.end()].strip()))
         if not candidates:
             return None
 
