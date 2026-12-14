@@ -13,15 +13,13 @@ source of truth, so a bug here costs a rebuild rather than a history.
 
 Rebuilding is also how existing warehouses get their timeline. Databases written
 before this migration hold one observation per crawl, including runs where
-nothing moved; `rebuild` collapses each run of equal price keys into a single
-period. It deletes no observation and never could — the schema triggers forbid
-touching them.
+nothing moved; `rebuild` collapses each run of one price in one currency into a
+single period (#1903). It deletes no observation and never could — the schema
+triggers forbid touching them.
 """
 from __future__ import annotations
 
 import sqlite3
-
-from . import pricekey
 
 # Rows written before migration 0015 carry no price_hash. Their key is unknown,
 # not empty: they are folded into whatever period surrounds them rather than
@@ -55,38 +53,29 @@ def _observations(conn: sqlite3.Connection, offer_id: int) -> list[sqlite3.Row]:
 def _same_price(previous: sqlite3.Row, current: sqlite3.Row) -> tuple[bool, str]:
     """Is `current` a continuation of `previous`? Plus why, when it is not.
 
-    Two keys built from different field sets cannot be compared: the later one
-    may include a manufacturer the earlier never had. That is the source
-    publishing more, not the price moving — a distinction that decides whether
-    the owner sees a price change.
-    """
-    old_hash = previous["price_hash"] or UNKNOWN_KEY
-    new_hash = current["price_hash"] or UNKNOWN_KEY
-    if not old_hash or not new_hash:
-        # Pre-0015 evidence. Fall back to the number itself: it is the only
-        # comparable thing those rows carry.
-        return previous["price"] == current["price"], "price_change"
+    A period is one price in one currency, which is how the table's «Price changed
+    on» reads a price (`reports._PRICE_CHANGED_ON`, #2145). Nothing else opens one
+    (#1903). Inside one offer the rest of the price key can still move: a brand or
+    a unit joining, leaving or changing its text, or US changing what a key means
+    (PRICE_KEY_VERSION). None of those is the price moving. A different unit or
+    quantity is a different offer (`ux_source_offer_identity`), and a brand
+    change has its own change event. A period opened for one told the owner
+    «fields changed», or that the price changed, on a day it stood still. On his
+    warehouse that was 4,192 of 12,815 boundaries, 316 of them labelled
+    `price_change`.
 
-    old_fields = pricekey.parse_fields(previous["price_fields"])
-    new_fields = pricekey.parse_fields(current["price_fields"])
-    if not pricekey.comparable(old_fields, new_fields):
-        return False, "fields_changed"
-    if old_hash == new_hash:
-        return True, "price_change"
-    # Checked BEFORE the currency and before the fall-through, and only once the
-    # digests are known to differ: a key-version bump changes every digest in
-    # the warehouse while the field set and the currency stay identical, so
-    # without this it fell through to "price_change" and told the owner every
-    # price moved on the same day. The source did nothing; WE changed what a
-    # key means, and the period re-baselines under a name that says so.
-    if pricekey.parse_version(previous["price_fields"]) !=             pricekey.parse_version(current["price_fields"]):
-        return False, "key_version_changed"
+    The key's move is not lost. Ingest still appends the observation that carries
+    it (`ingest._still_the_same_price`), and rebuild_offer hands the open period
+    the newest key.
+    """
     if (previous["currency"] or "") != (current["currency"] or ""):
-        # Same field set, different currency: the two amounts are incomparable,
-        # so the new period opens for a currency flip, not a price move — the
-        # distinction decides what the owner is told happened (0030).
+        # The two amounts are incomparable, so the period opens for a currency
+        # flip, not a price move — the distinction decides what the owner is told
+        # happened (0030).
         return False, "currency_change"
-    return False, "price_change"
+    if previous["price"] != current["price"]:
+        return False, "price_change"
+    return True, "price_change"
 
 
 def rebuild_offer(conn: sqlite3.Connection, offer_id: int) -> int:
@@ -129,14 +118,17 @@ def rebuild_offer(conn: sqlite3.Connection, offer_id: int) -> int:
     # last_confirmed_at silently reverted to the last observation that
     # continued it: proof that the price was still true through every quiet day
     # in between, destroyed on the first real price change and unrecoverable.
-    prior = {(r["price_hash"], r["first_detected_at"]): r["last_confirmed_at"]
-             for r in conn.execute(
-                 "SELECT price_hash, first_detected_at, last_confirmed_at "
-                 "FROM price_period WHERE offer_id = ?", (offer_id,))}
-    # (price_hash, first_detected_at) is a sound key across a rebuild: both are
-    # derived deterministically from the same observations, so the same period
-    # reappears under the same key. A pre-0015 row with no hash is still told
-    # apart by the moment it opened.
+    prior: dict[tuple, str] = {}
+    for r in conn.execute(
+            "SELECT first_detected_at, price, currency, last_confirmed_at "
+            "FROM price_period WHERE offer_id = ?", (offer_id,)):
+        key = (r["first_detected_at"], r["price"], r["currency"] or "")
+        prior[key] = max(prior.get(key, ""), r["last_confirmed_at"])
+    # (first_detected_at, price, currency) is a sound key across a rebuild: each is
+    # the opening observation's, derived deterministically from the same evidence,
+    # so the same period reappears under the same key. The price key is not part
+    # of it: an open period takes the NEWEST key of its run (below), so a period
+    # keyed by its hash would not be found again, and its confirmation would go.
     conn.execute("DELETE FROM price_period WHERE offer_id = ?", (offer_id,))
     rows = _observations(conn, offer_id)
     if not rows:
@@ -144,28 +136,42 @@ def rebuild_offer(conn: sqlite3.Connection, offer_id: int) -> int:
         return 0
 
     def confirmed_for(row: sqlite3.Row) -> str:
-        """What this period was last known to be true, evidence and record."""
+        """What a period this row opened was last known to be true, evidence and record."""
         return max(row["observed_at"],
-                   prior.get((row["price_hash"] or UNKNOWN_KEY, row["observed_at"]), ""))
+                   prior.get((row["observed_at"], row["price"], row["currency"] or ""), ""))
 
     periods = 0
     open_period: sqlite3.Row | None = None
     open_id: int | None = None
+    confirmed = ""
     reason = "first_seen"
 
     for row in rows:
         if open_period is not None:
             continues, why = _same_price(open_period, row)
             if continues:
+                # ONE PRICE IS ONE PERIOD, WHATEVER ITS KEY DOES MEANWHILE (#1903). The
+                # period takes this row's key, money and all, because ingest asks the
+                # OPEN period whether the next crawl brings anything new
+                # (`ingest._still_the_same_price`): left on the key it opened with,
+                # every crawl after a key change would append another observation. A
+                # row that opened a period under the older rule hands that period's
+                # confirmation on here, so a correction loses none.
+                confirmed = max(confirmed, confirmed_for(row))
                 conn.execute(
-                    "UPDATE price_period SET last_confirmed_at = ? WHERE price_period_id = ?",
-                    (max(row["observed_at"], confirmed_for(open_period)), open_id))
+                    "UPDATE price_period SET price_hash = ?, price_fields = ?, "
+                    " price_before = ?, price_sale = ?, tax_included = ?, "
+                    " last_confirmed_at = ? WHERE price_period_id = ?",
+                    (row["price_hash"] or UNKNOWN_KEY, row["price_fields"] or "",
+                     row["price_before"], row["price_sale"], row["tax_included"],
+                     confirmed, open_id))
                 continue
             conn.execute(
                 "UPDATE price_period SET closed_at = ? WHERE price_period_id = ?",
                 (row["observed_at"], open_id))
             reason = why
 
+        confirmed = confirmed_for(row)
         cursor = conn.execute(
             "INSERT INTO price_period (offer_id, price_hash, price_fields, "
             " price, price_before, price_sale, currency, tax_included, "
@@ -174,7 +180,7 @@ def rebuild_offer(conn: sqlite3.Connection, offer_id: int) -> int:
             (offer_id, row["price_hash"] or UNKNOWN_KEY, row["price_fields"] or "",
              row["price"], row["price_before"], row["price_sale"],
              row["currency"], row["tax_included"], row["observed_at"],
-             confirmed_for(row), reason))
+             confirmed, reason))
         open_id = int(cursor.lastrowid)
         open_period = row
         periods += 1
@@ -186,8 +192,7 @@ def rebuild_offer(conn: sqlite3.Connection, offer_id: int) -> int:
     # holds, so this can only ever move a confirmation forward: the period may
     # already carry a later one preserved above, and overwriting it here would
     # reintroduce the very loss this function now guards against.
-    confirmed_at = max(latest["observed_at"], confirmed_through or "",
-                       confirmed_for(open_period) if open_period is not None else "")
+    confirmed_at = max(latest["observed_at"], confirmed_through or "", confirmed)
     if open_id is not None:
         conn.execute(
             "UPDATE price_period SET last_confirmed_at = ? "

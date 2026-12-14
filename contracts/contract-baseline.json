@@ -12,7 +12,8 @@
     "0025_tenders_kept_as_ocds_releases.sql",
     "0026_tender_history_kept_as_jsonb.sql",
     "0027_a_job_may_crawl_a_tender_source.sql",
-    "0028_a_parent_sku_change_that_never_happened_is_not_kept.sql"
+    "0028_a_parent_sku_change_that_never_happened_is_not_kept.sql",
+    "0029_a_period_opens_only_when_the_price_moves.sql"
   ],
   "protocol": "1",
   "endpoints": [

@@ -72,17 +72,19 @@ def test_a_stock_movement_alone_does_not_open_a_period(conn):
 
 def test_a_source_that_starts_publishing_a_manufacturer_is_not_a_price_change(conn):
     """Without the field list this is where every offer in a warehouse would
-    appear to change price on the same day."""
+    appear to change price on the same day. A period follows the price (#1903),
+    so the manufacturer joining opens none: the observation that carries it is
+    appended, and the period takes its key."""
     crawl(conn, price="100.00", day="2026-07-01", brand="")
     crawl(conn, price="100.00", day="2026-07-02", brand="Lafarge")
     pricehistory.rebuild_all(conn)
 
     periods = pricehistory.timeline(conn, offer(conn))
-    assert len(periods) == 2, "the keys are genuinely incomparable"
-    assert periods[1]["opened_because"] == "fields_changed", \
-        "...and the reason must not read as a price change"
-    assert periods[0]["price"] == periods[1]["price"], \
+    assert [p["opened_because"] for p in periods] == ["first_seen"], \
         "the price itself never moved"
+    assert "brand" in periods[0]["price_fields"], "the period took the newest key"
+    assert conn.execute("SELECT COUNT(*) FROM price_observation").fetchone()[0] == 2, \
+        "the observation that carries the manufacturer is kept"
 
 
 # ---- current state -----------------------------------------------------------
@@ -408,42 +410,37 @@ def test_rebuilding_again_never_walks_a_confirmation_backwards(conn):
     assert first[0][1].startswith("2026-07-03")
 
 
-def test_a_key_version_bump_re_baselines_instead_of_faking_a_price_change(conn, monkeypatch):
+def test_a_key_version_bump_fakes_no_price_change_and_opens_no_period(conn, monkeypatch):
     """The promise pricekey's docstring made and did not keep until 0048.
 
     PRICE_KEY_VERSION exists so the MEANING of a hashed field can change. The
     version was hashed into the digest and recorded nowhere, so after a bump the
     field set matched, the currency matched, and _same_price fell through to
-    "price_change" — for every offer in the warehouse, on the next crawl. The
-    one escape hatch the design offers was a warehouse-wide false alarm, which
-    is why it could never be taken.
+    "price_change" — for every offer in the warehouse, on the next crawl. A
+    period now follows the price alone (#1903), so a bump opens none, and the
+    period takes the new key, so the crawl after the bump appends nothing.
     """
     from scrapex import pricekey
 
     crawl(conn, price="100.00", day="2026-07-01")
     monkeypatch.setattr(pricekey, "PRICE_KEY_VERSION", pricekey.PRICE_KEY_VERSION + 1)
     crawl(conn, price="100.00", day="2026-07-02")     # SAME price, new key meaning
+    crawl(conn, price="100.00", day="2026-07-03")
     pricehistory.rebuild_all(conn)
 
     periods = pricehistory.timeline(conn, offer(conn))
-    assert len(periods) == 2, "the keys are genuinely incomparable"
-    assert periods[1]["opened_because"] == "key_version_changed", \
+    assert [p["opened_because"] for p in periods] == ["first_seen"], \
         "the owner must not be told a price moved when only our key did"
-    assert periods[0]["price"] == periods[1]["price"], \
-        "the price itself never moved"
+    assert periods[0]["price_fields"].startswith(f"v{pricekey.PRICE_KEY_VERSION},")
+    assert periods[0]["last_confirmed_at"].startswith("2026-07-03")
+    assert conn.execute("SELECT COUNT(*) FROM price_observation").fetchone()[0] == 2, \
+        "the bump appends once, and the crawl after it matches the period's new key"
 
 
-def test_a_row_written_before_the_version_prefix_reads_as_v1():
-    """Every historical row has no "v<N>" in its field list. Reading those as
-    anything but v1 would turn the whole warehouse into a version change the
-    day this shipped.
-    """
+def test_the_key_version_never_leaks_into_the_field_set_it_sits_beside():
+    """The stored field list starts with "v<N>". Read as a field, it would make
+    every key written before a bump incomparable with every key after it."""
     from scrapex import pricekey
 
-    assert pricekey.parse_version("effective,regular,sale,currency,vat,brand") == 1
-    assert pricekey.parse_version("") == 1
-    assert pricekey.parse_version(None) == 1
-    assert pricekey.parse_version("v3,effective,currency") == 3
-    # and the version must not leak into the field set it sits beside
     assert "v3" not in pricekey.parse_fields("v3,effective,currency")
     assert pricekey.parse_fields("v3,effective,currency") == ("effective", "currency")

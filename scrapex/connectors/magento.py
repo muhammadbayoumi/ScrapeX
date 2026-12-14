@@ -611,11 +611,12 @@ class MagentoGraphqlConnector:
         ctx["details_en"] = english.get("details", {})
         # The brand is HALF this store's, and the other half is in the price key.
         # So a failed English pass may not be allowed to publish the Arabic half
-        # alone: that keeps the field set identical while the digest changes,
-        # which the history layer can only read as a price change — on prices
-        # that never moved, into an append-only table. Suppressing BOTH halves
-        # drops `brand` out of the key's field set instead, and the run is then
-        # told apart as fields_changed, which is what actually happened.
+        # alone, as if it were the whole brand: the field set would stay identical
+        # while the digest changed, a key saying the brand changed when only a
+        # request failed. Suppressing BOTH halves drops `brand` out of the key's
+        # field set instead, which says the source told us less this run, which is
+        # what actually happened. Neither opens a price period: a period follows
+        # the price alone (#1903).
         #
         # Only when enrichment was asked for: without it details_en is empty by
         # design every run, the pair is Arabic-only every run, and suppressing it
