@@ -359,7 +359,7 @@ def test_the_grid_payload_carries_brand_category_was_discount_and_details(tmp_pa
     # the cut is, and sorting is the only reason a column exists.
     assert "discount_pct" in keys
     assert row["discount"] < 0 and row["discount_pct"] < 0
-    assert row["unit"] == "100 m"
+    assert row["unit"] == "100 metre"  # our word for the unit (#1830)
     assert row["has_details"] is True
 
 

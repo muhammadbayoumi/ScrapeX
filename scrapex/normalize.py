@@ -401,6 +401,17 @@ def strip_markup(html: str, *, separator: str = " ") -> str:
 _ARABIC_BLOCK = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
 
 
+def is_arabic_script(text: str | None) -> bool:
+    """Whether the text holds any Arabic letter.
+
+    Display follows the language of the words a sentence is built from: the
+    unit cell's «علبة 1,000 حبة» takes no 'of' where "box of 1,000 pieces"
+    needs one (#1829). Reads the same block split_brand sorts by — one
+    definition of Arabic script, never a second one beside it.
+    """
+    return bool(_ARABIC_BLOCK.search(text or ""))
+
+
 def split_brand(text: str | None) -> tuple[str, str]:
     """One published brand string -> (arabic, latin), losing nothing.
 

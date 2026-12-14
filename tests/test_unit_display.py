@@ -96,7 +96,9 @@ def test_the_data_table_carries_the_unit(conn):
 def test_a_roll_shows_its_quantity_in_the_table(conn):
     ingest_payloads(conn, entry(), [payload([row(unit="m", basis_quantity="100")])])
 
-    assert browse_observations(conn, "SHOP").rows[0]["unit"] == "100 m"
+    # OUR word for the unit (#1830): the row is born named, and the cell
+    # prints the name, not the code.
+    assert browse_observations(conn, "SHOP").rows[0]["unit"] == "100 metre"
 
 
 def test_a_source_without_units_still_lists_its_prices(conn):
@@ -139,7 +141,8 @@ def test_learning_the_unit_describes_the_offer_it_does_not_fork_it(conn):
 
     assert offers == 1, "learning the unit minted a second offer"
     assert len(page.rows) == 1, "the same product was listed twice"
-    assert page.rows[0]["unit"] == "5 kg"
+    # OUR word for the unit (#1830).
+    assert page.rows[0]["unit"] == "5 kilogram"
 
 
 def test_a_stated_unit_still_differs_from_another_stated_unit(conn):

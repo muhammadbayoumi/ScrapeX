@@ -441,7 +441,7 @@ def test_the_exported_file_carries_the_basis_beside_the_empty_unit(tmp_path):
     assert by_sku["101150812"][basis_at] == "1,000 kg"
     # The cement states its unit in words, so it answers in the Unit column and
     # leaves this one empty. The two never both fill.
-    assert by_sku["70502001"][unit_at] == "50 kg"
+    assert by_sku["70502001"][unit_at] == "50 kilogram"  # our word (#1830)
     assert by_sku["70502001"][basis_at] == ""
 
 
@@ -472,7 +472,7 @@ def test_a_stated_unit_always_wins_over_a_published_weight(tmp_path):
     path that already existed and must never be re-answered from the weight."""
     conn = _ingest(tmp_path)
     cement = _row_for(conn, "70502001")
-    assert cement["unit"] == "50 kg"
+    assert cement["unit"] == "50 kilogram"  # our word (#1830)
     assert cement["price_basis"] == ""
 
 

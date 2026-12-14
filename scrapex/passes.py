@@ -176,7 +176,7 @@ def directory_passes(directory: Directory | None, *, scope: CrawlScope | None,
 #: Every table `scrapex/ingest.py` writes. Guarded against that file, so a run mode
 #: cannot come to write a table this list does not name.
 _INGEST_WRITES = ("crawl_run", "currency_rate", "offer_state", "price_observation",
-                  "price_period", "source_offer", "source_product",
+                  "price_period", "selling_unit", "source_offer", "source_product",
                   "source_product_attribute", "source_site", "source_variant")
 
 _PRICE: dict[str, Pass] = {

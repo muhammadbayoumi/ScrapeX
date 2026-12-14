@@ -536,15 +536,32 @@ def _get_unit_id(conn: sqlite3.Connection, unit_code: str) -> int | None:
     """Resolve-or-create. Units arrive from sites, so they cannot all be seeded."""
     if not unit_code:
         return None
-    found = _find_id(conn, "SELECT selling_unit_id FROM selling_unit WHERE unit_code = ?",
-                     (unit_code,))
-    if found is not None:
-        return found
     # Named as it is born. The vocabulary is not seeded — a row here means
     # something is actually priced in that unit — but a row with no words is a
     # code on the owner's screen the moment the AR/EN switch is thrown.
     from .units import UNIT_NAMES
     english, arabic = UNIT_NAMES.get(unit_code, ("", ""))
+    found = conn.execute(
+        "SELECT selling_unit_id, name, name_ar FROM selling_unit "
+        "WHERE unit_code = ?", (unit_code,)).fetchone()
+    if found is not None:
+        unit_id, name, name_ar = found
+        # A row born before its word (#1830): the name is written once, at
+        # insert, so `box` and `roll` — inserted before UNIT_NAMES held their
+        # words — carry empty strings on his warehouse. Fill an empty name the
+        # vocabulary now holds; a name that is not empty stays, per column:
+        # it is data, and overwriting it would be a second opinion of a fact.
+        # No trigger guards selling_unit (confirmed in db/engine/schema.sql).
+        fills = {}
+        if not (name or "") and english:
+            fills["name"] = english
+        if not (name_ar or "") and arabic:
+            fills["name_ar"] = arabic
+        if fills:
+            sets = ", ".join(f"{column} = ?" for column in fills)  # fixed names
+            conn.execute(f"UPDATE selling_unit SET {sets} WHERE selling_unit_id = ?",
+                         (*fills.values(), unit_id))
+        return unit_id
     return _insert(conn, "selling_unit",
                    {"unit_code": unit_code, "name": english, "name_ar": arabic})
 

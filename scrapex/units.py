@@ -81,6 +81,12 @@ UNIT_NAMES: dict[str, tuple[str, str]] = {
     "mm":    ("millimetre", "مليمتر"),
     "cm":    ("centimetre", "سنتيمتر"),
     "kWh":   ("kilowatt hour", "كيلوواط ساعة"),
+    # MADAR's containers (#1830). Born nameless on his warehouse (ids 8 and 10:
+    # a name is written once, at insert), filled on the next ingest that meets
+    # them. box is «علبة» — his word of 2026-12-05; roll is «لفة», the only
+    # word the shop uses on all 14 of its rolls.
+    "box":   ("box", "علبة"),
+    "roll":  ("roll", "لفة"),
     # The Pink Sheet's units (#1912 §7). Written here because each is born on its first
     # row, and a unit with no words shows a code.
     "bbl":   ("barrel", "برميل"),
@@ -91,6 +97,14 @@ UNIT_NAMES: dict[str, tuple[str, str]] = {
     "dmtu":  ("dry metric ton unit", "وحدة طن متري جاف"),
     "sheet": ("sheet", "لوح"),
 }
+
+# The units whose price buys a CONTAINER of something rather than a measure
+# (#1829). A box or a roll stores what it holds (source_offer.content_quantity
+# / content_unit_id), and the display names it — "box of 1,000 pieces" —
+# because two boxes at one price holding 1,000 and 500 pieces read identically
+# while the cell says only "box". Beside the words above: one vocabulary, one
+# place that knows which of its entries are containers.
+CONTAINER_UNITS = frozenset({"box", "roll"})
 
 # Which vocabulary entry a word belongs to, built once.
 _WORD_TO_UNIT = {word: unit for unit, words in UNIT_WORDS.items() for word in words}
