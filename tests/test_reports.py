@@ -303,16 +303,17 @@ def test_site_columns_share_one_group_order_in_table_and_export(conn):
     assert header[header.index("variant_ar") + 1:][:5] == ["Color", *expected]
 
     # The table no longer draws a site filter for being one (#1835, #1828). It stays
-    # on the card and in the export until he promotes it.
-    def table_columns():
-        return [column["key"] for column in table_payload(conn, "ELSEWEDYSHOP")["columns"]]
+    # on the card and in the export until he promotes it. A promoted detail's key
+    # is its code (#1831 part 2), so the shared order is read off the labels.
+    def table_labels():
+        return [column["label"] for column in table_payload(conn, "ELSEWEDYSHOP")["columns"]]
 
-    assert not [name for name in table_columns() if name in expected]
+    assert not [name for name in table_labels() if name in expected]
 
     # Promoted in any order, they come back in the group order the export prints.
     for code in ("spec_z", "store_fact", "spec_a", "description_fact"):
         fields.set_promotion(conn, "ELSEWEDYSHOP", code, True)
-    assert [name for name in table_columns() if name in expected] == expected
+    assert [name for name in table_labels() if name in expected] == expected
 
 
 def test_a_source_without_variations_gains_no_empty_axis_columns(conn):

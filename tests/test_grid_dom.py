@@ -892,6 +892,52 @@ def test_the_toggle_is_absent_rather_than_present_and_lying(page_factory):
         context.close()
 
 
+def test_a_promoted_site_named_column_is_one_column_in_both_languages(page_factory):
+    """#1831 part (2), in the grid. A detail he promoted arrives as two columns
+    keyed by its code pair, with the pair carried in `bilingual` — and the AR|EN
+    switch flips it like any other pair: in EN the promoted column's header reads
+    Mounting Type, after AR it reads «طريقة التركيب» with the Arabic values."""
+    payload = _payload()
+    payload["columns"] += [{"key": "mounting_type", "label": "Mounting Type"},
+                           {"key": "mounting_type_ar", "label": "طريقة التركيب"}]
+    for row, english, arabic in zip(payload["rows"],
+                                    ["Wall bracket", "Ceiling bracket", "", ""],
+                                    ["حامل حائط", "حامل سقفي", "", ""]):
+        row["mounting_type"] = english
+        row["mounting_type_ar"] = arabic
+    payload["bilingual"]["mounting_type_ar"] = "mounting_type"
+    page, context = page_factory(payload)
+    try:
+        def visible():
+            return page.evaluate("""() => {
+                const t = ScrapeXDataGrid.find('#grid');
+                return t.getColumns().filter(c => c.isVisible()).map(c => c.getField());
+            }""")
+
+        page.wait_for_selector("#grid-lang-toggle", timeout=5000)
+        assert "mounting_type" in visible(), "EN did not open on the English column"
+        assert "mounting_type_ar" not in visible(), "EN left the Arabic twin visible"
+        assert page.inner_text(
+            '.dg-col[data-field="mounting_type"] .dg-col-content') == "Mounting Type"
+        assert page.inner_text(
+            '.dg-cell[data-field="mounting_type"]') == "Wall bracket"
+
+        page.click('#grid-lang-toggle .grid-lang-option[aria-label="Show Arabic fields"]')
+        page.wait_for_function(
+            """() => {
+                const t = ScrapeXDataGrid.find('#grid');
+                const c = t.getColumn('mounting_type_ar');
+                return c && c.isVisible();
+            }""", timeout=5000)
+        assert "mounting_type" not in visible(), "AR left the English column visible"
+        assert page.inner_text(
+            '.dg-col[data-field="mounting_type_ar"] .dg-col-content') == "طريقة التركيب"
+        assert page.inner_text(
+            '.dg-cell[data-field="mounting_type_ar"]') == "حامل حائط"
+    finally:
+        context.close()
+
+
 # ---- a width he dragged is his, across a reload ------------------------------
 #
 # grid.js keeps the widths he chose under `scrapex-grid-widths-v1-<source>`: it
