@@ -169,12 +169,21 @@ def _display_unit(item: dict) -> str:
     from .reports import price_basis, price_unit  # display-only resolution
     unit_code = item.pop("unit_code", None)
     basis = item.pop("basis_quantity", 1)
+    # OUR word for the unit (#1830), and what a container holds (#1829). The
+    # feed prints the ENGLISH word: it is a log, and English is the primary
+    # display language.
+    name = item.pop("unit_name", "") or ""
+    content_quantity = item.pop("content_quantity", None)
+    content_name = item.pop("content_name", "") or ""
+    content_code = item.pop("content_code", "") or ""
     weight = item.pop("weight", None)
     weight_unit = item.pop("weight_unit", None)
     is_decimal = item.pop("quantity_is_decimal", 0)
     minimum = item.pop("minimum_quantity", None)
     step = item.pop("quantity_increment", None)
-    return (price_unit(unit_code, basis)
+    return (price_unit(unit_code, basis, name=name,
+                       content_quantity=content_quantity,
+                       content_name=content_name, content_code=content_code)
             or price_basis(unit_code, weight, weight_unit, is_decimal, minimum, step))
 
 
@@ -188,6 +197,10 @@ def recent_changes(conn: sqlite3.Connection, source_key: str | None = None,
     """
     sql = ("SELECT c.*, sp.product_name_ar, sp.product_name, so.country_code_alpha2, "
            "       su.unit_code AS unit_code, so.basis_quantity AS basis_quantity, "
+           # OUR word for the unit (#1830), and what a container holds (#1829),
+           # with the content unit's code and its English word.
+           "       su.name AS unit_name, so.content_quantity AS content_quantity, "
+           "       cu.unit_code AS content_code, cu.name AS content_name, "
            # ...and, for a source that states no unit but prices by a weight it
            # publishes, that weight. Same reason as the JOIN below: "4,830 ->
            # 4,910" says nothing without it, and on this source the missing
@@ -201,7 +214,8 @@ def recent_changes(conn: sqlite3.Connection, source_key: str | None = None,
            "LEFT JOIN source_offer so ON so.offer_id = c.offer_id "
            # A feed reading "325 -> 300" without saying per WHAT leaves the reader
            # to assume the unit held still. That is exactly what may have moved.
-           "LEFT JOIN selling_unit su ON su.selling_unit_id = so.selling_unit_id ")
+           "LEFT JOIN selling_unit su ON su.selling_unit_id = so.selling_unit_id "
+           "LEFT JOIN selling_unit cu ON cu.selling_unit_id = so.content_unit_id ")
     params: list = []
     if source_key is not None:
         sql += ("JOIN source_site ss ON ss.source_id = sp.source_id "
@@ -311,6 +325,10 @@ def changes_for_offer(conn: sqlite3.Connection, offer_id: int,
     rows = conn.execute(
         "SELECT c.*, sp.product_name_ar, sp.product_name, so2.country_code_alpha2, "
         "       su.unit_code AS unit_code, so2.basis_quantity AS basis_quantity, "
+        # Same four as the feed (#1830, #1829): the word, the container's
+        # contents, and the content unit's code and English word.
+        "       su.name AS unit_name, so2.content_quantity AS content_quantity, "
+        "       cu.unit_code AS content_code, cu.name AS content_name, "
         "       so2.quantity_is_decimal AS quantity_is_decimal, "
         "       so2.weight AS weight, so2.weight_unit AS weight_unit, "
         "       so2.minimum_quantity AS minimum_quantity, "
@@ -319,6 +337,7 @@ def changes_for_offer(conn: sqlite3.Connection, offer_id: int,
         "LEFT JOIN source_product sp ON sp.source_product_id = c.source_product_id "
         "LEFT JOIN source_offer so2 ON so2.offer_id = c.offer_id "
         "LEFT JOIN selling_unit su ON su.selling_unit_id = so2.selling_unit_id "
+        "LEFT JOIN selling_unit cu ON cu.selling_unit_id = so2.content_unit_id "
         "WHERE c.offer_id = ? "
         "   OR (c.offer_id IS NULL AND c.source_variant_id = "
         "         (SELECT source_variant_id FROM source_offer WHERE offer_id = ?)) "

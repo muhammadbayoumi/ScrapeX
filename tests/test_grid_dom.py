@@ -1863,3 +1863,52 @@ def test_the_observations_footer_reads_at_4_5_to_1_in_both_themes(tmp_path_facto
 
     assert colours is not None, "the observations card drew no footer"
     assert _contrast(*colours) >= 4.5, (scheme, colours)
+
+
+# ---- the unit prints our word for it, in the page's language (#1830) ---------
+#
+# Ruling (a) of 2026-10-26: the Unit column and every price cell print OUR
+# vocabulary from `selling_unit`, following the AR|EN switch. The rows carry
+# `unit` and `unit_ar` from reports.table_payload; the grid only chooses which
+# word to draw.
+
+def _cells_drawn(page):
+    return page.evaluate("""() => {
+        const rows = [...document.querySelectorAll('#grid .dg-body .dg-row')]
+          .sort((a, b) => a.dataset.index - b.dataset.index);
+        return rows.map((row) => ({
+            unit: row.querySelector('.dg-cell[data-field=unit]').textContent.trim(),
+            per: (row.querySelector('.dg-cell[data-field=price] .per')
+                  || {textContent: ""}).textContent,
+        }));
+    }""")
+
+
+def test_the_unit_cell_and_price_cell_follow_the_language_switch(page_factory):
+    """EN draws the English word; pressing AR redraws both cells in Arabic; a
+    row with no Arabic word anywhere keeps its English (here, the code) in
+    both languages."""
+    payload = _payload()
+    payload["rows"][0]["unit"] = "kilogram"
+    payload["rows"][0]["unit_ar"] = "كيلوجرام"
+    # A row born before its word (#1830): his `box` carried empty names, and
+    # a row whose payload holds no `unit_ar` draws its `unit` either way.
+    payload["rows"][1]["unit"] = "box"
+    page, context = page_factory(payload)
+    try:
+        drawn = _cells_drawn(page)
+        assert drawn[0]["unit"] == "kilogram"
+        assert drawn[0]["per"] == " / kilogram"
+        assert drawn[1]["unit"] == "box"
+
+        page.click('#grid-lang-toggle .grid-lang-option[aria-label="Show Arabic fields"]')
+        page.wait_for_function(
+            """() => [...document.querySelectorAll('#grid .dg-body .dg-row .dg-cell[data-field=unit]')]
+                 .some((cell) => cell.textContent.includes('كيلوجرام'))""",
+            timeout=5000)
+        drawn = _cells_drawn(page)
+        assert drawn[0]["unit"] == "كيلوجرام", drawn
+        assert drawn[0]["per"] == " / كيلوجرام", drawn
+        assert drawn[1]["unit"] == "box", "a row with no unit_ar lost its word in AR"
+    finally:
+        context.close()

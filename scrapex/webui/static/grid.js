@@ -1350,6 +1350,18 @@
         return span;
       };
     }
+    if (key === "unit") {
+      // OUR word for the unit, in the page's language (#1830). The cell has a
+      // formatter now because the word follows the AR|EN switch: a redraw
+      // (a column show/hide among them) re-runs this against nameLang's
+      // current value, so pressing AR redraws the Unit column's word too.
+      return (cell) => {
+        const span = document.createElement("span");
+        span.dir = "auto";
+        span.textContent = text(unitText(cell.getRow().getData()));
+        return span;
+      };
+    }
     if (key === "price") {
       return (cell) => {
         const row = cell.getRow().getData();
@@ -1366,7 +1378,7 @@
         // the 1,000 kg the shop states for both they are two grades of steel at about
         // four riyals a kilo. This cell names no unit for a shop that names none.
         // What is shown is the shop's own weight and its own word for it.
-        const basis = row.unit || row.price_basis;
+        const basis = unitText(row) || row.price_basis;
         if (basis) {
           const per = document.createElement("span");
           per.className = "per";
@@ -1503,7 +1515,7 @@
         const span = document.createElement("span");
         span.dir = "ltr";
         span.textContent = formatMoney(value) + (row.currency ? " " + text(row.currency) : "") +
-          (row.unit ? " / " + row.unit : "");
+          (unitText(row) ? " / " + unitText(row) : "");
         return span;
       };
     }
@@ -2115,6 +2127,16 @@
     return span;
   }
 
+  // OUR word for the unit, in the page's language (#1830): the row's Arabic
+  // word when the AR|EN switch sits on AR and the row carries one, else its
+  // English word. Every cell that PRINTS the unit draws it through here; a
+  // place that only TESTS the unit's presence keeps testing row.unit, so a
+  // row with no unit still falls through to the derived weight.
+  function unitText(row) {
+    if (nameLang === "ar" && row.unit_ar) return row.unit_ar;
+    return row.unit;
+  }
+
   // What one price BUYS, for any cell that prints a price: the unit the source
   // STATED, or — where it stated none but publishes a weight it prices by — that
   // weight (reports.price_basis decides, this only picks the first answer any of
@@ -2124,7 +2146,8 @@
   function basisOf(...carriers) {
     for (const carrier of carriers) {
       if (!carrier) continue;
-      if (carrier.unit) return carrier.unit;
+      const unit = unitText(carrier);
+      if (unit) return unit;
       if (carrier.price_basis) return carrier.price_basis;
     }
     return "";
