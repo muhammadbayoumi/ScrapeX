@@ -639,6 +639,14 @@ class MagentoGraphqlConnector:
         totals: list = []             # the total_count each page stated, first to last
         reached = False               # the last page the store stated was read
         refusals: Counter[str] = Counter()   # offers whose size the gate refused, by category
+        # The row keys whose refusal is already counted. An offer is counted once,
+        # however many pages list its product: a catalogue that shifts mid-walk
+        # repeats one across a page edge (#2136), the walk builds its rows again,
+        # and counting the second build said the same offer lost its size twice
+        # (finding 7 of #2156). Keyed on the row's identity, so a parent's members
+        # stay the distinct offers they are; custom_json holds the same one-per-
+        # listed-product rule through its `seen` set.
+        counted: set[tuple[str, str]] = set()
         page = 1
         while True:
             token = f"page-{page}"
@@ -681,7 +689,14 @@ class MagentoGraphqlConnector:
                 for built in made:
                     refused = _apply_charter(built, charter, product)
                     if refused is not None:
-                        refusals[refused] += 1
+                        # One refusal is one OFFER: the row's identity is the key
+                        # (finding 7 of #2156), never the product's uid — two
+                        # members of one parent are two offers the gate refused.
+                        key = (built[PRODUCT_PRICES.columns.index("external_product_id")],
+                               built[PRODUCT_PRICES.columns.index("external_variant_id")])
+                        if key not in counted:
+                            counted.add(key)
+                            refusals[refused] += 1
                 page_rows.extend(made)
                 if made and wants_enrichment:
                     # Details hang off the PRICE row's product, so the
