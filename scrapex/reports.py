@@ -86,7 +86,11 @@ def source_summary(conn: sqlite3.Connection, source_key: str, *,
     s = SourceSummary(source_key=source_key, source_name=row[2] or "",
                       source_name_ar=row[1] or "", base_url=row[3] or "")
 
-    s.products = _scalar(conn, "SELECT COUNT(*) FROM source_product WHERE source_id = ?", (source_id,))
+    # The card's number and Choose Columns' `of_products` are ONE fact (#1977):
+    # every product row, the removed ones kept and marked (#1841's ruling of
+    # 2026-10-31). One query, `fields.count_products`, so the two cannot
+    # disagree again.
+    s.products = fields.count_products(conn, source_key)
     # `totals` is `list_sources`'s count of every source, made once for the listing.
     if totals is None:
         totals = _source_totals(conn)

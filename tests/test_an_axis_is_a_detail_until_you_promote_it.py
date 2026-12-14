@@ -236,16 +236,17 @@ def test_every_axis_offered_is_one_a_tick_prints_and_no_other_is_offered(twins):
     assert offered == {name for name, added in adds.items() if added == [name]}
 
 
-def test_the_chooser_offers_the_names_the_export_prints_with_their_listed_products(twins):
+def test_the_chooser_offers_the_names_the_export_prints_with_the_products_that_fill_them(twins):
     """Each state by name. «المقاس» sits beside «Size» on product 1 and the export
     prints «Size»; product 2 has only Arabic axes, so «اللون» prints. «Gangs» is a
     site filter's column already. «Voltage» reaches no exported row and «Blank»
     has no value. «Grade» prints on a product the shop no longer lists, so a tick
-    adds its column, and the count, over the products it lists, is 0."""
+    adds its column, and the count — over every product the Data page shows, the
+    removed one kept and marked (#1841), as `of_products` divides (#1977) — is 1."""
     offered = _axes_offered(twins)
 
-    assert offered == {"Size": 1, "اللون": 1, "Finish": 1, "Grade": 0}
-    assert {a["of_products"] for a in fields.promotable_axes(twins, "SHOP")} == {6}
+    assert offered == {"Size": 1, "اللون": 1, "Finish": 1, "Grade": 1}
+    assert {a["of_products"] for a in fields.promotable_axes(twins, "SHOP")} == {7}
 
 
 def test_an_axis_counts_the_products_that_carry_it_not_their_variants(twins):
