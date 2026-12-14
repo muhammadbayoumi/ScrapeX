@@ -71,6 +71,7 @@ from ..config import (
 )
 from ..connectors.base import CrawlBlocked, HostRefused, HttpFetcher, resolve_user_agent
 from ..connectors.factory import _BUILDERS, supports_history
+from ..connectors.factory import entry_urls as source_entry_urls
 from ..databases import (
     DatabaseKindError,
     DatabaseMigrationError,
@@ -2741,7 +2742,12 @@ def create_app(
 
         `would_block_everything` is the field that decides the answer: when it
         is true, choosing obey does not make this source polite, it makes it
-        collect nothing while reporting success.
+        collect nothing while reporting success. Judged are the urls the crawl
+        itself asks for before it has read a page (#1410), which the connector
+        registry names for a family it knows -- for a magento source, the
+        /graphql endpoint every request is a POST to, which the base url's own
+        answer says nothing about. A family the registry does not know is
+        judged on the base url alone, as before.
         """
         from ..connectors.base import general_fetcher, source_fetcher
         from ..robots import RobotsChoice, RobotsCustom, decide, inspect
@@ -2787,6 +2793,13 @@ def create_app(
         # API and corporate hosts) has each read by the crawl on first contact, and
         # `robots_url` below says which one this answer is about.
         #
+        # WHAT IS JUDGED: the urls the crawl asks for before it has read a page
+        # (#1410), which the registry answers for a family it knows -- judged on
+        # the base url alone, a magento source whose robots.txt disallows
+        # /graphql read as "allows this source" while its every request was
+        # refused. A directory, a browser source or a family the registry does
+        # not know is judged on the base url alone, as before.
+        #
         # BUILT FROM `rules`, the crawl's own per-source answer (#1584): his agent,
         # pace and robots choice where he set them, else what the source shipped with.
         # A DIRECTORY IS FETCHED AS A PRICE SOURCE OVER HTTP IS: `source_fetcher(rules)`
@@ -2809,9 +2822,13 @@ def create_app(
         finally:
             fetcher.close()
 
+        crawl_entry_urls = (
+            () if browser or not isinstance(shipped, SourceEntry)
+            else source_entry_urls(shipped))
         report = inspect(shipped.base_url, read.text, user_agent=agent,
                          unreadable=read.unreadable,
-                         unreachable=read.unreachable and not browser)
+                         unreachable=read.unreachable and not browser,
+                         entry_urls=crawl_entry_urls)
         choice = rules.robots
         custom = None
         if choice is RobotsChoice.CUSTOM and rules.robots_custom:

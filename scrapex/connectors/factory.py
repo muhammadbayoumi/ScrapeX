@@ -5,6 +5,8 @@ family fails loud with a clear message — never a silent no-op.
 """
 from __future__ import annotations
 
+import sys
+
 from ..config import SourceEntry
 from ..source_settings import SourceRules
 from ..vocab import ConnectorFamily
@@ -31,19 +33,46 @@ def supports_history(family: ConnectorFamily) -> bool:
     return family in HISTORY_CAPABLE
 
 
+# The connector CLASS per family, called with the fetcher by `build_connector`
+# -- the class itself rather than a lambda around it, so `entry_urls` can
+# reach the connector MODULE a family is registered with and ask it for the
+# urls its crawl opens on (#1410).
 _BUILDERS = {
-    ConnectorFamily.SHOPIFY_JSON: lambda fetcher: ShopifyConnector(fetcher),
-    ConnectorFamily.MAGENTO_GRAPHQL: lambda fetcher: MagentoGraphqlConnector(fetcher),
-    ConnectorFamily.WOOCOMMERCE_STOREAPI: lambda fetcher: WooCommerceConnector(fetcher),
-    ConnectorFamily.SALLA_HTML: lambda fetcher: SallaConnector(fetcher),
-    ConnectorFamily.HYBRIS_OCC: lambda fetcher: HybrisOccConnector(fetcher),
-    ConnectorFamily.ZID_HTML: lambda fetcher: ZidConnector(fetcher),
-    ConnectorFamily.CUSTOM_JSON_API: lambda fetcher: CustomJsonConnector(fetcher),
-    ConnectorFamily.HEIDELBERG_PRICE_MATRIX: lambda fetcher: HeidelbergPriceMatrixConnector(fetcher),
-    ConnectorFamily.STATIC_HTML_TABLE: lambda fetcher: GlobalPetrolPricesConnector(fetcher),
-    ConnectorFamily.ARAMCO_FUEL_PAGE: lambda fetcher: AramcoFuelConnector(fetcher),
-    ConnectorFamily.WORLDBANK_PINK_SHEET: lambda fetcher: PinkSheetConnector(fetcher),
+    ConnectorFamily.SHOPIFY_JSON: ShopifyConnector,
+    ConnectorFamily.MAGENTO_GRAPHQL: MagentoGraphqlConnector,
+    ConnectorFamily.WOOCOMMERCE_STOREAPI: WooCommerceConnector,
+    ConnectorFamily.SALLA_HTML: SallaConnector,
+    ConnectorFamily.HYBRIS_OCC: HybrisOccConnector,
+    ConnectorFamily.ZID_HTML: ZidConnector,
+    ConnectorFamily.CUSTOM_JSON_API: CustomJsonConnector,
+    ConnectorFamily.HEIDELBERG_PRICE_MATRIX: HeidelbergPriceMatrixConnector,
+    ConnectorFamily.STATIC_HTML_TABLE: GlobalPetrolPricesConnector,
+    ConnectorFamily.ARAMCO_FUEL_PAGE: AramcoFuelConnector,
+    ConnectorFamily.WORLDBANK_PINK_SHEET: PinkSheetConnector,
 }
+
+
+def entry_urls(source: SourceEntry) -> tuple[str, ...]:
+    """The urls a crawl of `source` asks for before it has read a page (#1410,
+    first finding).
+
+    The robots look judged the base url alone, and for the one family whose
+    crawl opens on another path that answered wrongly: madar's connector POSTs
+    every request to {base}/graphql, its robots.txt disallows /graphql while
+    its root is allowed, and the look said "allows this source" for a crawl
+    that would have collected nothing. The connector module registered here
+    answers, so what the owner is shown before choosing is what the crawl
+    itself asks (#1413's rule: the answer shown is the answer acted on). A
+    family whose module declares none answers the base url -- what the look
+    judged until now -- so those families' answers do not change. A family
+    this registry does not know answers nothing: nothing honest is known
+    about its crawl.
+    """
+    builder = _BUILDERS.get(source.family)
+    if builder is None:
+        return ()
+    declare = getattr(sys.modules[builder.__module__], "entry_urls", None)
+    return declare(source) if declare else (source.base_url,)
 
 
 def build_connector(source: SourceEntry, rules: SourceRules,

@@ -534,6 +534,22 @@ def _apply_charter(row: list[str], charter, product: dict | None = None) -> str 
 
 
 
+def entry_urls(source: SourceEntry) -> tuple[str, ...]:
+    """The urls the crawl asks for before it has read a page (#1410, first
+    finding).
+
+    Every request this connector makes is a POST to the store's GraphQL
+    endpoint, so obeying robots.txt is decided THERE: madar's file disallows
+    /graphql while its root is allowed, and judged on the root the robots look
+    said "allows this source" for a file whose rule forbids this crawl's every
+    request -- choosing obey would have collected nothing. `fetch` asks this
+    function for its endpoint, so what the look judges and what the crawl asks
+    cannot drift apart.
+    """
+    base = source.base_url.rstrip("/")
+    return (f"{base}/graphql",)
+
+
 class MagentoGraphqlConnector:
     # True once fetch has walked every listing page the store said it has, every page
     # stated the same total_count, and the walk met that many products (base.census_met).
@@ -555,7 +571,10 @@ class MagentoGraphqlConnector:
         charter = charter_for(source)
         builder = RowBuilder(PRODUCT_PRICES)
         base = source.base_url.rstrip("/")
-        endpoint = f"{base}/graphql"
+        # THE LOOK JUDGES WHAT THIS ASKS FOR (#1410): the endpoint comes from
+        # `entry_urls`, the function the registry hands the robots look, so
+        # the crawl and the look cannot drift apart.
+        endpoint = entry_urls(source)[0]
         ctx = {
             "base": base,
             "currency": source.currency or "UNKNOWN",
