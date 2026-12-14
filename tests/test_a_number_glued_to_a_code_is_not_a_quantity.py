@@ -120,3 +120,63 @@ def test_a_corroborated_reading_beside_a_model_token_still_reads_the_pack():
     })
 
     assert (resolution.unit, resolution.basis) == ("kg", "20")
+
+
+# AN ARABIC LETTER AFTER THE UNIT WORD STOPS THE READ (#2154). The boundary after
+# the unit is asserted as "not a letter or a digit" in `_pattern_for`
+# (`scrapex/units.py`), never as `\b`: Arabic letters are word characters, so a
+# `\b` would let «مل» match at the head of «ملم» and read «لاصق 10 ملم» as 10 ml.
+# No test guarded that half of the boundary — narrowing the lookahead to ASCII
+# passed every unit test the repository held. The three names below are the
+# issue's table, read through SIKAEGSHOP's real charter on the product name
+# alone, and the last case reads the same rule through MADAR's own charter.
+
+@pytest.mark.parametrize("text", [
+    "لاصق 10 ملم",   # mm is not on this pack list, and «مل» must not match inside «ملم»
+    "علبة 4 ملاعق",  # «مل» must not match at the head of «ملاعق»
+    "زيت 2 لترات",   # «لتر» must not match at the head of the plural «لترات»
+], ids=["inside-mlm", "inside-malaq", "inside-litr-at"])
+def test_an_arabic_letter_after_the_unit_word_stops_the_read(text):
+    """Each name states a number beside a longer Arabic word that only begins with
+    a unit word. The boundary refuses a following letter and the pack list refuses
+    the longer word itself, so the name states no unit."""
+    assert charter_for(_source("SIKAEGSHOP")).resolve(
+        {"product_name": text, "category_path": _BELIEVED}) is None
+
+
+# What the boundary must keep, taken from this charter's own pack list in
+# sources.yaml — [kg, gm, ml, liter, m] — in its Arabic words: a unit word that
+# ends the text, or is followed by a space or punctuation, is still read. A unit
+# the pack list does not admit cannot be a case, and none of these is mm or cm.
+
+@pytest.mark.parametrize("text,unit,basis", [
+    ("لاصق 10 مل", "ml", "10"),            # ends the text
+    ("سلك 5 متر", "m", "5"),               # ends the text
+    ("زيت 2 لتر أبيض", "liter", "2"),      # a space after the unit
+    ("معجون 25 كجم.", "kg", "25"),         # a full stop after the unit
+    ("دهان 100 جرام، مطفي", "gm", "100"),  # an Arabic comma after the unit
+], ids=["ends-ml", "ends-m", "space-liter", "full-stop-kg", "comma-gm"])
+def test_a_unit_word_the_charter_admits_is_still_read_at_its_boundary(text, unit, basis):
+    """The same boundary has a keep side, and these are its readings: the guard
+    the tests above pin must never tighten the pattern so far that an admitted
+    unit word stops being read at a real boundary."""
+    resolution = charter_for(_source("SIKAEGSHOP")).resolve(
+        {"product_name": text, "category_path": _BELIEVED})
+
+    assert (resolution.unit, resolution.basis) == (unit, basis)
+
+
+def test_madars_charter_refuses_an_arabic_unit_word_inside_a_longer_one():
+    """MADAR's pack admits the litre (sources.yaml, `scales.pack`), and its own
+    axis states sizes plainly («المقاس: 3.25 Kg»). A plural the shop writes,
+    «3 لترات», holds «لتر» at its head, and the boundary refuses it: the axis is
+    silent here and no later witness speaks. `refused` is None, so the silence is
+    the boundary's own answer, in a category the charter believes — not the
+    gate's, and not a witness the charter never had."""
+    decision = charter_for(_source("MADAR")).decide({
+        "variant_axes_ar": '{"المقاس": "3 لترات"}',
+        "category_path": "Building Materials > Paints & Primers",
+    })
+
+    assert decision.resolution is None
+    assert decision.refused is None
