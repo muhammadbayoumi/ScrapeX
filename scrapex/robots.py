@@ -106,9 +106,11 @@ class RobotsReport:
     #: this source cannot be crawled at all, and the owner needs to know that
     #: BEFORE choosing it rather than by watching an empty run.
     base_url_disallowed: bool = False
-    #: The urls the crawl asks for before it has read a page, as the caller
-    #: gave them (#1410): the crawl's own first requests, which obeying is
-    #: really decided on. Empty when none were passed or nothing was judged.
+    #: The urls the crawl asks for before it has read a page and that THIS
+    #: host's file governs (#1410): the crawl's own first requests, which
+    #: obeying is really decided on. Empty when none were passed on this host
+    #: or nothing was judged -- a url on another host answers to that host's
+    #: own file, which the crawl reads on first contact.
     entry_urls: list[str] = field(default_factory=list)
     #: Whether EVERY entry url is off limits for this crawler. With none
     #: judged, this is the base url's own answer, so the report means what it
@@ -237,9 +239,12 @@ def inspect(base_url: str, robots_text: str | None, *,
     `entry_urls` are the urls the crawl asks for before it has read a page
     (#1410) -- for a magento source, the /graphql endpoint every request is a
     POST to, not the base url. robots.txt rules do not depend on the method,
-    so a POST url is judged like any. Obeying blocks everything only when
-    EVERY one of them is refused; with none given, the base url's own answer
-    stands, which is what this function judged before the argument existed.
+    so a POST url is judged like any. Only the urls on THIS host are judged:
+    the parser holds this host's file, and a url on another host answers to
+    that host's own file, which the crawl reads on first contact. Obeying
+    blocks everything only when EVERY url judged is refused; with none judged,
+    the base url's own answer stands, which is what this function judged
+    before the argument existed.
     """
     host = urlsplit(base_url).netloc or base_url
     if unreadable:
@@ -263,14 +268,22 @@ def inspect(base_url: str, robots_text: str | None, *,
     delay = parser.crawl_delay(user_agent) or parser.crawl_delay("*")
     report.crawl_delay_s = float(delay) if delay else None
     report.base_url_disallowed = not parser.can_fetch(user_agent, base_url)
-    # THE CRAWL'S OWN URLS, JUDGED (#1410). EVERY one refused is "obeying
-    # blocks everything": one allowed url still leaves the crawl somewhere to
-    # go. With none given the base url's own answer stands, so a caller that
-    # knows no better gets the report this function always gave.
-    report.entry_urls = list(entry_urls)
+    # THE CRAWL'S OWN URLS, JUDGED -- ON THE HOST THIS FILE GOVERNS (#1410).
+    # The parser holds THIS host's file, so an entry url on another host would
+    # be judged from a file that says nothing about it (the third finding of
+    # #1410 is exactly a family that reads another host). The crawl reads that
+    # host's own file on first contact, as the route's comment above
+    # `read_robots` states, so such a url is left out of the list and of the
+    # judgement. EVERY url judged and refused is "obeying blocks everything":
+    # one allowed url still leaves the crawl somewhere to go. With none judged
+    # here, the base url's own answer stands -- what this function gave before
+    # entry urls existed.
+    judged = [url for url in entry_urls
+              if (urlsplit(url).netloc or url).lower() == host.lower()]
+    report.entry_urls = judged
     report.entry_urls_disallowed = (
-        all(not parser.can_fetch(user_agent, url) for url in entry_urls)
-        if entry_urls else report.base_url_disallowed)
+        all(not parser.can_fetch(user_agent, url) for url in judged)
+        if judged else report.base_url_disallowed)
     return report
 
 

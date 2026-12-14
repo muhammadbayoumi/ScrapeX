@@ -109,6 +109,48 @@ def test_no_robots_txt_claims_nothing_even_with_entry_urls():
                                 "the site asks for nothing")
 
 
+# ---- an entry url on another host answers to that host's own file --------------
+
+def test_an_entry_url_on_another_host_is_not_judged_from_this_hosts_file():
+    """The parser holds THIS host's file, so a url on another host judged from
+    it would be a claim about `api.other.test` made from `shop.test`'s file.
+    The crawl reads that host's own file on first contact: the url is left out
+    of the list and of the judgement, and the answer is the base url's own."""
+    report = inspect("https://shop.test/", "User-agent: *\nDisallow: /\n",
+                     user_agent=DEFAULT_USER_AGENT,
+                     entry_urls=("https://api.other.test/v1/products",))
+
+    assert report.entry_urls == []
+    assert report.base_url_disallowed is True
+    assert report.entry_urls_disallowed is report.base_url_disallowed
+    assert report.obeying_would_block_everything is True
+    assert report.summary() == "shop.test: disallows the pages this source crawls"
+
+
+def test_an_entry_url_on_this_host_is_judged_beside_one_on_another_host():
+    """One refused on this host beside one on another: judged on the one this
+    file governs, so obeying blocks everything."""
+    urls = ("https://shop.test/graphql", "https://api.other.test/v1/products")
+    report = inspect("https://shop.test/", MADAR_FILE,
+                     user_agent=DEFAULT_USER_AGENT, entry_urls=urls)
+
+    assert report.entry_urls == ["https://shop.test/graphql"]
+    assert report.entry_urls_disallowed is True
+    assert report.obeying_would_block_everything is True
+
+
+def test_an_allowed_entry_url_on_this_host_keeps_the_crawl_alive_beside_another_hosts():
+    """The same pairing with the this-host url allowed: not everything is
+    blocked, whatever the other host's file would have said."""
+    urls = ("https://shop.test/store", "https://api.other.test/v1/products")
+    report = inspect("https://shop.test/", MADAR_FILE,
+                     user_agent=DEFAULT_USER_AGENT, entry_urls=urls)
+
+    assert report.entry_urls == ["https://shop.test/store"]
+    assert report.entry_urls_disallowed is False
+    assert report.obeying_would_block_everything is False
+
+
 # ---- the registry answers for any source ----------------------------------------
 
 def test_the_registry_answers_madars_entry_urls():

@@ -27,12 +27,12 @@ below are its shape, generalised.
   constraints.** This is his ruling for every study while the tool is under development
   (2026-10-10, #1618): «للعلم وليس للتطبيق فنحن نطور الاداة». Record:
   - every `Disallow` or `Allow` line that touches a path the study used, and any
-    `Crawl-delay`, from the file `scrapex/robots.py:206` parses;
+    `Crawl-delay`, from the file `scrapex/robots.py:203` parses;
   - every clause of the terms on automated access, attribution and redistribution;
   - in the request log, each request made against a `Disallow` line.
 
   Whether a collector obeys `robots.txt` is his choice for each source, in the panel
-  (`scrapex/robots.py:34`), and the study is what lets him make it knowingly. A clause on
+  (`scrapex/robots.py:35`), and the study is what lets him make it knowingly. A clause on
   automated collection, redistribution or commercial use is a finding the study states
   plainly, and it blocks nothing: approvals are handled by the team concerned, and the tool
   is not used commercially (his word, 2026-11-01, #1655).
@@ -53,7 +53,7 @@ Record the user-agent you used and whether it mattered.
 ## Pass 1 · Identity
 
 `scrapex/probe.py:70` answers one question — which of the ten families in
-`scrapex/connectors/factory.py:34` this is, or `TBD-probe` (`scrapex/vocab.py:449`) when it
+`scrapex/connectors/factory.py:40` this is, or `TBD-probe` (`scrapex/vocab.py:449`) when it
 is none of them. **Run it, then distrust it**: it reads a homepage for markers and stops.
 Say in the report what it would answer and where it would be wrong.
 
