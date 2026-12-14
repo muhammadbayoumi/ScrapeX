@@ -381,6 +381,7 @@ class Charter:
             return None
         cleaned = unicodedata.normalize("NFKC", str(text))
         named: list[tuple[int, str, str]] = []
+        unread = False
         for phrase in phrases:
             for match in re.finditer(re.escape(phrase) + r"([^\W\d_]+)", cleaned):
                 unit = _WORD_TO_UNIT.get(match.group(1).lower())
@@ -391,9 +392,10 @@ class Charter:
                     # text names a unit beside or instead of one this reader
                     # can read, and that is silence, the way two named units
                     # are.
-                    return None
+                    unread = True
+                    continue
                 named.append((match.start(), unit, match.group(0)))
-        if not named or len({unit for _, unit, _ in named}) != 1:
+        if unread or not named or len({unit for _, unit, _ in named}) != 1:
             return None
         named.sort()
         _, unit, literal = named[0]
