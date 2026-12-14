@@ -263,8 +263,8 @@ def panel(tmp_path_factory):
                                  manifest_path=str(manifest)))
 
 
-def _ask_the_route(panel, monkeypatch, robots) -> dict:
-    """`GET /api/sources/MADAR/robots` over a site whose robots.txt answers
+def _ask_the_route(panel, monkeypatch, robots, key="MADAR") -> dict:
+    """`GET /api/sources/{key}/robots` over a site whose robots.txt answers
     `robots`, read offline through a stubbed client."""
     real_client = httpx.Client
 
@@ -274,7 +274,7 @@ def _ask_the_route(panel, monkeypatch, robots) -> dict:
         return real_client(*args, **kwargs)
     monkeypatch.setattr(httpx, "Client", stubbed_client)
     try:
-        response = panel.get("/api/sources/MADAR/robots")
+        response = panel.get(f"/api/sources/{key}/robots")
     finally:
         monkeypatch.setattr(httpx, "Client", real_client)
     assert response.status_code == 200, response.text
@@ -302,3 +302,39 @@ def test_the_route_claims_nothing_when_madar_publishes_no_robots_txt(
     assert shown["found"] is False, shown
     assert shown["would_block_everything"] is False, shown
     assert "no robots.txt" in shown["summary"], shown
+
+
+# ---- the two kinds the route meets that are not SourceEntry ---------------------
+#
+# The route has served directories since #1584, and a tender since its registry
+# joined `shipped_with`'s fallback chain. Neither carries a `family`, so the
+# registry -- which asks `source.family` first -- must never see them: the
+# route's isinstance guard is what keeps the look at the base url for both.
+
+def test_the_route_answers_for_a_directory_judged_on_the_base_url_alone(
+        panel, monkeypatch):
+    """With the guard's isinstance term gone, the Directory reaches the
+    registry and the look 500s for every directory source. It answers 200,
+    judged on the base url alone."""
+    shown = _ask_the_route(panel, monkeypatch,
+                           httpx.Response(200, text=MADAR_FILE),
+                           key="muqawil_org")
+
+    assert shown["found"] is True, shown
+    assert shown["would_block_everything"] is False, shown
+    assert shown["summary"] == ("muqawil.org: allows this source, "
+                                "asks for no delay"), shown
+
+
+def test_the_route_answers_for_a_tender_judged_on_the_base_url_alone(
+        panel, monkeypatch):
+    """The other kind the route can meet: a TenderSource also carries no
+    family, so the same guard keeps the registry out of its answer."""
+    shown = _ask_the_route(panel, monkeypatch,
+                           httpx.Response(200, text=MADAR_FILE),
+                           key="worldbank_org")
+
+    assert shown["found"] is True, shown
+    assert shown["would_block_everything"] is False, shown
+    assert shown["summary"] == ("search.worldbank.org: allows this source, "
+                                "asks for no delay"), shown
