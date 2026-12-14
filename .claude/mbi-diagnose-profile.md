@@ -1,6 +1,6 @@
 # Diagnosis profile — ScrapeX
 
-The project's half of the `diagnosing-bugs` skill. The skill is the same file in every
+The project's half of the `mbi-diagnose` skill. The skill is the same file in every
 project and carries the loop, the hypotheses, the probes and the stop. This carries what
 it cannot know, and nothing else.
 

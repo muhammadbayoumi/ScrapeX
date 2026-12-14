@@ -107,13 +107,13 @@ DOCUMENTS = (
     # there, which makes these rows the guard that a profile cannot be deleted out from
     # under the skill that reads it. Each was measured before it joined: no citation and no
     # table -- a profile is written without `file:line` on purpose.
-    ".claude/review-profile.md",
-    ".claude/record-it-profile.md",
-    ".claude/design-the-experience-profile.md",
+    ".claude/mbi-review-profile.md",
+    ".claude/mbi-record-profile.md",
+    ".claude/mbi-design-profile.md",
     # `diagnosing-bugs` never lived here: it was written in mbi-skills (its #31), and its
     # profile joins on the same footing as the three above. Measured before it joined: no
     # citation and no table.
-    ".claude/diagnosing-bugs-profile.md",
+    ".claude/mbi-diagnose-profile.md",
     # `study-a-source` JOINED THE MAP IN `CLAUDE.md` AND SO JOINS THIS TUPLE, in the same
     # commit -- `docs/ORCHESTRATION.md` is the precedent above for what happens when the
     # two are separated. It is a governed rule a session acts on: it tells a session which
