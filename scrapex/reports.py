@@ -348,6 +348,12 @@ def price_unit(unit_code: str | None, basis_quantity: float | None = 1, *,
     except (TypeError, ValueError):
         basis = 1.0
     word = name or unit_code
+    # The sentence's LANGUAGE follows a word that exists: the unit's own word,
+    # and where it has none — his `box` row 8 holds empty names until the next
+    # ingest fills them (#1830) — the content unit's word. A nameless box
+    # holding «قطعة» must not print that Arabic word in an English sentence's
+    # shape ('box of 1,000 قطعةs').
+    shape_word = word if name else (content_name or word)
     if unit_code in CONTAINER_UNITS and content_quantity is not None \
             and (content_name or content_code):
         content = content_name or content_code
@@ -363,10 +369,10 @@ def price_unit(unit_code: str | None, basis_quantity: float | None = 1, *,
             count = format(int(held) if held.is_integer() else held, ",")
             # The plural is ENGLISH grammar: Arabic does not change («حبة»
             # stays «حبة» at a thousand), and a code never takes it.
-            if not is_arabic_script(word) and content_name and held != 1.0 \
-                    and not content_name.endswith("s"):
+            if content_name and held != 1.0 and not content_name.endswith("s") \
+                    and not is_arabic_script(content_name):
                 content += "s"
-            if is_arabic_script(word):
+            if is_arabic_script(shape_word):
                 return f"{word} {count} {content}"
             return f"{word} of {count} {content}"
     if basis == 1.0:
@@ -2367,9 +2373,9 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
         "       po.stock_quantity, "
         # Appended LAST (#1830): OUR word for the unit in both languages, and
         # what a container holds (#1829), with the content unit's code and its
-        # words — the same six columns every other reader appends. They sit
-        # AFTER the four above, so the four's negative indexes move: the reads
-        # below count from the end at -10..-7.
+        # words — the same six columns every other reader appends. They sit at
+        # 45..50, after stock_quantity's 44, and the shaping above reads them
+        # by those explicit indexes.
         "       su.name, su.name_ar, so.content_quantity, "
         "       cu.unit_code, cu.name, cu.name_ar "
         f"{_LATEST_PER_OFFER} ORDER BY sp.product_name_ar, so.country_code_alpha2 LIMIT ?",
@@ -2394,14 +2400,13 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                               .for_row(tax_included).as_dict())
         return tax_index[key]
 
-    shaped = [{# Indexed from the END, so appending another column later cannot
-               # silently shift these four onto the wrong values. The unit's
-               # six name columns (#1830) were appended after them, so the four
-               # now sit at -10..-7 and the six at -6..-1.
-               "display_method": r[-10] or "",
-               "minimum_quantity": "" if r[-9] is None else _plain(r[-9]),
-               "quantity_increment": "" if r[-8] is None else _plain(r[-8]),
-               "stock_quantity": "" if r[-7] is None else _plain(r[-7]),
+    shaped = [{# Explicit index, not r[-1]: a column appended after
+               # po.stock_quantity would silently steal the position, which
+               # #1904 demonstrated (the step printed as Minimum quantity).
+               "display_method": r[41] or "",
+               "minimum_quantity": "" if r[42] is None else _plain(r[42]),
+               "quantity_increment": "" if r[43] is None else _plain(r[43]),
+               "stock_quantity": "" if r[44] is None else _plain(r[44]),
                "product_name_ar": r[0], "variant_ar": r[1] or "", "variant": r[30] or "",
                # The variation's own page where there is one; the row's arrow
                # and the record panel both open the most specific address.
@@ -2413,17 +2418,17 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                "curation": r[10], "country_code_alpha2": r[11] or "",
                "country": region_name(r[11]),
                "last_confirmed_on": (r[12] or "")[:10],
-               "unit": price_unit(r[13], r[14], name=r[-6], content_quantity=r[-4],
-                                  content_name=r[-2], content_code=r[-3]),
-               "unit_ar": price_unit(r[13], r[14], name=r[-5],
-                                     content_quantity=r[-4], content_name=r[-1],
-                                     content_code=r[-3]),
+               "unit": price_unit(r[13], r[14], name=r[45], content_quantity=r[47],
+                                  content_name=r[49], content_code=r[48]),
+               "unit_ar": price_unit(r[13], r[14], name=r[46],
+                                     content_quantity=r[47], content_name=r[50],
+                                     content_code=r[48]),
                "offer_id": r[15],
                # The price cell renders this when the Unit column is empty. It
                # is NOT a unit and must never fill that column: it is the
                # weight the shop publishes for the thing it is pricing, shown
                # because the shop also sells fractions of it.
-               "price_basis": price_basis(r[13], r[39], r[40], r[38], r[-9], r[-8]),
+               "price_basis": price_basis(r[13], r[39], r[40], r[38], r[42], r[43]),
                "official_source": r[16] or "",
                "official_source_link": r[17] or "",
                "brand": r[18] or "",

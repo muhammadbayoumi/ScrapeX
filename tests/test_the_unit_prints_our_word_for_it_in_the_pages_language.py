@@ -25,8 +25,8 @@ from scrapex.config import ExtractSpec, SourceEntry
 from scrapex.ingest import ingest_payloads
 from scrapex.payload import PAYLOAD_VERSION, FunnelPayload
 from scrapex.reports import (
-    export_source_table, offer_identity, price_unit, recent_observations,
-    table_payload,
+    browse_observations, export_source_table, offer_identity, price_unit,
+    recent_observations, table_payload,
 )
 from scrapex.rowspec import PRODUCT_PRICES, RowBuilder
 from scrapex.units import UNIT_NAMES
@@ -145,6 +145,24 @@ def test_a_code_stays_unpluralised():
                       content_name="", content_code="troy oz") == "box of 3 troy oz"
 
 
+def test_a_nameless_container_reads_the_shape_of_the_word_it_holds():
+    """His warehouse TODAY: `box` (id 8) holds empty names and `piece` (id 9)
+    is named «قطعة», so from deploy until the next ingest fills the row the AR
+    call reaches price_unit with name="" and the Arabic content word. The
+    sentence follows the word that exists (#1830) — 'box of 1,000 قطعةs' was
+    an Arabic word wearing an English shape and an English plural."""
+    assert price_unit("box", 1, name="", content_quantity=1000.0,
+                      content_name="قطعة", content_code="piece") == "box 1,000 قطعة"
+
+
+def test_an_english_container_with_an_arabic_content_word_takes_no_s():
+    # The 'of' is English; the s is not — it belongs to English words only,
+    # whatever language the container's own word is in.
+    assert price_unit("box", 1, name="box", content_quantity=1000.0,
+                      content_name="قطعة", content_code="piece") == \
+        "box of 1,000 قطعة"
+
+
 # ---- the vocabulary names the two containers ---------------------------------
 
 def test_the_vocabulary_holds_the_words_he_chose():
@@ -238,6 +256,57 @@ def test_the_change_feed_prints_the_english_word(seeded):
     assert feed, "no change was recorded for a real price move"
     moved = next(c for c in feed if c["field_label"] == "price")
     assert moved["unit"] == "kilogram"
+
+
+# ---- the container's contents reach EVERY reader (#1829) ---------------------
+#
+# The seeded warehouse holds one box of 1,000 pieces. Each of the five read
+# paths builds its unit text through its own price_unit call, so each is
+# pinned on its own: a content argument dropped at any one of them left every
+# other path green.
+
+def test_browse_prints_what_the_box_holds(seeded):
+    box = next(r for r in browse_observations(seeded, "SHOP").rows
+               if r["product_name_ar"] == "براغي")
+    assert box["unit"] == "box of 1,000 pieces"
+    assert box["unit_ar"] == "علبة 1,000 قطعة"
+
+
+def test_the_export_prints_what_the_box_holds(seeded):
+    header, table = export_source_table(seeded, "SHOP")
+    box = next(line for line in table
+               if line[header.index("product_name_ar")] == "براغي")
+    # The file prints the ENGLISH word: English is the primary display language.
+    assert box[header.index("unit")] == "box of 1,000 pieces"
+
+
+def test_the_panel_sample_prints_what_the_box_holds(seeded):
+    box = next(r for r in recent_observations(seeded, "SHOP")
+               if r["product_name_ar"] == "براغي")
+    assert box["unit"] == "box of 1,000 pieces"
+    assert box["unit_ar"] == "علبة 1,000 قطعة"
+
+
+def test_the_record_card_prints_what_the_box_holds(seeded):
+    box = _row_by_name(table_payload(seeded, "SHOP")["rows"], "براغي")
+
+    card = offer_identity(seeded, "SHOP", box["offer_id"])
+
+    assert card["unit"] == "box of 1,000 pieces"
+    assert card["unit_ar"] == "علبة 1,000 قطعة"
+
+
+def test_the_change_feed_prints_what_the_box_holds(seeded):
+    from scrapex.changes import recent_changes
+
+    ingest_payloads(seeded, entry(), [payload(
+        [row(external_product_id="P2", product_name_ar="براغي", unit="box",
+             content_quantity="1000", content_unit="piece", price="30.0")],
+        scraped_at="2026-07-21T10:00:00Z")])
+
+    feed = recent_changes(seeded, "SHOP")
+    moved = next(c for c in feed if c["field_label"] == "price")
+    assert moved["unit"] == "box of 1,000 pieces"
 
 
 # ---- the vocabulary writer fills a row born before its word ------------------

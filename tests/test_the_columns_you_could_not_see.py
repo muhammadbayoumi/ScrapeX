@@ -77,19 +77,27 @@ def test_the_table_query_actually_fetches_them():
         assert expression in query, f"table_payload never asks for {expression}"
 
 
-def test_they_are_read_from_the_end_of_the_row():
+def test_they_are_read_by_their_own_index_not_from_the_end_of_the_row():
     """The SELECT is positional and the shaping indexes it by number. These
-    four are appended last and read as r[-4:], so the next person to append a
-    column cannot silently shift them onto someone else's values — which is a
-    failure that would produce plausible wrong numbers rather than an error."""
+    four used to be read as r[-4:] on this test's old promise — that counting
+    from the end keeps an appended column from moving them — and #1904
+    demonstrated the opposite: an APPEND (the only way this SELECT has ever
+    grown; its own comments say «Appended LAST» five times) moves every one
+    of r[-4..r[-1]]. Each of the four now reads its column's own explicit
+    index, the way brand_ar already does. The guard that catches the EFFECT —
+    one appended column, every key still holding its own value — lives in
+    tests/test_the_price_table_reads_its_last_four_columns_by_index.py."""
     source = pathlib.Path(reports.__file__).read_text(encoding="utf-8")
     shaping = source[source.index('"display_method": r['):]
     shaping = shaping[:shaping.index('"product_name_ar"')]
 
-    for index in ("r[-4]", "r[-3]", "r[-2]", "r[-1]"):
-        assert index in shaping, (
-            f"{index} is not used; the four are indexed from the front and will "
-            "move the day another column is appended")
+    assert "r[-" not in shaping, (
+        "a read counts from the END of the row; the next appended column "
+        "will silently steal it onto someone else's values (#1904)")
+    for key in ("display_method", "minimum_quantity",
+                "quantity_increment", "stock_quantity"):
+        assert re.search(rf'"{key}": [^r]*r\[\d+\]', shaping), (
+            f"{key} is not read by its own explicit column index")
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -146,7 +154,8 @@ BECOMES = {
 
 # Stored, read by no one yet, and owed a reader by an open issue.
 OWED = {
-    "content_quantity": 1829,       # what a MADAR box or roll holds
+    # content_quantity left this list (#1829): table_payload now reads it —
+    # content_unit's own reader is still owed.
     "content_unit": 1829,
     "selling_unit_raw": 1830,       # the shop's own words for its unit
     "selling_unit_raw_lang": 1830,
