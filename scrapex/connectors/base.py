@@ -348,6 +348,13 @@ def stopped_because(blocked: CrawlBlocked) -> str:
     return f"blocked by the site ({blocked})"
 
 
+# A stated total longer than this is not a count: no shop lists a quintillion products,
+# 18 digits is the most a signed 64-bit count holds, and Python's own limit (4,300
+# digits) sits far above it -- past that limit int() raises and takes the run with it.
+# Such a total reads as no total (#2150, finding 1).
+_TOTAL_DIGITS_AT_MOST = 18
+
+
 def census_met(met: Iterable[str], totals: Iterable[object]) -> tuple[bool, str]:
     """Whether a walk met every product the site states it lists, and the line saying how
     close it came (#2136).
@@ -369,7 +376,9 @@ def census_met(met: Iterable[str], totals: Iterable[object]) -> tuple[bool, str]
     `unnamed` decide the same. An id is missing exactly when the row builder calls a field
     missing, None or "" (`rowspec.py:376`): a " " id lands as a product under that string,
     so it counts as one. A total not written in ASCII digits alone proves nothing: a float,
-    a negative, a boolean, an absent or empty header.
+    a negative, a boolean, an absent or empty header. A total too long to be a count
+    proves nothing either (`_TOTAL_DIGITS_AT_MOST`): reading it with `int()` would raise
+    past Python's own 4,300-digit limit and fail the run (#2150, finding 1).
 
     The line goes to the job log on every run, proven or not, so a source whose stated
     total is never met shows by how much (his ruling on #2136). It names the products
@@ -380,7 +389,8 @@ def census_met(met: Iterable[str], totals: Iterable[object]) -> tuple[bool, str]
     distinct = len(set(ids) - {""})
     nameless = f"; {unnamed} listed with no id" if unnamed else ""
     texts = [str(total).strip() for total in totals]   # None, True, 2.0: "None", "True", "2.0"
-    read = [int(text) for text in texts if text.isascii() and text.isdigit()]
+    read = [int(text) for text in texts if text.isascii() and text.isdigit()
+            and len(text) <= _TOTAL_DIGITS_AT_MOST]
     if not read:
         return False, (f"met {distinct}, and the site stated no total to check it "
                        f"against{nameless}")
