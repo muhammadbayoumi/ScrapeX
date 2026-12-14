@@ -1,6 +1,6 @@
 # Design profile — ScrapeX
 
-The project's half of the `design-the-experience` skill. The skill is the same file in
+The project's half of the `mbi-design` skill. The skill is the same file in
 every project and carries the stages, the three reasons for a departure, the states and
 the review. This carries what it cannot know, and nothing else.
 

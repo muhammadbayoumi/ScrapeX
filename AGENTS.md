@@ -54,7 +54,7 @@ categories; price is one of them, not the whole tool.**
   is not an answer to him.
 - **A capability and its control ship in one change.** A capability with no panel control
   has no control; and if the route 404s, do not draw the control. What he sees or does is
-  designed first through the **`design-the-experience` skill**: Supabase, or shown why not.
+  designed first through the **`mbi-design` skill**: Supabase, or shown why not.
 - **The panel is the operating system; everything else is an app, the engine included.**
   It is the only surface, it chooses which app runs a job, and it starts them —
   `extension/transport.js` sends `START_ENGINE` and `scrapex/native.py` obeys; the engine
@@ -135,7 +135,7 @@ categories; price is one of them, not the whole tool.**
 - **At 90% of a weekly limit, hand over before the limit stops you.** Read the limits
   (`get_usage`) before a fan-out and at the end of each turn. From 90% of any of them, end
   every turn with your own changes pushed to a branch you hold (never `main`, no mutation
-  left in) and one `HANDOVER` issue (`record-it`) kept current with where you stopped and
+  left in) and one `HANDOVER` issue (`mbi-record`) kept current with where you stopped and
   everything that is not code, so another machine can continue. A session that reads 90%
   and has not been told yet tells the merge session, which tells every session that has run
   since the weekly limit last reset, once.
@@ -146,13 +146,13 @@ categories; price is one of them, not the whole tool.**
 
 **Before every merge — green is not mergeable.** A change merges only when CI is green on
 the head it has right now — a recorded green expires — and the merge gate in the
-**`review` skill**, at the size its table sets, returns no *must fix* and no *should fix*.
+**`mbi-review` skill**, at the size its table sets, returns no *must fix* and no *should fix*.
 Run every review he asks for from that skill too.
 
 ## The tools, not the files
 
 **Never record findings, plans or progress in a repository markdown file.** Every kind of
-record, and every kind of question, has its command: the **`record-it` skill**.
+record, and every kind of question, has its command: the **`mbi-record` skill**.
 
 **A reference is not a record.** What a decision RESTS ON is in
 `docs/ENGINEERING-SOURCES.md` for the engine and `docs/DESIGN-SYSTEM-SOURCES.md` for the

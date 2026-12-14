@@ -202,7 +202,7 @@ each build item its own size.
 
 ## The output: one issue per source
 
-**Never a markdown file in the repository** — `record-it`. `gh issue create`, titled with
+**Never a markdown file in the repository** — `mbi-record`. `gh issue create`, titled with
 the host and what the study settled, and containing, in this order:
 
 1. The host, the date, the request count, and the politeness gap used.

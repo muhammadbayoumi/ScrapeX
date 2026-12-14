@@ -266,7 +266,7 @@ def test_the_ui_kit_holds_rules_and_no_plan():
         text, re.M)]
     assert not markers, (
         f"docs/UI-KIT.md holds plan markers again: {markers}. A plan is a milestone, a gap "
-        f"is an issue (CLAUDE.md, the record-it skill), and a rule goes beside its code.")
+        f"is an issue (CLAUDE.md, the mbi-record skill), and a rule goes beside its code.")
 
 
 

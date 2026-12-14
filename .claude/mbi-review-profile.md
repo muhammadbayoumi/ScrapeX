@@ -1,11 +1,11 @@
 # Review profile — ScrapeX
 
-The project's half of the `review` skill. The skill is the same file in every project and
+The project's half of the `mbi-review` skill. The skill is the same file in every project and
 carries the dimensions, the ranks, the gate and the budget. This carries what it cannot
 know, and nothing else.
 
 **Standing facts only.** A finding, a plan or a progress note in here is the thing
-`CLAUDE.md` forbids; those go to `gh`, by the `record-it` skill. And **no `file:line` in
+`CLAUDE.md` forbids; those go to `gh`, by the `mbi-record` skill. And **no `file:line` in
 either half** — a citation is one more thing that drifts, and neither file needs one to
 say what a reviewer must open.
 
@@ -69,7 +69,7 @@ decided again in another.
 ## 6. The record
 
 `gh issue list --search` before the pass, `gh issue create` for every *optional* that
-survives it. The `record-it` skill carries the command for each kind of record and each
+survives it. The `mbi-record` skill carries the command for each kind of record and each
 kind of question. `gh auth switch` is global and repoints every other session — scope the
 account to your own process instead, per `CLAUDE.md`.
 
