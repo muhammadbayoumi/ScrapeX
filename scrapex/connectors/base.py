@@ -470,8 +470,10 @@ class RobotsRead:
     url: str
     #: The file, when it was served (200). None for no file or no answer.
     text: str | None
-    #: Why it could not be read, when it could not: "HTTP 403", "ConnectError: ...".
-    #: Empty for a 200 and for a 404, which is an answer: there is no file.
+    #: Why it could not be read, when it could not: "HTTP 403", "HTML page" (a
+    #: 200 whose body is a web page, not the file -- #1410), "ConnectError: ...".
+    #: Empty for a readable 200 and for a 404, which is an answer: there is no
+    #: file.
     unreadable: str
     #: RFC 9309 §2.3.1.4: the crawl must pause (`robots.is_unreachable`).
     unreachable: bool
@@ -1042,7 +1044,21 @@ class HttpFetcher:
             assert answer is not None, "the loop ends on an answer or a failure"
             outcome = answer.status_code
             if answer.status_code == 200:
-                text = answer.text
+                if answer.headers.get("content-type", "").split(";")[0].strip().lower() \
+                        == "text/html":
+                    # A WEB PAGE IS NOT A RULES FILE (#1410, finding 3): a
+                    # single-page site answers every path with its shell --
+                    # sikaegshop's robots.txt came back as its Next.js page,
+                    # 200 text/html -- and parsing a page finds no rule, so the
+                    # look claimed a file the site never published. The owner's
+                    # ruling on #1413 names the answer: treated as if the site
+                    # had none, the tool's own rules apply, and the log says so.
+                    # A 200 is an ANSWER, not the server's or the network's
+                    # failure, so `unreachable` stays false and the crawl does
+                    # not pause (#1585's rule is for the server and the network).
+                    unreadable = "HTML page"
+                else:
+                    text = answer.text
             elif answer.status_code != 404:
                 # 404 is an ANSWER: the site has no file. Anything else means we
                 # never got to read one (#1413).
