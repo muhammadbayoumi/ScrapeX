@@ -446,8 +446,10 @@ def test_the_owner_can_promote_a_detail_to_a_column_and_send_it_back(client_with
     assert now["promoted"] is True and now["is_column"] is True
 
     # It reaches the MAIN TABLE, which is what was asked for — not the file only.
-    columns = {c["key"] for c in client_with_details.get("/api/table/ELSEWEDYSHOP").json()["columns"]}
-    assert first["label"] in columns, "a promoted detail must appear as a real column"
+    # A promoted detail's key is its code (#1831 part 2); the label stays the site's.
+    drawn = {c["key"]: c["label"]
+             for c in client_with_details.get("/api/table/ELSEWEDYSHOP").json()["columns"]}
+    assert drawn.get(code) == first["label"], "a promoted detail must appear as a real column"
 
     # And back again. The row IS the promotion, so demoting deletes it and
     # nothing has to remember a previous shape.
@@ -489,7 +491,8 @@ def test_a_promoted_detail_he_hides_is_named_for_choose_columns(client_with_deta
     client.post("/api/promotable/ELSEWEDYSHOP",
                 json={"attribute_code": "cable_gauge", "promote": True})
     columns, moved, hidden = table()
-    assert "Cable gauge" in columns and hidden == []
+    # The key is the code (#1831 part 2); the label is the site's.
+    assert "cable_gauge" in columns and hidden == []
 
     # A publish registers what it exported, the promoted detail among it, and only a
     # registered column can be hidden (scrapex/publish.py, workbook_tables).
@@ -503,19 +506,20 @@ def test_a_promoted_detail_he_hides_is_named_for_choose_columns(client_with_deta
     assert client.post("/api/fields/ELSEWEDYSHOP",
                        json={"field_key": "Cable gauge", "hidden": True}).status_code == 200
     columns, moved, hidden = table()
-    assert "Cable gauge" not in columns and "Cable gauge" not in moved
-    assert hidden == [{"key": "Cable gauge", "label": "Cable gauge"}]
+    assert "cable_gauge" not in columns and "Cable gauge" not in moved
+    # The hide named the registered label; the answer answers with the code.
+    assert hidden == [{"key": "cable_gauge", "label": "Cable gauge"}]
 
     client.post("/api/fields/ELSEWEDYSHOP", json={"field_key": "Cable gauge", "hidden": False})
     columns, moved, hidden = table()
-    assert "Cable gauge" in columns and hidden == []
+    assert "cable_gauge" in columns and hidden == []
 
     # Sent back while hidden, it is a detail again and no column at all.
     client.post("/api/fields/ELSEWEDYSHOP", json={"field_key": "Cable gauge", "hidden": True})
     client.post("/api/promotable/ELSEWEDYSHOP",
                 json={"attribute_code": "cable_gauge", "promote": False})
     columns, moved, hidden = table()
-    assert "Cable gauge" not in columns and hidden == []
+    assert "cable_gauge" not in columns and hidden == []
 
 
 # ---- #71: add / edit / delete a source from the panel ------------------------

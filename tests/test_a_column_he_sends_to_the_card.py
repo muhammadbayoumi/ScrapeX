@@ -207,18 +207,20 @@ def test_a_site_filter_is_a_column_of_the_table_only_once_he_ticks_it(conn):
 
     entry = _offered(conn)["gangs"]
     assert entry["by_the_site"] is True and entry["is_column"] is False
-    assert "Gangs" not in _table(conn)[0]
+    # The table keys a promoted detail by its CODE (#1831 part 2), the export by
+    # its label — the two surfaces name one column differently on purpose.
+    assert "gangs" not in _table(conn)[0]
     assert "Gangs" in export_source_table(conn, SOURCE)[0]
 
     fields.set_promotion(conn, SOURCE, "gangs", True)
 
     assert _offered(conn)["gangs"]["is_column"] is True
-    assert "Gangs" in _table(conn)[0]
+    assert "gangs" in _table(conn)[0]
     assert "Gangs" in export_source_table(conn, SOURCE)[0]
 
     fields.set_promotion(conn, SOURCE, "gangs", False)
 
-    assert "Gangs" not in _table(conn)[0]
+    assert "gangs" not in _table(conn)[0]
     assert "Gangs" in export_source_table(conn, SOURCE)[0]
 
 
@@ -359,4 +361,6 @@ def test_reset_sends_every_card_column_back_and_keeps_the_details_he_promoted(cl
     assert after["on_card"] and not after["in_table"] and after["promoted"] == []
     assert "price_trade" not in after["shown"] and "price_trade" in after["full"]
     columns = [c["key"] for c in client.get(f"/api/table/{SOURCE}").json()["columns"]]
-    assert "Cable gauge" in columns
+    # The table keys a promoted detail by its code (#1831 part 2); its label is
+    # the site's.
+    assert "cable_gauge" in columns
