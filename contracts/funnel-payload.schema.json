@@ -5,7 +5,8 @@
       "enum": [
         "product_prices",
         "commodity_price",
-        "enrichment"
+        "enrichment",
+        "exchange_rate"
       ],
       "title": "ExtractKind",
       "type": "string"

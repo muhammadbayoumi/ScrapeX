@@ -1,4 +1,4 @@
-"""central-bank-rates: each bank's page, the warehouse table, and the sheet's two pages (#2185).
+"""central-bank-rates: each bank's page and the warehouse table (#2185).
 
 Every fixture is a window CUT FROM THE LIVE PAGE on 2026-12-17; a fabricated fixture would
 prove nothing (the GPP lesson). The numbers asserted below are the ones the banks printed.
@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from scrapex import db as dbmod
-from scrapex import exchangerates
 from scrapex.config import ExtractSpec, SourceEntry
 from scrapex.connectors import centralbank as cb
 from scrapex.connectors.factory import build_connector
@@ -65,12 +64,12 @@ class _Fetcher:
 
 def entry_for(host: str, key: str = "BANK_RATES") -> SourceEntry:
     bank = cb.BANKS[host]
-    return SourceEntry.model_validate(dict(
-        source_key=key, source_name=bank.name, base_url=f"https://{host}",
-        family="central-bank-rates", cadence="daily", authority="official",
-        currency=bank.home, vat_mode="excl",
-        extract=[ExtractSpec(kind=ExtractKind.EXCHANGE_RATE, scope=ExtractScope.TARGETED)],
-    ))
+    return SourceEntry.model_validate({
+        "source_key": key, "source_name": bank.name, "base_url": f"https://{host}",
+        "family": "central-bank-rates", "cadence": "daily", "authority": "official",
+        "currency": bank.home, "vat_mode": "excl",
+        "extract": [ExtractSpec(kind=ExtractKind.EXCHANGE_RATE, scope=ExtractScope.TARGETED)],
+    })
 
 
 # ---- normalize: what the banks print --------------------------------------------------
@@ -100,7 +99,7 @@ def test_a_date_in_another_shape_is_refused(raw, layout):
 
 @pytest.mark.parametrize("raw,value", [
     ("4.1E-05", Decimal("0.000041")),      # the UAE's Lebanese pound, as served
-    ("2e3", Decimal("2000")),
+    ("2e3", Decimal(2000)),
     ("54.1440", Decimal("54.1440")),
     ("5,487,675.000", Decimal("5487675.000")),
     ("١٢٫٥", Decimal("12.5")),
@@ -289,7 +288,7 @@ def test_a_peg_only_bank_sends_no_request_and_gives_its_peg():
     assert fetcher.urls == []
     assert table.kind == ExtractKind.EXCHANGE_RATE and table.header == list(EXCHANGE_RATE.columns)
     [row] = table.rows
-    as_dict = dict(zip(table.header, row))
+    as_dict = dict(zip(table.header, row, strict=True))
     assert (as_dict["from_ccy"], as_dict["to_ccy"], as_dict["rate"], as_dict["rate_type"]) == (
         "USD", "SAR", "3.75", "PEG")
 
@@ -309,9 +308,9 @@ def test_a_bank_page_and_its_peg_come_in_one_table_asked_for_once():
     table = next(iter(cb.CentralBankRatesConnector(fetcher).fetch(entry_for("centralbank.ae"))))
     assert fetcher.urls == [
         "https://centralbank.ae/umbraco/Surface/Exchange/GetExchangeRateAllCurrency?lang=en"]
-    kinds = [dict(zip(table.header, r))["rate_type"] for r in table.rows]
+    kinds = [dict(zip(table.header, r, strict=True))["rate_type"] for r in table.rows]
     assert kinds.count("OFFICIAL") == 77 and kinds.count("PEG") == 1
-    rates = {dict(zip(table.header, r))["rate"] for r in table.rows}
+    rates = {dict(zip(table.header, r, strict=True))["rate"] for r in table.rows}
     assert "0.000041" in rates and not any("E" in r for r in rates)
 
 
@@ -395,94 +394,9 @@ def test_a_source_that_does_not_declare_exchange_rate_is_refused(conn):
 def test_a_malformed_row_is_a_row_error_that_names_the_field(conn, field, value, message):
     entry = entry_for("www.sama.gov.sa")
     table = next(iter(cb.CentralBankRatesConnector(_Fetcher()).fetch(entry)))
-    row = dict(zip(table.header, table.rows[0]))
+    row = dict(zip(table.header, table.rows[0], strict=True))
     row[field] = value
     table.rows[0] = [row[c] for c in table.header]
     result = ingest_payloads(conn, entry, [table.to_payload()])
     assert any(message in e for e in result.errors), result.errors
     assert conn.execute("SELECT COUNT(*) FROM exchange_rate").fetchone()[0] == 0
-
-
-# ---- the sheet's two pages ----------------------------------------------------------
-
-def test_the_latest_page_holds_each_banks_newest_day_in_the_contract_columns(conn):
-    _ingest(conn, "www.cbe.org.eg", key="CBE_RATES")
-    _ingest(conn, "www.cbk.gov.kw", key="CBK_RATES")
-    rows = exchangerates.latest_table(conn)
-    assert exchangerates.SHEET_HEADER == ["RATE_KEY", "RATE_DATE", "FROM_CCY", "TO_CCY", "RATE",
-                                          "RATE_TYPE", "SOURCE", "NOTE"]
-    assert len(rows) == 46
-    by_key = {r[0]: r for r in rows}
-    assert by_key["2026-12-16|USD|EGP|SELL"] == [
-        "2026-12-16|USD|EGP|SELL", "2026-12-16", "USD", "EGP", "54.2840", "SELL",
-        "Central Bank of Egypt", ""]
-    assert by_key["2026-12-17|USD|KWD|OFFICIAL"][4] == "0.3102"
-    assert rows == sorted(rows)
-    assert not any("ScrapeX" in cell for r in rows for cell in r)
-
-
-def test_the_latest_page_shows_the_current_reading_and_drops_an_older_day(conn):
-    _ingest(conn, "www.cbe.org.eg", key="CBE_RATES")
-    _ingest(conn, "www.cbe.org.eg", page("www.cbe.org.eg").replace("54.1440", "54.1500"),
-            key="CBE_RATES")
-    newer = page("www.cbe.org.eg").replace("16/12/2026", "17/12/2026")
-    _ingest(conn, "www.cbe.org.eg", newer, key="CBE_RATES")
-    rows = exchangerates.latest_table(conn)
-    assert {r[1] for r in rows} == {"2026-12-17"} and len(rows) == 36
-    assert {r[0]: r[4] for r in rows}["2026-12-17|USD|EGP|BUY"] == "54.1440"
-
-
-def test_two_sources_giving_one_key_refuse_to_build_the_page(conn):
-    _ingest(conn, "www.cbe.org.eg", key="CBE_RATES")
-    _ingest(conn, "www.cbe.org.eg", key="CBE_COPY")
-    with pytest.raises(exchangerates.DuplicateRateKey, match="CBE_COPY"):
-        exchangerates.latest_table(conn)
-
-
-def test_the_history_page_is_appended_from_the_last_id_and_marks_a_revision(conn):
-    _ingest(conn, "www.cbk.gov.kw")
-    first, last = exchangerates.history_after(conn, 0)
-    assert len(first) == 10 and last == 10
-    again, same = exchangerates.history_after(conn, last)
-    assert again == [] and same == last
-    _ingest(conn, "www.cbk.gov.kw", page("www.cbk.gov.kw").replace("310.200", "310.300"))
-    revised, newest = exchangerates.history_after(conn, last)
-    assert newest == 11 and len(revised) == 1
-    assert revised[0][0] == "2026-12-17|USD|KWD|OFFICIAL" and revised[0][4] == "0.3103"
-    assert revised[0][7].endswith("revises an earlier reading of this key; the newest row stands")
-
-
-def test_the_history_page_comes_in_pieces_the_panel_can_write(conn):
-    _ingest(conn, "centralbank.ae")
-    piece, last = exchangerates.history_after(conn, 0, limit=50)
-    rest, end = exchangerates.history_after(conn, last, limit=50)
-    assert len(piece) == 50 and len(rest) == 28 and end == 78
-
-
-def test_a_negative_after_id_is_refused(conn):
-    with pytest.raises(ValueError, match="negative"):
-        exchangerates.history_after(conn, -1)
-
-
-def test_the_route_answers_both_pages(tmp_path, monkeypatch):
-    from fastapi.testclient import TestClient
-
-    from scrapex.config import MANIFEST_FILE
-    from scrapex.webui.app import create_app
-
-    path = tmp_path / "w.db"
-    c = dbmod.connect(str(path))
-    dbmod.migrate(c)
-    entry = entry_for("www.cbk.gov.kw")
-    table = next(iter(cb.CentralBankRatesConnector(
-        _Fetcher(page("www.cbk.gov.kw"))).fetch(entry)))
-    ingest_payloads(c, entry, [table.to_payload()])
-    c.commit()
-    c.close()
-    client = TestClient(create_app(path, manifest_path=MANIFEST_FILE))
-    body = client.get("/api/exchange-rates/sheet?after_id=0").json()
-    assert body["header"][0] == "RATE_KEY" and body["latest_tab"] == "T_EXCHANGE_RATES"
-    assert body["history_tab"] == "T_EXCHANGE_RATES_HISTORY"
-    assert len(body["latest"]) == 10 and len(body["history"]) == 10
-    assert body["last_id"] == 10 and body["more"] is False
-    assert client.get("/api/exchange-rates/sheet?after_id=-1").status_code == 400

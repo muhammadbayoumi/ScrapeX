@@ -68,16 +68,16 @@ class Bank:
     name: str
     home: str
     path: str | None
-    parse: Callable[[str, "Bank"], Parsed] | None
+    parse: Callable[[str, Bank], Parsed] | None
     pegs: tuple[Peg, ...] = ()
 
 
 def _rows(html: str) -> list[list[str]]:
     """Every table row of a page as its cells' text, empty rows dropped."""
     out = []
-    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S | re.I):
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.DOTALL | re.IGNORECASE):
         cells = [strip_markup(c).replace("\xa0", " ").strip()
-                 for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S | re.I)]
+                 for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.DOTALL | re.IGNORECASE)]
         if any(cells):
             out.append(cells)
     return out
@@ -217,7 +217,7 @@ _FILS_PER_DINAR = 1000
 
 
 def parse_cbk(html: str, bank: Bank) -> Parsed:
-    found = re.search(r"Updated \| [A-Za-z]{3} (\d{2}\.\d{2}\.\d{4})", _text(html), re.I)
+    found = re.search(r"Updated \| [A-Za-z]{3} (\d{2}\.\d{2}\.\d{4})", _text(html), re.IGNORECASE)
     if not found:
         raise ValueError(f"{bank.name}: the page no longer says 'Updated | <day> dd.mm.yyyy'")
     day = parse_date(found.group(1), "DD.MM.YYYY").isoformat()
