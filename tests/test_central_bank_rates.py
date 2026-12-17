@@ -219,6 +219,20 @@ def test_the_ecb_refuses_a_file_that_is_not_xml():
 
 # ---- shapes that must fail loudly ----------------------------------------------------
 
+@pytest.mark.parametrize("kept,refused", [(4, True), (5, False)])
+def test_a_page_that_shrank_to_a_few_currencies_is_refused(kept, refused):
+    """A bank that served a cut-down page answers 200 with a handful of rows; MIN_ROWS
+    is what tells that from a day's rates. Four currencies fail, five pass."""
+    lines = page("www.ecb.europa.eu").splitlines(keepends=True)
+    rates = [i for i, line in enumerate(lines) if "currency=" in line]
+    html = "".join(line for i, line in enumerate(lines) if i not in rates[kept:])
+    if refused:
+        with pytest.raises(ValueError, match="layout has changed"):
+            parse("www.ecb.europa.eu", html)
+    else:
+        assert len(parse("www.ecb.europa.eu", html)[0]) == kept
+
+
 @pytest.mark.parametrize("host,marker", [
     ("www.cbe.org.eg", "Rates for Date"),
     ("centralbank.ae", "Last updated"),
