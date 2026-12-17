@@ -5,6 +5,7 @@ prove nothing (the GPP lesson). The numbers asserted below are the ones the bank
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
@@ -369,6 +370,19 @@ def test_a_revised_figure_is_a_new_row_and_one_back_to_the_old_value_is_a_third(
         "SELECT rate FROM exchange_rate WHERE from_ccy='USD' AND rate_type='BUY' "
         "ORDER BY exchange_rate_id")]
     assert readings == ["54.1440", "54.1500", "54.1440"]
+
+
+def test_ingest_and_the_schema_name_the_same_rate_types(conn):
+    """The two deciders of RATE_TYPE: the table's CHECK and ingest's row check, which
+    turns a bad kind into a row error instead of a failed transaction. Read from the
+    live schema, so neither can move alone."""
+    from scrapex import ingest
+
+    sql = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'exchange_rate'").fetchone()[0]
+    listed = re.search(r"rate_type IN \(([^)]*)\)", sql)
+    assert listed, sql
+    assert set(re.findall(r"'([A-Z]+)'", listed.group(1))) == ingest._RATE_TYPES
 
 
 def test_the_table_refuses_an_update_and_a_delete(conn):
