@@ -154,6 +154,13 @@ OWED = {
     "unit_basis_provenance": 2129,
     "geo_region": 507,              # no connector emits it: fill or remove is his call
     "original_currency": 507,       # gpp writes it equal to `currency`; ingest never reads it
+    # A central bank's rate: its reader is the exchange-rate sheet the Finance page
+    # writes, which ships with that page's card (his «PRان (موصى)», #2185).
+    "rate_date": 2185,
+    "from_ccy": 2185,
+    "to_ccy": 2185,
+    "rate_type": 2185,
+    "source_url": 2185,
 }
 
 
