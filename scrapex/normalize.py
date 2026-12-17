@@ -114,17 +114,20 @@ def parse_rate(raw: str | None) -> Decimal | None:
 
 
 _UNIT_COUNT = re.compile(r"(\d+)\s+\D+")
+# One unit, in words: a single name ('ليـرة') or a name and «واحد» ('دولار واحد'). A count
+# in words ('مائة ين') is not one, and is refused rather than read as one.
+_ONE_UNIT = re.compile(r"\S+(?: واحد)?")
 
 
 def parse_unit_count(raw: str) -> int:
     """How many units a rate is printed per: 'دولار واحد' -> 1, '100 ين' -> 100.
 
-    Text with no digit names one unit. Text with a digit must be a whole count, a space,
-    then a name; anything else ('1,000 روبل', '100ين', 'ين 100') raises, because reading
-    it as one would store the rate that many times too high.
+    One unit is a single name or a name and «واحد». A count is a whole number, a space,
+    then a name. Anything else ('1,000 روبل', '100ين', 'ين 100', 'مائة ين', '') raises,
+    because reading it as one would store the rate that many times too high.
     """
-    text = fold_digits(raw).strip()
-    if not any(ch.isdigit() for ch in text):
+    text = " ".join(fold_digits(raw).split())
+    if _ONE_UNIT.fullmatch(text) and not any(ch.isdigit() for ch in text):
         return 1
     found = _UNIT_COUNT.fullmatch(text)
     if found is None or int(found.group(1)) == 0:

@@ -439,7 +439,8 @@ def test_a_unit_count_is_read_through_normalize(raw, count):
     assert parse_unit_count(raw) == count
 
 
-@pytest.mark.parametrize("raw", ["1,000 روبل", "100ين", "ين 100", "0 ين", "1.5 ين", "100 ين 2"])
+@pytest.mark.parametrize("raw", ["1,000 روبل", "100ين", "ين 100", "0 ين", "1.5 ين", "100 ين 2",
+                                 "مائة ين", "ألف روبل", ""])
 def test_a_unit_count_it_cannot_read_is_refused_never_taken_as_one(raw):
     with pytest.raises(ValueError, match="unit count"):
         parse_unit_count(raw)
