@@ -7,6 +7,7 @@ silent (Q3); a whole source never dies on one bad row.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -1085,15 +1086,15 @@ def ingest_payloads(conn: sqlite3.Connection, entry: SourceEntry,
             result.errors.append(f"payload source_key {payload.source_key} != {entry.source_key}")
             continue
         if payload.kind not in (ExtractKind.PRODUCT_PRICES, ExtractKind.COMMODITY_PRICE,
-                                ExtractKind.ENRICHMENT):
+                                ExtractKind.ENRICHMENT, ExtractKind.EXCHANGE_RATE):
             result.errors.append(f"kind {payload.kind} not ingestable")
             continue
-        if payload.kind == ExtractKind.ENRICHMENT and not any(
-                spec.kind == ExtractKind.ENRICHMENT for spec in entry.extract):
+        if payload.kind in (ExtractKind.ENRICHMENT, ExtractKind.EXCHANGE_RATE) and not any(
+                spec.kind == payload.kind for spec in entry.extract):
             # The scope guard, same rule as everything else: nothing lands that
             # the manifest did not declare (owner principle: له أساس).
             result.errors.append(
-                f"{entry.source_key} does not declare enrichment; payload refused")
+                f"{entry.source_key} does not declare {payload.kind.value}; payload refused")
             continue
         try:
             view = RowView(spec_for(payload.kind), payload.header)
@@ -1103,6 +1104,8 @@ def ingest_payloads(conn: sqlite3.Connection, entry: SourceEntry,
         row_fn = (_ingest_commodity_row if payload.kind == ExtractKind.COMMODITY_PRICE
                   else partial(_ingest_enrichment_row, stated=stated_details)
                   if payload.kind == ExtractKind.ENRICHMENT
+                  else _ingest_exchange_rate_row
+                  if payload.kind == ExtractKind.EXCHANGE_RATE
                   else _ingest_product_row)
         for i, raw in _older_claims_first(view, payload.rows):
             try:
@@ -1364,6 +1367,49 @@ def _ingest_commodity_row(conn, entry, source_id, run_id, c, observed_at,
     _record_implied_rate(conn, entry, c, result)
     _persist_row(conn, source_id, run_id, _commodity_to_product_row(c), observed_at,
                  result, job_id)
+
+
+_RATE_TYPES = frozenset({"OFFICIAL", "BUY", "SELL", "MID", "PEG"})
+_ISO_CODE = re.compile(r"[A-Z]{3}")
+_ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _ingest_exchange_rate_row(conn, entry, source_id, run_id, x, observed_at,
+                              result: IngestResult, job_id: int | None = None) -> None:
+    """One central-bank figure into `exchange_rate`, append-only (migration 0029).
+
+    A figure equal to the newest one stored for the same (source, date, pair, kind) adds
+    nothing and counts as a duplicate, so the daily re-read of an unchanged table writes
+    no rows. A different figure is a new row: the bank revised it, and the earlier
+    reading stays. Every field is checked here as well as by the table's CHECKs, so a
+    malformed row is a row error that names the field, not an IntegrityError.
+    """
+    del source_id, observed_at, job_id  # not part of this table's identity
+    day, frm, to = x["rate_date"].strip(), x["from_ccy"].strip(), x["to_ccy"].strip()
+    kind, rate = x["rate_type"].strip(), x["rate"].strip()
+    if not _ISO_DAY.fullmatch(day):
+        raise ValueError(f"rate_date {day!r} is not YYYY-MM-DD")
+    if not (_ISO_CODE.fullmatch(frm) and _ISO_CODE.fullmatch(to)) or frm == to:
+        raise ValueError(f"{frm!r}->{to!r} is not a pair of two currency codes")
+    if kind not in _RATE_TYPES:
+        raise ValueError(f"rate_type {kind!r} is not one of {sorted(_RATE_TYPES)}")
+    value = Decimal(rate)
+    if not value.is_finite() or value <= 0:
+        raise ValueError(f"rate {rate!r} is not a positive number")
+    newest = conn.execute(
+        "SELECT rate FROM exchange_rate WHERE source_key = ? AND rate_date = ? "
+        "AND from_ccy = ? AND to_ccy = ? AND rate_type = ? "
+        "ORDER BY exchange_rate_id DESC LIMIT 1",
+        (entry.source_key, day, frm, to, kind)).fetchone()
+    if newest is not None and Decimal(newest[0]) == value:
+        result.duplicates += 1
+        return
+    conn.execute(
+        "INSERT INTO exchange_rate (source_key, rate_date, from_ccy, to_ccy, rate, rate_type, "
+        "source_name, note, source_url, run_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (entry.source_key, day, frm, to, rate, kind, x["source_name"].strip(),
+         x.get("note", "").strip(), x.get("source_url", "").strip(), run_id))
+    result.observations += 1
 
 
 def _record_implied_rate(conn, entry, c: dict, result: IngestResult) -> None:

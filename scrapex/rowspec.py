@@ -338,10 +338,30 @@ COMMODITY_PRICE = RowSpec(
                         "material_label"}),
 )
 
+# ---- exchange_rate: a central bank's published rates (#2185) -----------------
+# One row is one figure: on rate_date, 1 from_ccy = rate to_ccy, of the kind rate_type,
+# as source_name published it. The kinds are the owner's (#2185): OFFICIAL, BUY, SELL,
+# MID (only a mid the bank prints) and PEG. Lands in `exchange_rate` (migration 0029).
+EXCHANGE_RATE = RowSpec(
+    kind=ExtractKind.EXCHANGE_RATE,
+    columns=(
+        "rate_date",     # 'YYYY-MM-DD', the date the bank states for the figure
+        "from_ccy",      # ISO 4217
+        "to_ccy",        # ISO 4217, usually the bank's own currency
+        "rate",          # a plain decimal: 1 from_ccy = rate to_ccy
+        "rate_type",     # OFFICIAL | BUY | SELL | MID | PEG
+        "source_name",   # the bank, in its own English name
+        "note",          # what the reader needs to trust it; blank when nothing
+        "source_url",    # the page the figure was read from
+    ),
+    required=frozenset({"rate_date", "from_ccy", "to_ccy", "rate", "rate_type",
+                        "source_name"}),
+)
+
 # Every spec there is, in one name. The header baseline (contracts/header-
 # baseline.json) is built from this, so a spec that exists but is not listed
 # here is a spec whose columns nothing guards against a silent rename.
-ALL_SPECS = (PRODUCT_PRICES, COMMODITY_PRICE, ENRICHMENT)
+ALL_SPECS = (PRODUCT_PRICES, COMMODITY_PRICE, ENRICHMENT, EXCHANGE_RATE)
 
 _BY_KIND = {spec.kind: spec for spec in ALL_SPECS}
 

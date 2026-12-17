@@ -1141,3 +1141,217 @@ sources:
       CMO-Historical-Data-Monthly.xlsx on thedocs.worldbank.org. Each value is a month's
       average of a named international market, stored as wholesale. Study: #1912. A part
       of the one source worldbank.org; how its parts register is #1872.
+
+  # ---- Central-bank exchange rates (#2185) --------------------------------------------
+  # One domain is one source. Each writes `exchange_rate` (migration 0029), never a price
+  # table. Off until he says otherwise; robots is set to obey until he chooses (#2185).
+
+  - source_key: CBE_RATES
+    source_name_ar: البنك المركزي المصري
+    source_name: Central Bank of Egypt
+    base_url: https://www.cbe.org.eg
+    family: central-bank-rates
+    default_language: en
+    cadence: daily
+    authority: official
+    active: false
+    currency: EGP
+    default_region: "EG"
+    vat_mode: excl
+    robots: obey
+    crawl_pace_s: 2.5
+    extract:
+      - kind: exchange_rate
+        scope: targeted
+    min_expected_rows: 30
+    notes: >-
+      Buy and sell for 18 currencies, EGP per unit; the yen per 100. Study: #2185.
+
+  - source_key: CBUAE_RATES
+    source_name_ar: مصرف الإمارات العربية المتحدة المركزي
+    source_name: Central Bank of the UAE
+    base_url: https://centralbank.ae
+    family: central-bank-rates
+    default_language: en
+    cadence: daily
+    authority: official
+    active: false
+    currency: AED
+    default_region: "AE"
+    vat_mode: excl
+    robots: obey
+    crawl_pace_s: 2.5
+    extract:
+      - kind: exchange_rate
+        scope: targeted
+    min_expected_rows: 60
+    notes: >-
+      One rate for 77 currencies, AED per unit, published for VAT-related obligations; the table is the fragment the page itself fetches. Also emits the dirham's USD peg. Study: #2185.
+
+  - source_key: CBK_RATES
+    source_name_ar: بنك الكويت المركزي
+    source_name: Central Bank of Kuwait
+    base_url: https://www.cbk.gov.kw
+    family: central-bank-rates
+    default_language: en
+    cadence: daily
+    authority: official
+    active: false
+    currency: KWD
+    default_region: "KW"
+    vat_mode: excl
+    robots: obey
+    crawl_pace_s: 2.5
+    extract:
+      - kind: exchange_rate
+        scope: targeted
+    min_expected_rows: 8
+    notes: >-
+      One rate for 10 currencies, in fils per unit (divided by 1,000). Study: #2185.
+
+  - source_key: CBL_RATES
+    source_name_ar: مصرف ليبيا المركزي
+    source_name: Central Bank of Libya
+    base_url: https://cbl.gov.ly
+    family: central-bank-rates
+    default_language: en
+    cadence: daily
+    authority: official
+    active: false
+    currency: LYD
+    default_region: "LY"
+    vat_mode: excl
+    robots: obey
+    crawl_pace_s: 2.5
+    extract:
+      - kind: exchange_rate
+        scope: targeted
+    min_expected_rows: 45
+    notes: >-
+      Mid, sell and buy for 20 currencies, each row dated, per a stated unit (1, 10 or 100). Study: #2185.
+
+  - source_key: CBI_RATES
+    source_name_ar: البنك المركزي العراقي
+    source_name: Central Bank of Iraq
+    base_url: https://cbi.iq
+    family: central-bank-rates
+    default_language: en
+    cadence: daily
+    authority: official
+    active: false
+    currency: IQD
+    default_region: "IQ"
+    vat_mode: excl
+    robots: obey
+    crawl_pace_s: 2.5
+    extract:
+      - kind: exchange_rate
+        scope: targeted
+    min_expected_rows: 15
+    notes: >-
+      One rate for 19 currencies on the homepage, ISO codes, no date printed (dated the day read); gold is skipped, SDR stored as XDR. Study: #2185.
+
+  - source_key: CBB_RATES
+    source_name_ar: مصرف البحرين المركزي
+    source_name: Central Bank of Bahrain
+    base_url: https://www.cbb.gov.bh
+    family: central-bank-rates
+    default_language: en
+    cadence: daily
+    authority: official
+    active: false
+    currency: BHD
+    default_region: "BH"
+    vat_mode: excl
+    robots: obey
+    crawl_pace_s: 2.5
+    extract:
+      - kind: exchange_rate
+        scope: targeted
+    min_expected_rows: 25
+    notes: >-
+      One indicative rate for 33 currencies, ISO codes. Also emits the dinar's USD peg (Decree 48/2001). Study: #2185.
+
+  - source_key: ECB_RATES
+    source_name_ar: البنك المركزي الأوروبي
+    source_name: European Central Bank
+    base_url: https://www.ecb.europa.eu
+    family: central-bank-rates
+    default_language: en
+    cadence: daily
+    authority: official
+    active: false
+    currency: EUR
+    default_region: "*"
+    vat_mode: excl
+    robots: obey
+    crawl_pace_s: 5
+    extract:
+      - kind: exchange_rate
+        scope: targeted
+    min_expected_rows: 25
+    notes: >-
+      The euro reference rates, XML, about 30 currencies; the euro is the FROM side. robots.txt asks Crawl-delay: 5. Study: #2185.
+
+  - source_key: SAMA_RATES
+    source_name_ar: البنك المركزي السعودي
+    source_name: Saudi Central Bank
+    base_url: https://www.sama.gov.sa
+    family: central-bank-rates
+    default_language: en
+    cadence: daily
+    authority: official
+    active: false
+    currency: SAR
+    default_region: "SA"
+    vat_mode: excl
+    robots: obey
+    crawl_pace_s: 2.5
+    extract:
+      - kind: exchange_rate
+        scope: targeted
+    min_expected_rows: 1
+    notes: >-
+      PEG row only: SAMA publishes its table through a form, one currency per post (not built). Study: #2185.
+
+  - source_key: QCB_RATES
+    source_name_ar: مصرف قطر المركزي
+    source_name: Qatar Central Bank
+    base_url: https://www.qcb.gov.qa
+    family: central-bank-rates
+    default_language: en
+    cadence: daily
+    authority: official
+    active: false
+    currency: QAR
+    default_region: "QA"
+    vat_mode: excl
+    robots: obey
+    crawl_pace_s: 2.5
+    extract:
+      - kind: exchange_rate
+        scope: targeted
+    min_expected_rows: 1
+    notes: >-
+      PEG row only: the site serves an incomplete TLS chain the engine refuses. Study: #2185.
+
+  - source_key: CBO_RATES
+    source_name_ar: البنك المركزي العماني
+    source_name: Central Bank of Oman
+    base_url: https://cbo.gov.om
+    family: central-bank-rates
+    default_language: en
+    cadence: daily
+    authority: official
+    active: false
+    currency: OMR
+    default_region: "OM"
+    vat_mode: excl
+    robots: obey
+    crawl_pace_s: 2.5
+    extract:
+      - kind: exchange_rate
+        scope: targeted
+    min_expected_rows: 1
+    notes: >-
+      PEG row only: the site serves an incomplete TLS chain the engine refuses. Study: #2185.

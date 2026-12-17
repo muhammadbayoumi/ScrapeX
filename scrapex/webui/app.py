@@ -40,6 +40,7 @@ from .. import (
     datasetjob,
     directories,
     directoryjob,
+    exchangerates,
     interpreter,
     lightfile,
     localinbox,
@@ -4281,6 +4282,34 @@ def create_app(
                 "no bundle has been built yet — POST /api/bundle first"))
         return FileResponse(
             archive, media_type="application/zip", filename=archive.name)
+
+    @app.get("/api/exchange-rates/sheet")
+    def api_exchange_rate_sheet(after_id: int = 0):
+        """The two pages of the exchange-rate sheet the panel writes (#2185).
+
+        `latest` replaces T_EXCHANGE_RATES whole; `history` is appended to
+        T_EXCHANGE_RATES_HISTORY, and `last_id` is what the panel sends as `after_id`
+        next time. `more` says another answer is waiting past this one's page.
+        """
+        conn = read_conn()
+        try:
+            try:
+                latest = exchangerates.latest_table(conn)
+                history, last_id = exchangerates.history_after(conn, after_id)
+            except ValueError as exc:  # DuplicateRateKey, or a negative after_id
+                raise HTTPException(status_code=409 if isinstance(
+                    exc, exchangerates.DuplicateRateKey) else 400, detail=str(exc)) from None
+        finally:
+            conn.close()
+        return {
+            "header": exchangerates.SHEET_HEADER,
+            "latest_tab": exchangerates.LATEST_TAB,
+            "history_tab": exchangerates.HISTORY_TAB,
+            "latest": latest,
+            "history": history,
+            "last_id": last_id,
+            "more": len(history) >= exchangerates.HISTORY_PAGE_ROWS,
+        }
 
     @app.get("/api/export/{source_key}")
     def api_export_rows(source_key: str):

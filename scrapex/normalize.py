@@ -90,6 +90,29 @@ def parse_money(raw: str | None) -> Decimal | None:
         raise ValueError(f"unparseable price string {raw!r} -> {text!r}") from exc
 
 
+# A plain decimal in scientific notation, the only shape `parse_money` does not read: the
+# Central Bank of the UAE serves the Lebanese pound as "4.1E-05" (#2185).
+_SCIENTIFIC = re.compile(r"\d+(?:\.\d+)?[eE][+-]?\d+")
+_BROKEN_EXPONENT = re.compile(r"\d[eE]|[eE][+-]?\d")
+
+
+def parse_rate(raw: str | None) -> Decimal | None:
+    """An exchange rate as a bank prints it -> a Decimal, or None when absent.
+
+    Everything `parse_money` reads ('54.1440', '5,487,675.000', '١٢٫٥'), plus scientific
+    notation ('4.1E-05' -> 0.000041), which a price never uses and a rate table does.
+    Raises ValueError on text that is neither, like `parse_money`.
+    """
+    text = fold_digits(raw).strip() if raw is not None else ""
+    if _SCIENTIFIC.fullmatch(text):
+        return Decimal(text)
+    # 'E-05' or '4.1E' is a broken exponent, not a price with a stray letter: parse_money
+    # would read the digits around it and return a number nobody printed.
+    if _BROKEN_EXPONENT.search(text):
+        raise ValueError(f"unparseable rate {raw!r}: an exponent with no number on one side")
+    return parse_money(raw)
+
+
 # 'EGP 292182.000': an ISO 4217-shaped code, then the amount. STEP's award texts
 # state a contract's own currency only this way (#1647 §5.2).
 _CODED_AMOUNT = re.compile(r"(?P<code>[A-Z]{3})\s+(?P<amount>[0-9][0-9.,]*)")
@@ -145,6 +168,19 @@ _DATE_LAYOUTS = {
     "YYYY-MM-DD 00:00:00.0": re.compile(r"(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2}) 00:00:00\.0"),
     # STEP's award texts, which print the layout beside the value themselves
     "YYYY/MM/DD": re.compile(r"(?P<y>\d{4})/(?P<m>\d{2})/(?P<d>\d{2})"),
+    # Central-bank rate pages (#2185). The Central Bank of Egypt: "16/12/2026".
+    "DD/MM/YYYY": re.compile(r"(?P<d>\d{2})/(?P<m>\d{2})/(?P<y>\d{4})"),
+    # The Central Bank of Kuwait: "17.12.2026".
+    "DD.MM.YYYY": re.compile(r"(?P<d>\d{2})\.(?P<m>\d{2})\.(?P<y>\d{4})"),
+    # The Central Bank of Libya and the ECB: "2026-12-17".
+    "YYYY-MM-DD": re.compile(r"(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})"),
+    # The Central Bank of Bahrain: "15 Dec 2026".
+    "D Mon YYYY": re.compile(r"(?P<d>\d{1,2}) (?P<mon>[A-Za-z]{3}) (?P<y>\d{4})"),
+    # The Central Bank of the UAE: "16 December 2026". Only the twelve real names, so a
+    # misspelt month is refused rather than read by its first three letters.
+    "D Month YYYY": re.compile(
+        r"(?P<d>\d{1,2}) (?P<mon>(?i:January|February|March|April|May|June|July|August"
+        r"|September|October|November|December)) (?P<y>\d{4})"),
 }
 
 
@@ -168,7 +204,9 @@ def parse_date(raw: str | None, layout: str) -> date | None:
     if not found:
         raise ValueError(f"date {raw!r} is not in the layout {layout!r}")
     parts = found.groupdict()
-    month = _MONTHS.get(parts["mon"].upper()) if "mon" in parts else int(parts["m"])
+    # A full month name is read by its first three letters; the layout's own pattern has
+    # already refused anything that is not one of the twelve.
+    month = _MONTHS.get(parts["mon"][:3].upper()) if "mon" in parts else int(parts["m"])
     if month is None:
         raise ValueError(f"date {raw!r} names no month")
     try:
