@@ -3417,6 +3417,20 @@
     display: none;
   }
   .finance-message { min-height: 1.25rem; }
+  /* MOCK-UP (#2186): the exchange-rate sheet card's body, built of the page's parts. */
+  .fx-sheet-body {
+    display: grid;
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+  }
+  .fx-sheet-body:not(:has(> :not(.hidden))) { display: none; }
+  .fx-sheet-body > #fx-sheet-create { justify-self: start; }
+  .fx-sheet-body > .finance-source-link { margin-top: 0; }
+  .fx-sheet-link { display: grid; gap: var(--sp-1); min-width: 0; }
+  .fx-sheet-link > label { color: var(--text); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
+  .fx-sheet-hint { margin: 0; color: var(--muted); font-size: var(--fs-2xs); line-height: 1.4; }
+  .fx-sheet-note { margin: 0; }
+  .fx-sheet-auto-row { border-top: 1px solid var(--line); }
 
   @media (max-width: 430px) {
     .finance-rate-state { align-items: flex-start; flex-direction: column; }
