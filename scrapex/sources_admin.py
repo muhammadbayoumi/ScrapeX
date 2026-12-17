@@ -50,6 +50,8 @@ _KEYED_TABLES = (
     "source_attribute_promotion",
     "job_log_entry",
     "currency_rate",
+    # A central bank's rates (#2185): the source IS the bank, so its rows go with it.
+    "exchange_rate",
 )
 
 

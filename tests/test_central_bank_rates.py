@@ -366,6 +366,14 @@ def test_the_table_refuses_an_update_and_a_delete(conn):
         conn.execute("DELETE FROM exchange_rate")
 
 
+def test_a_renamed_source_carries_its_rates(conn):
+    from scrapex.sources_admin import rename_source
+    _ingest(conn, "www.cbk.gov.kw", key="CBK_RATES")
+    rename_source(conn, "CBK_RATES", "KUWAIT_RATES")
+    keys = {r[0] for r in conn.execute("SELECT DISTINCT source_key FROM exchange_rate")}
+    assert keys == {"KUWAIT_RATES"}
+
+
 def test_a_source_that_does_not_declare_exchange_rate_is_refused(conn):
     entry = entry_for("www.cbk.gov.kw").model_copy(update={"extract": [
         ExtractSpec(kind=ExtractKind.COMMODITY_PRICE, scope=ExtractScope.TARGETED)]})

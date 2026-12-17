@@ -47,8 +47,11 @@ CREATE TABLE exchange_rate (
 CREATE INDEX exchange_rate_reading_idx
     ON exchange_rate (source_key, rate_date, from_ccy, to_ccy, rate_type, recorded_at);
 
+-- Every column but source_key: a source renamed through `sources_admin.rename_source`
+-- carries its rates with it, and nothing else about a stored figure can change.
 CREATE TRIGGER trg_exchange_rate_append_only_update
-BEFORE UPDATE ON exchange_rate
+BEFORE UPDATE OF exchange_rate_id, rate_date, from_ccy, to_ccy, rate, rate_type, source_name,
+                 note, source_url, run_id, recorded_at ON exchange_rate
 BEGIN
     SELECT RAISE(ABORT, 'exchange_rate is append-only: a revised rate is a new row');
 END;
