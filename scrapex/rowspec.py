@@ -340,8 +340,7 @@ COMMODITY_PRICE = RowSpec(
 
 # ---- exchange_rate: a central bank's published rates (#2185) -----------------
 # One row is one figure: on rate_date, 1 from_ccy = rate to_ccy, of the kind rate_type,
-# as source_name published it. The kinds are the session's choice under his «الافضل الاكثر
-# استدامة» (#2185), put to him to confirm: OFFICIAL, BUY, SELL,
+# as source_name published it. The kinds are his, «أعتمد الخمسة (موصى)» (#2185): OFFICIAL, BUY, SELL,
 # MID (only a mid the bank prints) and PEG. Lands in `exchange_rate` (migration 0029).
 EXCHANGE_RATE = RowSpec(
     kind=ExtractKind.EXCHANGE_RATE,
