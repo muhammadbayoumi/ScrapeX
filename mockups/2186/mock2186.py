@@ -20,73 +20,102 @@ TSV = ("https://docs.google.com/spreadsheets/d/1kQ3vR8sT0uW2xY4zA6bC8dE0fG2hI4jK
 PUBLISH_STEP = ("Google did not publish the sheet, so the add-in cannot read it yet. "
                 "Open the sheet, choose File › Share › Publish to web, pick "
                 "T_EXCHANGE_RATES and Tab-separated values (.tsv), and paste the link "
-                "it gives you in the add-in's config sheet.")
+                "it gives you in the add-in's config sheet. Update now checks again.")
+NEW_LINK = ("This is a new sheet, so its link is new. Copy it and replace the old link "
+            "in the add-in's config sheet.")
+OTHER_ACCOUNT = ("Switch to owner@example.com from the Account button to update it. "
+                 "Creating a sheet here would put a second one in this account.")
 
-WRITTEN = dict(tone="positive", title="Up to date", detail="Written 12 minutes ago",
-               facts=("538 rows", "269 rows", "10"), update=True, sheet=True, link=TSV,
-               auto=True)
+WRITTEN = dict(tone="positive", title="Up to date", detail="Checked 5 minutes ago",
+               facts=("538 rows", "269 rows · 10 banks", "17 Dec, 09:02"), update=True,
+               sheet=True, link=TSV, auto=True)
 
-# marker -> state. Each: tone, title, detail, facts (None hides), create (None hides,
-# "on", "off", "busy"), update (None hides, True, False), sheet link, tsv, publish note,
-# auto switch (None hides).
+# Each: tone, title, detail, facts (None hides), create/restore (None hides, "on", "off",
+# "busy"), update (None hides, True, False, "busy"), sheet, link, note, auto.
 STATES = {
     "01-not-signed-in": dict(tone="neutral", title="Not signed in to Google",
                              detail="Sign in from the Account button", create="off",
                              signed_in=False),
-    "02-engine-down": dict(WRITTEN, tone="error", title="The engine is not running",
-                           detail="Start it from Engines", update=False, engine_up=False),
-    "03-no-rates-yet": dict(tone="neutral", title="No central-bank rates collected yet",
+    "02-signed-out-sheet-made": dict(WRITTEN, tone="neutral",
+                                     title="Not signed in to Google",
+                                     detail="Sign in to update the sheet", update=False,
+                                     signed_in=False),
+    "03-engine-down-no-sheet": dict(tone="error", title="The engine is not running",
+                                    detail="Start it from Engines", create="off",
+                                    engine_up=False),
+    "04-engine-down-sheet-made": dict(WRITTEN, tone="error",
+                                      title="The engine is not running",
+                                      detail="Start it from Engines", update=False,
+                                      engine_up=False),
+    "05-no-rates-yet": dict(tone="neutral", title="No central-bank rates collected yet",
                             detail="Run the central-bank sources from Run", create="off"),
-    "04-not-created": dict(tone="neutral", title="538 rates from 10 banks are ready",
+    "06-not-created": dict(tone="neutral", title="538 rates from 10 banks are ready",
                            detail="16–17 Dec 2026", create="on"),
-    "05-creating": dict(tone="loading", title="Creating the sheet in your Drive",
-                        detail="Please wait", create="busy"),
-    "06-writing-more": dict(WRITTEN, tone="loading",
-                            title="Writing the history: 20,000 of 24,210 rows",
-                            detail="Please wait", facts=("20,000 rows", "269 rows", "10"),
-                            update="busy", link=None),
-    "07-written-auto-on": dict(WRITTEN),
-    "08-written-auto-off": dict(WRITTEN, auto=False),
-    "09-google-refused": dict(WRITTEN, tone="error",
-                              title="Google refused the write (429): Quota exceeded. "
-                                    "Try again in a minute.",
-                              detail="Written 2 hours ago"),
-    "10-sheet-deleted": dict(tone="error", title="The sheet is no longer in your Drive",
-                             detail="Create it again to go on", create="on"),
-    "11-publish-not-possible": dict(WRITTEN, link=None, publish=PUBLISH_STEP),
-    "12-copied": dict(WRITTEN, copied=True),
+    "07-creating": dict(tone="loading", title="Creating the sheet",
+                        detail="In your Google Drive", create="busy"),
+    "08-writing-more": dict(WRITTEN, tone="loading", title="Writing the history",
+                            detail="20,000 of 24,210 rows", update="busy", link=None,
+                            facts=("20,000 rows", "269 rows · 10 banks", "Writing")),
+    "09-written-auto-on": dict(WRITTEN),
+    "10-written-auto-off": dict(WRITTEN, detail="Checked 3 hours ago", auto=False),
+    "11-updating": dict(WRITTEN, tone="loading", title="Updating the sheet",
+                        detail="269 new rows", update="busy"),
+    "12-google-429": dict(WRITTEN, tone="error", title="Google returned 429: quota exceeded",
+                          detail="The next hourly check tries again"),
+    "13-google-403": dict(WRITTEN, tone="error", title="Google refused access",
+                          detail="403 while writing T_EXCHANGE_RATES"),
+    "14-background-failed": dict(WRITTEN, tone="error",
+                                 title="The last automatic update failed",
+                                 detail="03:00 · the engine was not running"),
+    "15-in-trash": dict(tone="error", title="The sheet is in your Drive's trash",
+                        detail="Restore it to keep its link", restore="on",
+                        facts=None, sheet=False, link=None, auto=None),
+    "16-not-found": dict(tone="error", title="Google cannot find the sheet",
+                         detail="It was deleted, or ScrapeX's access to it was removed",
+                         create="on"),
+    "17-recreated": dict(WRITTEN, note=NEW_LINK),
+    "18-other-account": dict(tone="error", title="Signed in as other@example.com",
+                             detail="The sheet belongs to owner@example.com",
+                             note=OTHER_ACCOUNT),
+    "19-publish-not-possible": dict(WRITTEN, link=None, note=PUBLISH_STEP),
+    "20-copied": dict(WRITTEN, copy="Link copied."),
+    "21-copy-refused": dict(WRITTEN, copy="Could not copy. Select the link and press Ctrl+C."),
 }
 
 APPLY = """(s) => {
   const $ = (id) => document.getElementById(id);
   const show = (id, on) => $(id).classList.toggle('hidden', !on);
   const st = $('fx-sheet-state');
-  st.dataset.tone = s.tone; st.setAttribute('aria-busy', String(s.tone === 'loading'));
+  st.dataset.tone = s.tone;
   $('fx-sheet-state-title').textContent = s.title;
   $('fx-sheet-state-detail').textContent = s.detail;
   show('fx-sheet-facts', !!s.facts);
   if (s.facts) { $('fx-sheet-history').textContent = s.facts[0];
                  $('fx-sheet-latest').textContent = s.facts[1];
-                 $('fx-sheet-banks').textContent = s.facts[2]; }
-  show('fx-sheet-create', !!s.create);
-  const c = $('fx-sheet-create');
-  c.disabled = s.create === 'off';
-  if (s.create === 'busy') { c.setAttribute('aria-disabled', 'true'); c.textContent = 'Creating…'; }
+                 $('fx-sheet-written').textContent = s.facts[2]; }
+  for (const [key, id, busy] of [['create', 'fx-sheet-create', 'Creating…'],
+                                 ['restore', 'fx-sheet-restore', 'Restoring…']]) {
+    show(id, !!s[key]);
+    const b = $(id);
+    b.disabled = s[key] === 'off';
+    if (s[key] === 'busy') { b.setAttribute('aria-disabled', 'true'); b.textContent = busy; }
+  }
   show('fx-sheet-update', s.update !== undefined && s.update !== null);
   const u = $('fx-sheet-update');
   u.disabled = s.update === false;
   if (s.update === 'busy') { u.setAttribute('aria-disabled', 'true');
-                             u.querySelector('span').textContent = 'Writing…'; }
+                             u.querySelector('span').textContent = 'Updating…'; }
   show('fx-sheet-open', !!s.sheet);
   show('fx-sheet-link', !!s.link);
   if (s.link) $('fx-sheet-tsv').value = s.link;
-  if (s.copied) { $('fx-sheet-copy').querySelector('span').textContent = 'Copied';
-                  $('fx-sheet-link-hint').textContent = "Copied. Paste it in the add-in's config sheet."; }
-  show('fx-sheet-publish-step', !!s.publish);
-  if (s.publish) $('fx-sheet-publish-text').textContent = s.publish;
+  if (s.copy) { $('fx-sheet-copy-result').textContent = s.copy;
+                if (s.copy === 'Link copied.')
+                  $('fx-sheet-copy').querySelector('span').textContent = 'Copied'; }
+  show('fx-sheet-publish-step', !!s.note);
+  if (s.note) $('fx-sheet-publish-text').textContent = s.note;
   const row = document.querySelector('.fx-sheet-auto-row');
   row.classList.toggle('hidden', s.auto === undefined || s.auto === null);
-  $('fx-sheet-auto').checked = !!s.auto;
+  $('fx-sheet-auto').checked = s.auto !== false && !!s.auto;
 }"""
 
 WIDTHS = (320, 400, 480)
@@ -170,7 +199,7 @@ def main():
             box = page.evaluate("""() => { const r = document.getElementById('fx-sheet-auto')
                 .getBoundingClientRect(); return [r.top, r.bottom, innerHeight]; }""")
             print("height-320", scheme, "switch box", box)
-            page.screenshot(path=str(OUT / f"13-height-320-{scheme}.png"))
+            page.screenshot(path=str(OUT / f"22-height-320-{scheme}.png"))
             page.close()
         browser.close()
 
