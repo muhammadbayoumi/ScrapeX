@@ -309,7 +309,10 @@ def parse_cbi(html: str, bank: Bank) -> Parsed:
         raise ValueError(f"{bank.name}: the homepage no longer carries the currency tab")
     # The tab's one table, and nothing after it: later tables on the homepage carry
     # other figures (the dollar sold to banks) in the same three-cell shape.
-    table = re.search(r"<table\b.*?</table>", html[start:], re.DOTALL | re.IGNORECASE)
+    # The tab ends where the next tab begins; a table past that is another tab's.
+    end = html.find('id="tab-', start + 1)
+    tab = html[start:] if end < 0 else html[start:end]
+    table = re.search(r"<table\b.*?</table>", tab, re.DOTALL | re.IGNORECASE)
     if table is None:
         raise ValueError(f"{bank.name}: the currency tab no longer holds a table")
     # The page prints no date: the figure is the one standing on the bank's day it was read.

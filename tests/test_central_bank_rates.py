@@ -473,12 +473,14 @@ def test_iraq_reads_only_its_currency_table():
     assert find(quotes, "USD", "IQD", "OFFICIAL").rate == Decimal("1510.000")
 
 
-def test_iraq_refuses_a_currency_tab_with_no_table():
+def test_iraq_refuses_a_currency_tab_with_no_table_even_when_a_later_tab_has_one():
     html = page("cbi.iq")
     tab = html.index('id="tab-currency"')
+    emptied = html[:tab] + html[tab:].replace("<table", "<div", 1).replace("</table>", "</div>", 1)
+    later = ('<div id="tab-gold"><table><tr><td>Gold</td><td>USD</td><td>1.000</td></tr>'
+             "<tr><td>Euro</td><td>EUR</td><td>1.000</td></tr></table></div>")
     with pytest.raises(ValueError, match="no longer holds a table"):
-        parse("cbi.iq", html[:tab] + html[tab:].replace("<table", "<div", 1).replace(
-            "</table>", "</div>", 1))
+        parse("cbi.iq", emptied + later)
 
 
 def test_the_uae_refuses_a_rate_column_it_does_not_know():
