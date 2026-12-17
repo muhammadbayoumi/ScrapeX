@@ -1154,11 +1154,13 @@ sources:
     default_language: en
     cadence: daily
     authority: official
-    active: false
+    active: true
     currency: EGP
     default_region: "EG"
     vat_mode: excl
-    robots: obey
+    # His word on #2185, 2026-12-17: «فعّل + يومى + تجاهل robots».
+    robots: custom
+    robots_custom: {enforce_disallow: false, crawl_delay_s: null}
     crawl_pace_s: 2.5
     extract:
       - kind: exchange_rate
@@ -1175,11 +1177,13 @@ sources:
     default_language: en
     cadence: daily
     authority: official
-    active: false
+    active: true
     currency: AED
     default_region: "AE"
     vat_mode: excl
-    robots: obey
+    # His word on #2185, 2026-12-17: «فعّل + يومى + تجاهل robots».
+    robots: custom
+    robots_custom: {enforce_disallow: false, crawl_delay_s: null}
     crawl_pace_s: 2.5
     extract:
       - kind: exchange_rate
@@ -1196,11 +1200,13 @@ sources:
     default_language: en
     cadence: daily
     authority: official
-    active: false
+    active: true
     currency: KWD
     default_region: "KW"
     vat_mode: excl
-    robots: obey
+    # His word on #2185, 2026-12-17: «فعّل + يومى + تجاهل robots».
+    robots: custom
+    robots_custom: {enforce_disallow: false, crawl_delay_s: null}
     crawl_pace_s: 2.5
     extract:
       - kind: exchange_rate
@@ -1217,11 +1223,13 @@ sources:
     default_language: en
     cadence: daily
     authority: official
-    active: false
+    active: true
     currency: LYD
     default_region: "LY"
     vat_mode: excl
-    robots: obey
+    # His word on #2185, 2026-12-17: «فعّل + يومى + تجاهل robots».
+    robots: custom
+    robots_custom: {enforce_disallow: false, crawl_delay_s: null}
     crawl_pace_s: 2.5
     extract:
       - kind: exchange_rate
@@ -1238,11 +1246,13 @@ sources:
     default_language: en
     cadence: daily
     authority: official
-    active: false
+    active: true
     currency: IQD
     default_region: "IQ"
     vat_mode: excl
-    robots: obey
+    # His word on #2185, 2026-12-17: «فعّل + يومى + تجاهل robots».
+    robots: custom
+    robots_custom: {enforce_disallow: false, crawl_delay_s: null}
     crawl_pace_s: 2.5
     extract:
       - kind: exchange_rate
@@ -1259,11 +1269,13 @@ sources:
     default_language: en
     cadence: daily
     authority: official
-    active: false
+    active: true
     currency: BHD
     default_region: "BH"
     vat_mode: excl
-    robots: obey
+    # His word on #2185, 2026-12-17: «فعّل + يومى + تجاهل robots».
+    robots: custom
+    robots_custom: {enforce_disallow: false, crawl_delay_s: null}
     crawl_pace_s: 2.5
     extract:
       - kind: exchange_rate
@@ -1280,11 +1292,13 @@ sources:
     default_language: en
     cadence: daily
     authority: official
-    active: false
+    active: true
     currency: EUR
     default_region: "*"
     vat_mode: excl
-    robots: obey
+    # His word on #2185, 2026-12-17: «فعّل + يومى + تجاهل robots».
+    robots: custom
+    robots_custom: {enforce_disallow: false, crawl_delay_s: null}
     crawl_pace_s: 5
     extract:
       - kind: exchange_rate
@@ -1301,11 +1315,13 @@ sources:
     default_language: en
     cadence: daily
     authority: official
-    active: false
+    active: true
     currency: SAR
     default_region: "SA"
     vat_mode: excl
-    robots: obey
+    # His word on #2185, 2026-12-17: «فعّل + يومى + تجاهل robots».
+    robots: custom
+    robots_custom: {enforce_disallow: false, crawl_delay_s: null}
     crawl_pace_s: 2.5
     extract:
       - kind: exchange_rate
@@ -1322,11 +1338,13 @@ sources:
     default_language: en
     cadence: daily
     authority: official
-    active: false
+    active: true
     currency: QAR
     default_region: "QA"
     vat_mode: excl
-    robots: obey
+    # His word on #2185, 2026-12-17: «فعّل + يومى + تجاهل robots».
+    robots: custom
+    robots_custom: {enforce_disallow: false, crawl_delay_s: null}
     crawl_pace_s: 2.5
     extract:
       - kind: exchange_rate
@@ -1343,11 +1361,13 @@ sources:
     default_language: en
     cadence: daily
     authority: official
-    active: false
+    active: true
     currency: OMR
     default_region: "OM"
     vat_mode: excl
-    robots: obey
+    # His word on #2185, 2026-12-17: «فعّل + يومى + تجاهل robots».
+    robots: custom
+    robots_custom: {enforce_disallow: false, crawl_delay_s: null}
     crawl_pace_s: 2.5
     extract:
       - kind: exchange_rate
