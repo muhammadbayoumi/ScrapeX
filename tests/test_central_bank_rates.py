@@ -454,7 +454,7 @@ def test_libya_refuses_a_unit_it_cannot_read():
 
 def _first_row(html: str, after: str) -> str:
     start = html.index(after)
-    return re.search(r"<tr\b.*?</tr>", html[start:], re.S).group(0)
+    return re.search(r"<tr\b.*?</tr>", html[start:], re.DOTALL).group(0)
 
 
 def test_a_pair_printed_twice_on_one_page_is_refused():
@@ -493,9 +493,9 @@ def test_a_row_dropped_for_a_code_that_is_not_iso_is_named_in_a_warning(host, ba
         html = html.replace(">USD<", ">US Dollar code<", 1)
     else:
         row = _first_row(html, ">Currency<")
-        nxt = re.search(r"<tr\b.*?</tr>", html[html.index(row) + len(row):], re.S).group(0)
+        nxt = re.search(r"<tr\b.*?</tr>", html[html.index(row) + len(row):], re.DOTALL).group(0)
         html = html.replace(nxt, nxt + "<tr><td>Gold oz</td><td>1.000</td></tr>", 1)
-    quotes, warnings = parse(host, html)
+    _quotes, warnings = parse(host, html)
     assert len(warnings) == 1 and "dropped" in warnings[0]
 
 
@@ -503,7 +503,7 @@ def test_a_cut_down_page_is_counted_in_currencies_not_rows():
     """Egypt prints two rows per currency: four currencies are eight rows and still too few."""
     html = page("www.cbe.org.eg")
     body = html[html.index("Currency"):]
-    rows = re.findall(r"<tr\b.*?</tr>", body, re.S)
+    rows = re.findall(r"<tr\b.*?</tr>", body, re.DOTALL)
     assert len(parse("www.cbe.org.eg", html)[0]) == 36
     cut = html
     for row in rows[4:]:
