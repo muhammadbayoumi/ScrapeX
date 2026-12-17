@@ -1144,7 +1144,7 @@ sources:
 
   # ---- Central-bank exchange rates (#2185) --------------------------------------------
   # One domain is one source. Each writes `exchange_rate` (migration 0029), never a price
-  # table. Off until he says otherwise; robots is set to obey until he chooses (#2185).
+  # table. On, daily, robots not applied: his «فعّل + يومى + تجاهل robots» (#2185).
 
   - source_key: CBE_RATES
     source_name_ar: البنك المركزي المصري

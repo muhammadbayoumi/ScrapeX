@@ -10,7 +10,8 @@
 -- append-only table, «موافق (موصى)».
 --
 -- ONE ROW SAYS: on rate_date, 1 from_ccy = rate to_ccy, of the kind rate_type, as the bank
--- named in source_name published it. The kinds are his word on #2185: OFFICIAL (a bank's
+-- named in source_name published it. The kinds are the session's choice under his «الافضل
+-- الاكثر استدامة» on #2185, put to him to confirm: OFFICIAL (a bank's
 -- single rate), BUY and SELL (both kept, «الاثنين»), MID (a mid the bank itself prints,
 -- never one computed here) and PEG (a fixed parity the bank states).
 --

@@ -113,6 +113,25 @@ def parse_rate(raw: str | None) -> Decimal | None:
     return parse_money(raw)
 
 
+_UNIT_COUNT = re.compile(r"(\d+)\s+\D+")
+
+
+def parse_unit_count(raw: str) -> int:
+    """How many units a rate is printed per: 'دولار واحد' -> 1, '100 ين' -> 100.
+
+    Text with no digit names one unit. Text with a digit must be a whole count, a space,
+    then a name; anything else ('1,000 روبل', '100ين', 'ين 100') raises, because reading
+    it as one would store the rate that many times too high.
+    """
+    text = fold_digits(raw).strip()
+    if not any(ch.isdigit() for ch in text):
+        return 1
+    found = _UNIT_COUNT.fullmatch(text)
+    if found is None or int(found.group(1)) == 0:
+        raise ValueError(f"unparseable unit count {raw!r}: expected '<count> <name>' or a name")
+    return int(found.group(1))
+
+
 # 'EGP 292182.000': an ISO 4217-shaped code, then the amount. STEP's award texts
 # state a contract's own currency only this way (#1647 §5.2).
 _CODED_AMOUNT = re.compile(r"(?P<code>[A-Z]{3})\s+(?P<amount>[0-9][0-9.,]*)")

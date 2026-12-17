@@ -17,7 +17,7 @@ from scrapex.config import ExtractSpec, SourceEntry
 from scrapex.connectors import centralbank as cb
 from scrapex.connectors.factory import build_connector
 from scrapex.ingest import ingest_payloads
-from scrapex.normalize import parse_date, parse_rate
+from scrapex.normalize import parse_date, parse_rate, parse_unit_count
 from scrapex.rowspec import EXCHANGE_RATE
 from scrapex.vocab import ExtractKind, ExtractScope
 
@@ -428,3 +428,130 @@ def test_a_malformed_row_is_a_row_error_that_names_the_field(conn, field, value,
     result = ingest_payloads(conn, entry, [table.to_payload()])
     assert any(message in e for e in result.errors), result.errors
     assert conn.execute("SELECT COUNT(*) FROM exchange_rate").fetchone()[0] == 0
+
+
+# ---- the merge gate's findings (#2187) -----------------------------------------------
+
+@pytest.mark.parametrize("raw,count", [
+    ("دولار واحد", 1), ("ليـرة", 1), ("100 ين", 100), ("10 روبل", 10), ("١٠٠ اوقية", 100),
+])
+def test_a_unit_count_is_read_through_normalize(raw, count):
+    assert parse_unit_count(raw) == count
+
+
+@pytest.mark.parametrize("raw", ["1,000 روبل", "100ين", "ين 100", "0 ين", "1.5 ين"])
+def test_a_unit_count_it_cannot_read_is_refused_never_taken_as_one(raw):
+    with pytest.raises(ValueError, match="unit count"):
+        parse_unit_count(raw)
+
+
+def test_libya_refuses_a_unit_it_cannot_read():
+    html = page("cbl.gov.ly").replace(" 100  ين ", " 1,000  ين ", 1)
+    assert html != page("cbl.gov.ly")
+    with pytest.raises(ValueError, match="unit count"):
+        parse("cbl.gov.ly", html)
+
+
+def _first_row(html: str, after: str) -> str:
+    start = html.index(after)
+    return re.search(r"<tr\b.*?</tr>", html[start:], re.S).group(0)
+
+
+def test_a_pair_printed_twice_on_one_page_is_refused():
+    html = page("cbi.iq")
+    row = _first_row(html, 'id="tab-currency"')
+    with pytest.raises(ValueError, match="printed twice"):
+        parse("cbi.iq", html.replace(row, row + row, 1))
+
+
+def test_iraq_reads_only_its_currency_table():
+    later = ("<table><tr><td>Dollar sale price to banks</td><td>USD</td>"
+             "<td>1,300.000</td></tr></table>")
+    quotes, warnings = parse("cbi.iq", page("cbi.iq") + later)
+    assert not warnings and len(quotes) == 19
+    assert find(quotes, "USD", "IQD", "OFFICIAL").rate == Decimal("1510.000")
+
+
+def test_iraq_refuses_a_currency_tab_with_no_table():
+    html = page("cbi.iq")
+    tab = html.index('id="tab-currency"')
+    with pytest.raises(ValueError, match="no longer holds a table"):
+        parse("cbi.iq", html[:tab] + html[tab:].replace("<table", "<div", 1).replace(
+            "</table>", "</div>", 1))
+
+
+def test_the_uae_refuses_a_rate_column_it_does_not_know():
+    with pytest.raises(ValueError, match="Currency \\| Rates"):
+        parse("centralbank.ae", re.sub(r">\s*Rates\s*<", ">AED per 100 units<",
+                                       page("centralbank.ae"), count=1))
+
+
+@pytest.mark.parametrize("host,bad", [("cbi.iq", "USD"), ("www.cbb.gov.bh", None)])
+def test_a_row_dropped_for_a_code_that_is_not_iso_is_named_in_a_warning(host, bad):
+    html = page(host)
+    if host == "cbi.iq":
+        html = html.replace(">USD<", ">US Dollar code<", 1)
+    else:
+        row = _first_row(html, ">Currency<")
+        nxt = re.search(r"<tr\b.*?</tr>", html[html.index(row) + len(row):], re.S).group(0)
+        html = html.replace(nxt, nxt + "<tr><td>Gold oz</td><td>1.000</td></tr>", 1)
+    quotes, warnings = parse(host, html)
+    assert len(warnings) == 1 and "dropped" in warnings[0]
+
+
+def test_a_cut_down_page_is_counted_in_currencies_not_rows():
+    """Egypt prints two rows per currency: four currencies are eight rows and still too few."""
+    html = page("www.cbe.org.eg")
+    body = html[html.index("Currency"):]
+    rows = re.findall(r"<tr\b.*?</tr>", body, re.S)
+    assert len(parse("www.cbe.org.eg", html)[0]) == 36
+    cut = html
+    for row in rows[4:]:
+        cut = cut.replace(row, "", 1)
+    with pytest.raises(ValueError, match="layout"):
+        parse("www.cbe.org.eg", cut)
+
+
+class _At:
+    """datetime with now() fixed: 2026-12-17 22:30 UTC, already the 18th in the Gulf."""
+    @staticmethod
+    def now(tz=None):
+        from datetime import UTC, datetime
+        return datetime(2026, 12, 17, 22, 30, tzinfo=UTC).astimezone(tz)
+
+
+def test_an_undated_page_and_a_peg_take_the_banks_day_not_utcs(monkeypatch):
+    monkeypatch.setattr(cb, "datetime", _At)
+    assert {q.rate_date for q in parse("cbi.iq")[0]} == {"2026-12-18"}
+    table = next(iter(cb.CentralBankRatesConnector(_Fetcher()).fetch(entry_for("www.sama.gov.sa"))))
+    assert dict(zip(table.header, table.rows[0], strict=True))["rate_date"] == "2026-12-18"
+
+
+def test_every_row_names_its_bank_and_a_peg_names_no_page_it_never_read():
+    table = next(iter(cb.CentralBankRatesConnector(_Fetcher(page("centralbank.ae"))).fetch(
+        entry_for("centralbank.ae"))))
+    rows = [dict(zip(table.header, r, strict=True)) for r in table.rows]
+    assert {r["source_name"] for r in rows} == {"Central Bank of the UAE"}
+    read = [r for r in rows if r["rate_type"] != "PEG"]
+    [peg] = [r for r in rows if r["rate_type"] == "PEG"]
+    assert {r["source_url"] for r in read} == {
+        "https://centralbank.ae/umbraco/Surface/Exchange/GetExchangeRateAllCurrency?lang=en"}
+    assert peg["source_url"] == "" and "held in code" in peg["note"]
+
+
+@pytest.mark.parametrize("column,value", [
+    ("rate_date", "'2000-01-01'"), ("from_ccy", "'ZZZ'"), ("to_ccy", "'YYY'"),
+    ("rate", "'1'"), ("rate_type", "'MID'"), ("source_name", "'x'"), ("note", "'x'"),
+    ("source_url", "'x'"), ("run_id", "NULL"), ("recorded_at", "'2000-01-01'"),
+])
+def test_every_column_but_the_source_key_is_append_only(conn, column, value):
+    _ingest(conn, "www.cbk.gov.kw")
+    with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+        conn.execute(f"UPDATE exchange_rate SET {column} = {value}")
+
+
+def test_a_euro_table_read_again_adds_nothing(conn):
+    """The ECB's rows all start from EUR and differ only in to_ccy."""
+    _ingest(conn, "www.ecb.europa.eu")
+    again = _ingest(conn, "www.ecb.europa.eu")
+    assert again.observations == 0 and again.duplicates == 29

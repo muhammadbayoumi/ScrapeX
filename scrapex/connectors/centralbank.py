@@ -27,12 +27,13 @@ import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 from ..config import SourceEntry
-from ..normalize import parse_date, parse_rate, strip_markup
+from ..normalize import parse_date, parse_rate, parse_unit_count, strip_markup
 from ..rowspec import EXCHANGE_RATE, RowBuilder
 from .base import HttpFetcher, ScrapedTable
 
@@ -69,7 +70,13 @@ class Bank:
     home: str
     path: str | None
     parse: Callable[[str, Bank], Parsed] | None
+    # The bank's own zone: a page that prints no date, and a peg, are dated by the
+    # bank's day, not UTC's, which for three hours a night is still yesterday.
+    zone: str
     pegs: tuple[Peg, ...] = ()
+
+    def today(self) -> str:
+        return datetime.now(ZoneInfo(self.zone)).date().isoformat()
 
 
 def _rows(html: str) -> list[list[str]]:
@@ -110,6 +117,15 @@ def _code(raw: str, names: dict[str, str], warnings: list[str], bank: str) -> st
 
 
 def _enough(quotes: list[Quote], bank: Bank) -> None:
+    # One pair and kind printed twice on one page would land as a revision of itself on
+    # every read, and which row stands would depend on the page's order.
+    seen: set[tuple[str, str, str]] = set()
+    for q in quotes:
+        key = (q.from_ccy, q.to_ccy, q.rate_type)
+        if key in seen:
+            raise ValueError(f"{bank.name}: {q.from_ccy}->{q.to_ccy} {q.rate_type} is printed "
+                             "twice; the page layout has changed")
+        seen.add(key)
     if len({q.from_ccy if q.to_ccy == bank.home else q.to_ccy for q in quotes}) < MIN_ROWS:
         raise ValueError(f"{bank.name}: only {len(quotes)} rate(s) parsed; the page layout "
                          "has changed")
@@ -190,8 +206,11 @@ def parse_cbuae(html: str, bank: Bank) -> Parsed:
     if not found:
         raise ValueError(f"{bank.name}: the page no longer says 'Last updated:'")
     day = parse_date(found.group(1), "D Month YYYY").isoformat()
+    rows = _rows(html)
+    if ["", "Currency", "Rates"] not in rows:
+        raise ValueError(f"{bank.name}: the table header is no longer Currency | Rates")
     quotes, warnings = [], []
-    for cells in _rows(html):
+    for cells in rows:
         if len(cells) != 3 or cells[1] == "Currency":
             continue
         code = _code(cells[1], _CBUAE_NAMES, warnings, bank.name)
@@ -251,12 +270,6 @@ _CBL_LABELS = ("التاريخ", "العملة", "الوحدة", "المتوسط
 _LYD = "د.ل"
 
 
-def _cbl_unit(raw: str) -> int:
-    """'دولار واحد' -> 1, '100 ين' -> 100, 'ليـرة' -> 1: the leading count, else one."""
-    found = re.match(r"\s*(\d+)\s", raw + " ")
-    return int(found.group(1)) if found else 1
-
-
 def parse_cbl(html: str, bank: Bank) -> Parsed:
     rows = _rows(html)
     if list(_CBL_LABELS) not in rows:
@@ -273,7 +286,7 @@ def parse_cbl(html: str, bank: Bank) -> Parsed:
         code = _code(name, _CBL_NAMES, warnings, bank.name)
         if code is None:
             continue
-        unit = _cbl_unit(unit_raw)
+        unit = parse_unit_count(unit_raw)
         note = f"printed per {unit} {code}" if unit != 1 else ""
         for kind, raw in (("MID", mid), ("SELL", sell), ("BUY", buy)):
             value = _amount(raw.replace(_LYD, ""), f"{bank.name} {code}")
@@ -294,10 +307,15 @@ def parse_cbi(html: str, bank: Bank) -> Parsed:
     start = html.find('id="tab-currency"')
     if start < 0:
         raise ValueError(f"{bank.name}: the homepage no longer carries the currency tab")
-    # The page prints no date: the figure is the one standing on the day it was read.
-    day = datetime.now(UTC).date().isoformat()
+    # The tab's one table, and nothing after it: later tables on the homepage carry
+    # other figures (the dollar sold to banks) in the same three-cell shape.
+    table = re.search(r"<table\b.*?</table>", html[start:], re.DOTALL | re.IGNORECASE)
+    if table is None:
+        raise ValueError(f"{bank.name}: the currency tab no longer holds a table")
+    # The page prints no date: the figure is the one standing on the bank's day it was read.
+    day = bank.today()
     quotes, warnings = [], []
-    for cells in _rows(html[start:]):
+    for cells in _rows(table.group(0)):
         if len(cells) != 3:
             continue
         name, raw_code, raw = cells
@@ -374,29 +392,29 @@ def parse_ecb(text: str, bank: Bank) -> Parsed:
 
 BANKS: dict[str, Bank] = {
     "www.cbe.org.eg": Bank("Central Bank of Egypt", "EGP",
-                           "/en/economic-research/statistics/cbe-exchange-rates", parse_cbe),
+                           "/en/economic-research/statistics/cbe-exchange-rates", parse_cbe, "Africa/Cairo"),
     # The page fetches this fragment for its table; the study read the same one.
     "centralbank.ae": Bank("Central Bank of the UAE", "AED",
                            "/umbraco/Surface/Exchange/GetExchangeRateAllCurrency?lang=en",
-                           parse_cbuae,
+                           parse_cbuae, "Asia/Dubai",
                            (Peg("USD", "3.6725", "the dirham's fixed parity; the bank's own "
                                 "USD row reads 3.6725"),)),
     "www.cbk.gov.kw": Bank("Central Bank of Kuwait", "KWD",
-                           "/en/monetary-policy/market-operations/exchange-rates", parse_cbk),
-    "cbl.gov.ly": Bank("Central Bank of Libya", "LYD", "/currency-exchange-rates/", parse_cbl),
-    "cbi.iq": Bank("Central Bank of Iraq", "IQD", "/", parse_cbi),
+                           "/en/monetary-policy/market-operations/exchange-rates", parse_cbk, "Asia/Kuwait"),
+    "cbl.gov.ly": Bank("Central Bank of Libya", "LYD", "/currency-exchange-rates/", parse_cbl, "Africa/Tripoli"),
+    "cbi.iq": Bank("Central Bank of Iraq", "IQD", "/", parse_cbi, "Asia/Baghdad"),
     "www.cbb.gov.bh": Bank("Central Bank of Bahrain", "BHD", "/facilities-interest-rates/",
-                           parse_cbb,
+                           parse_cbb, "Asia/Bahrain",
                            (Peg("USD", "0.376", "fixed by Decree 48 of 2001: 1 BHD = 2.659 USD"),)),
     "www.ecb.europa.eu": Bank("European Central Bank", "EUR",
-                              "/stats/eurofxref/eurofxref-daily.xml", parse_ecb),
+                              "/stats/eurofxref/eurofxref-daily.xml", parse_ecb, "Europe/Berlin"),
     # Pegs only, for the reasons in the module docstring.
-    "www.sama.gov.sa": Bank("Saudi Central Bank", "SAR", None, None,
+    "www.sama.gov.sa": Bank("Saudi Central Bank", "SAR", None, None, "Asia/Riyadh",
                             (Peg("USD", "3.75", "the riyal's fixed parity"),)),
-    "www.qcb.gov.qa": Bank("Qatar Central Bank", "QAR", None, None,
+    "www.qcb.gov.qa": Bank("Qatar Central Bank", "QAR", None, None, "Asia/Qatar",
                            (Peg("USD", "3.64", "the riyal's fixed parity; the bank's homepage "
                                 "prints US Dollar 3.64"),)),
-    "cbo.gov.om": Bank("Central Bank of Oman", "OMR", None, None,
+    "cbo.gov.om": Bank("Central Bank of Oman", "OMR", None, None, "Asia/Muscat",
                        (Peg("USD", "0.3845", "the rial's fixed parity"),)),
 }
 
@@ -430,13 +448,17 @@ class CentralBankRatesConnector:
         if bank.path is not None and bank.parse is not None:
             url = url + bank.path
             quotes, warnings = bank.parse(self._fetcher.get(url).text, bank)
-        today = datetime.now(UTC).date().isoformat()
+        read = len(quotes)
+        # A peg is not read from the bank: it is the parity held in BANKS, so its row
+        # says so and names no page. A bank that moves its peg moves it here, by hand.
         for peg in bank.pegs:
-            quotes.append(Quote(today, peg.from_ccy, bank.home, Decimal(peg.rate), "PEG",
-                                peg.basis))
+            quotes.append(Quote(bank.today(), peg.from_ccy, bank.home, Decimal(peg.rate),
+                                "PEG", f"{peg.basis}; a fixed parity held in code, not read "
+                                "from the bank"))
         rows = [builder.row(rate_date=q.rate_date, from_ccy=q.from_ccy, to_ccy=q.to_ccy,
                             rate=_decimal_text(q.rate), rate_type=q.rate_type,
-                            source_name=bank.name, note=q.note, source_url=url)
-                for q in quotes]
+                            source_name=bank.name, note=q.note,
+                            source_url=url if i < read else "")
+                for i, q in enumerate(quotes)]
         yield ScrapedTable(source.source_key, EXCHANGE_RATE.kind, url, builder.header, rows,
                            warnings=warnings)
