@@ -73,7 +73,7 @@ from enum import StrEnum
 # The release stamp. Bump it for a functional, architectural or behavioural
 # change (issue 32 section 1.1), and regenerate the baseline + CHANGELOG in the
 # same commit: python -m scrapex.cli export-version
-VERSION = "0.4.105"
+VERSION = "0.4.106"
 
 #: Whether ScrapeX has been published to anybody but its owner.
 #:
@@ -329,6 +329,22 @@ CAPABILITIES: tuple[Capability, ...] = (
         # The commit that built it. A squash merge does not keep it: if this lands that way,
         # cite the merge commit instead.
         commit="c03e14b2",
+    ),
+    Capability(
+        key="exchange_rate_sheet",
+        # #2185 part 2, the design he confirmed on 2026-12-18 (#2186): the Finance page makes
+        # the RateX add-in's exchange-rate sheet in his Drive from GET /api/exchange-rates/sheet,
+        # writes it, publishes it and keeps it current hourly. An engine without the route
+        # answers 404, and the card says the engine could not list the rates.
+        since="0.3.17",
+        summary="Create, write and publish the exchange-rate sheet the RateX add-in reads "
+                "from the Finance page, and keep it current every hour.",
+        surfaces=(Surface.PANEL, Surface.ENGINE),
+        panel_control="fx-sheet",
+        settings=(),
+        # The commit that built it. A squash merge does not keep it: if this lands that way,
+        # cite the merge commit instead.
+        commit="62f116c2",
     ),
 )
 
