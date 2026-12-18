@@ -17002,3 +17002,159 @@ def test_a_live_status_is_worded_as_everywhere_else(open_panel):
         "() => !document.getElementById('activity').classList.contains('hidden')")
     assert _read(page, "#act-state").startswith("requires review")
     assert _read(page, "#mini-title").endswith("— requires review")
+
+
+# ---- the exchange-rate sheet card (#2185, design #2186) ----------------------------------
+
+RATE_SHEET_KEY = "exchangeRateSheet"
+WRITTEN_SHEET = {
+    "id": "sheet1", "url": "https://docs.google.com/spreadsheets/d/sheet1/edit",
+    "account": "owner@example.com", "historyGid": 0, "latestGid": 7, "lastId": 540,
+    "published": True, "auto": True,
+    "checkedAt": "2099-01-01T00:00:00Z", "writtenAt": "2026-12-17T06:02:00Z",
+}
+
+
+def _rate_sheet(**over):
+    return {
+        "title": "mbi-lab Exchange Rates",
+        "header": ["RATE_KEY", "RATE_DATE", "FROM_CCY", "TO_CCY", "RATE", "RATE_TYPE",
+                   "SOURCE", "NOTE"],
+        "history_tab": "T_EXCHANGE_RATES", "latest_tab": "T_EXCHANGE_RATES_LATEST",
+        "latest": [["2026-12-17|USD|KWD|OFFICIAL", "2026-12-17", "USD", "KWD", "0.3102",
+                    "OFFICIAL", "Central Bank of Kuwait", ""]],
+        "history": [], "last_id": 540, "more": False, "pending": 0,
+        "summary": {"keys": 538, "rows": 540, "banks": 10,
+                    "first_date": "2026-12-16", "last_date": "2026-12-17"},
+        **over,
+    }
+
+
+def _drive_says(page, answer):
+    """Drive's answer about the sheet, for the card's files.get, set before Finance opens."""
+    page.evaluate("""(answer) => {
+      const inner = window.fetch;
+      window.__sx_drive_asked = [];
+      window.fetch = (url, options) => {
+        if (String(url).includes("googleapis.com/drive/v3/files/sheet1")) {
+          window.__sx_drive_asked.push(String(url));
+          return Promise.resolve({ok: answer.status === 200, status: answer.status,
+                                  json: async () => answer.body,
+                                  text: async () => JSON.stringify(answer.body)});
+        }
+        return inner(url, options);
+      };
+    }""", answer)
+
+
+def _open_finance(page):
+    page.click(FINANCE_TAB)
+    page.wait_for_function(
+        "() => document.getElementById('fx-sheet-state-title').textContent !== "
+        "'Reading the rates'")
+
+
+def test_the_sheet_card_offers_to_create_the_sheet_and_counts_what_is_ready(open_panel):
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(last_id=0, pending=540))
+    _open_finance(page)
+    assert page.get_attribute("#fx-sheet-state", "data-tone") == "neutral"
+    assert text_of(page, "#fx-sheet-state-title") == "538 rows from 10 banks are ready"
+    assert text_of(page, "#fx-sheet-state-detail") == "2026-12-16–2026-12-17"
+    assert page.get_attribute("#fx-sheet-state", "aria-busy") is None
+    assert text_of(page, "#fx-sheet-history") == "538 rows"
+    assert text_of(page, "#fx-sheet-latest") == "1 row · 10 banks"
+    assert text_of(page, "#fx-sheet-written") == "Not yet"
+    assert page.is_visible("#fx-sheet-create") and page.is_enabled("#fx-sheet-create")
+    for hidden in ("#fx-sheet-update", "#fx-sheet-open", "#fx-sheet-link",
+                   "#fx-sheet-publish-step", ".fx-sheet-auto-row", "#fx-sheet-restore"):
+        assert not page.is_visible(hidden), hidden
+    # The card peeks: the history is not read until a write needs it.
+    asked = [c for c in page.evaluate("() => window.__calls")
+             if c.startswith("/api/exchange-rates/sheet")]
+    assert asked == ["/api/exchange-rates/sheet?after_id=0&peek=true"]
+    assert page.js_errors == []
+
+
+def test_the_sheet_card_cannot_create_before_a_sign_in(open_panel):
+    page = open_panel(rate_sheet=_rate_sheet(last_id=0, pending=540))
+    _open_finance(page)
+    assert text_of(page, "#fx-sheet-state-title") == "Not signed in to Google"
+    assert text_of(page, "#fx-sheet-state-detail") == "Sign in from the Account button"
+    assert page.is_visible("#fx-sheet-create") and page.is_disabled("#fx-sheet-create")
+
+
+def test_a_written_sheet_is_up_to_date_with_its_link_for_the_add_in(open_panel):
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
+                      local={RATE_SHEET_KEY: WRITTEN_SHEET})
+    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
+    _open_finance(page)
+    assert page.get_attribute("#fx-sheet-state", "data-tone") == "positive"
+    assert text_of(page, "#fx-sheet-state-title") == "Up to date"
+    assert page.evaluate("() => window.__sx_drive_asked.length") == 1
+    assert page.input_value("#fx-sheet-tsv") == (
+        "https://docs.google.com/spreadsheets/d/sheet1/pub?gid=0&single=true&output=tsv")
+    assert page.is_visible("#fx-sheet-update") and page.is_enabled("#fx-sheet-update")
+    assert not page.is_visible("#fx-sheet-create")
+    assert page.get_attribute("#fx-sheet-open", "href") == WRITTEN_SHEET["url"]
+    assert text_of(page, "#fx-sheet-open") == "mbi-lab Exchange Rates"
+    assert page.is_visible(".fx-sheet-auto-row") and page.is_checked("#fx-sheet-auto")
+    assert not page.is_visible("#fx-sheet-publish-step")
+    page.click("#fx-sheet-copy")
+    page.wait_for_function(
+        "() => document.getElementById('fx-sheet-copy-result').textContent.trim() !== ''")
+    assert text_of(page, "#fx-sheet-copy-result") in (
+        "Link copied.", "Could not copy. Select the link and press Ctrl+C.")
+    assert page.js_errors == []
+
+
+def test_rows_stored_since_the_last_write_are_not_called_up_to_date(open_panel):
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(pending=269),
+                      local={RATE_SHEET_KEY: WRITTEN_SHEET})
+    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
+    _open_finance(page)
+    assert text_of(page, "#fx-sheet-state-title") == "269 new rows to write"
+    assert text_of(page, "#fx-sheet-state-detail") == "The next hourly check writes them"
+
+
+def test_a_sheet_google_cannot_find_offers_a_new_one(open_panel):
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
+                      local={RATE_SHEET_KEY: WRITTEN_SHEET})
+    _drive_says(page, {"status": 404, "body": {"error": {"message": "File not found"}}})
+    _open_finance(page)
+    assert page.get_attribute("#fx-sheet-state", "data-tone") == "error"
+    assert text_of(page, "#fx-sheet-state-title") == "Google cannot find the sheet"
+    assert page.is_visible("#fx-sheet-create")
+    assert not page.is_visible("#fx-sheet-update")
+    assert not page.is_visible("#fx-sheet-link")
+
+
+def test_a_trashed_sheet_offers_restore_and_hides_the_rest(open_panel):
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
+                      local={RATE_SHEET_KEY: WRITTEN_SHEET})
+    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": True}})
+    _open_finance(page)
+    assert text_of(page, "#fx-sheet-state-title") == "The sheet is in your Drive's trash"
+    assert page.is_visible("#fx-sheet-restore")
+    for hidden in ("#fx-sheet-create", "#fx-sheet-update", "#fx-sheet-facts",
+                   "#fx-sheet-link", ".fx-sheet-auto-row"):
+        assert not page.is_visible(hidden), hidden
+
+
+def test_another_account_is_named_and_warned_and_drive_is_not_asked(open_panel):
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
+                      local={RATE_SHEET_KEY: {**WRITTEN_SHEET, "account": "first@example.com"}})
+    _drive_says(page, {"status": 404, "body": {}})
+    _open_finance(page)
+    assert text_of(page, "#fx-sheet-state-title") == "Signed in as owner@example.com"
+    assert text_of(page, "#fx-sheet-state-detail") == "The sheet belongs to first@example.com"
+    assert page.is_disabled("#fx-sheet-update")
+    assert text_of(page, "#fx-sheet-publish-text").startswith(
+        "Switch to first@example.com from the Account button")
+    assert page.evaluate("() => window.__sx_drive_asked.length") == 0
+
+
+def test_an_engine_without_the_route_says_so_on_the_card(open_panel):
+    page = open_panel(signed_in=AN_OWNER, fail_routes=("/api/exchange-rates/sheet",))
+    _open_finance(page)
+    assert text_of(page, "#fx-sheet-state-title") == "The engine could not list the rates"
+    assert page.is_disabled("#fx-sheet-create")
