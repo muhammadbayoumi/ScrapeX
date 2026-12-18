@@ -1,5 +1,5 @@
 {
-  "version": "0.4.105",
+  "version": "0.4.106",
   "schema": [
     "schema.sql v17",
     "0018_a_job_may_interpret_what_a_crawl_stored.sql",
@@ -26,6 +26,7 @@
     "GET /api/bundle/panel-pack",
     "GET /api/changes",
     "GET /api/dry/{source_key}",
+    "GET /api/exchange-rates/sheet",
     "GET /api/export/{source_key}",
     "GET /api/features",
     "GET /api/fields/{source_key}",

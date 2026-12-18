@@ -139,7 +139,7 @@ def stub(backend: str = DEFAULT_BACKEND, *, engine_up=True, sources=None, jobs=N
          fail_routes=(), storage=None, logs=None, extension_version=None,
          copy_check=None, copy_check_echoes=True, bundles=None, adopt=None,
          engine_version=None, version_reporting=True, omit_capabilities=(),
-         timezone=None, schedules=None, rates_status=None,
+         timezone=None, schedules=None, rates_status=None, rate_sheet=None, local=None,
          protocol_version=None, engine_manifest=None,
          signed_in=None, signin_error=None, signin_delay_ms=0, granted_scopes=None,
          signin_never_returns=False, route_delays=None, blackhole_routes=(),
@@ -318,6 +318,22 @@ def stub(backend: str = DEFAULT_BACKEND, *, engine_up=True, sources=None, jobs=N
                  "bytes": 655360000,
                  "modified_at": "2026-09-06T02:15:00Z"},
             ] if bundles is None else bundles},
+        # The exchange-rate sheet's route (#2185): two banks' rows, none written yet.
+        "/api/exchange-rates/sheet": rate_sheet if rate_sheet is not None else {
+            "title": "mbi-lab Exchange Rates",
+            "header": ["RATE_KEY", "RATE_DATE", "FROM_CCY", "TO_CCY", "RATE", "RATE_TYPE",
+                       "SOURCE", "NOTE"],
+            "history_tab": "T_EXCHANGE_RATES", "latest_tab": "T_EXCHANGE_RATES_LATEST",
+            "latest": [
+                ["2026-12-17|USD|KWD|OFFICIAL", "2026-12-17", "USD", "KWD", "0.3102",
+                 "OFFICIAL", "Central Bank of Kuwait", ""],
+                ["2026-12-17|USD|EGP|BUY", "2026-12-17", "USD", "EGP", "54.1500", "BUY",
+                 "Central Bank of Egypt", ""],
+            ],
+            "history": [], "last_id": 0, "more": False, "pending": 538,
+            "summary": {"keys": 538, "rows": 540, "banks": 10,
+                        "first_date": "2026-12-16", "last_date": "2026-12-17"},
+        },
         "/api/rates/google-finance": rates_status if rates_status is not None else {
             "automatic": True,
             "refresh_hours": 6,
@@ -430,6 +446,8 @@ def stub(backend: str = DEFAULT_BACKEND, *, engine_up=True, sources=None, jobs=N
     local_seed = {"backend": backend}
     if remembered_accounts is not None:
         local_seed["scrapex-accounts-v1"] = remembered_accounts
+    # Anything else chrome.storage.local holds when the panel opens, by key.
+    local_seed.update(local or {})
     local_seed = json.dumps(local_seed)
     return f"""
 if (typeof AbortSignal !== 'undefined' && !AbortSignal.timeout) {{
@@ -1105,6 +1123,8 @@ def build_page(tmp: Path, stub_js: str, name: str = "panel.html") -> Path:
     backend_js = flatten(backend_js)
     drive_js = flatten((EXT / "drive.js").read_text(encoding="utf-8"))
     sheets_js = flatten((EXT / "sheets.js").read_text(encoding="utf-8"))
+    # The exchange-rate sheet card's writer and status (#2185), after sheets.js it calls.
+    ratesheet_js = flatten((EXT / "ratesheet.js").read_text(encoding="utf-8"))
     bundleview_js = flatten((EXT / "bundleview.js").read_text(encoding="utf-8"))
     # jobsview.js arrived on 2026-09-09 with the Jobs page, and its absence cost a
     # debugging round exactly as the comment above predicts: `rowsFrom is not defined`,
@@ -1148,7 +1168,7 @@ def build_page(tmp: Path, stub_js: str, name: str = "panel.html") -> Path:
         # would run init() twice and double-bind every listener — a click would
         # then toggle twice and appear to do nothing at all.
         f"<script>{startup_js}\n{transport_js}\n{version_js}\n{releases_js}\n{identity_js}\n"
-        f"{accounts_js}\n{drive_js}\n{sheets_js}\n{bundleview_js}\n"
+        f"{accounts_js}\n{drive_js}\n{sheets_js}\n{ratesheet_js}\n{bundleview_js}\n"
         f"{engine_js}\n{backend_js}\n{jobsview_js}\n{app_js}</script></body></html>",
         encoding="utf-8")
     return page

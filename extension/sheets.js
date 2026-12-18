@@ -48,11 +48,15 @@ export const SHEET_FOLDER = "ScrapeX";
 export const DEFAULT_WORKBOOK = "ScrapeX Data";
 
 export class SheetsError extends Error {
-  constructor(message, status = null, kind = "sheets") {
+  constructor(message, status = null, kind = "sheets", reason = "") {
     super(message);
     this.name = "SheetsError";
     this.status = status;
     this.kind = kind;
+    // Google's own word for the refusal (`rateLimitExceeded`, `insufficientPermissions`,
+    // `PERMISSION_DENIED`), "" when it gave none. The exchange-rate sheet card names it
+    // and picks its next step from it (#2186).
+    this.reason = reason;
   }
 }
 
@@ -67,9 +71,13 @@ function sheetsHeaders(token, extra = {}) {
 
 async function refuse(response, doing) {
   let detail = "";
+  let reason = "";
   try {
     const body = await response.json();
-    detail = (body && body.error && body.error.message) || "";
+    const error = (body && body.error) || {};
+    detail = error.message || "";
+    reason = (Array.isArray(error.errors) && error.errors[0] && error.errors[0].reason)
+      || error.status || "";
   } catch (_) {
     try { detail = (await response.text()).slice(0, 200); } catch (_) { /* nothing */ }
   }
@@ -93,13 +101,13 @@ async function refuse(response, doing) {
       "This Google project has not switched on the API ScrapeX needs. Open the " +
       "link Google gives below, press Enable, wait a minute, and try again — " +
       "nothing is wrong with your account or your files." + tail,
-      403, "api-disabled");
+      403, "api-disabled", reason);
   }
 
   if (response.status === 401) {
     return new SheetsError(
       `Google refused the token while ${doing}. Sign in again from the panel.${tail}`,
-      401, "unauthorized");
+      401, "unauthorized", reason);
   }
   if (response.status === 403) {
     // The one worth naming apart. drive.file cannot open a spreadsheet this app
@@ -109,10 +117,11 @@ async function refuse(response, doing) {
     return new SheetsError(
       `Google refused access while ${doing}. ScrapeX can only open ` +
       "spreadsheets it created itself, or ones you choose for it — not the " +
-      `rest of your Drive.${tail}`, 403, "not-ours");
+      `rest of your Drive.${tail}`, 403, "not-ours", reason);
   }
   return new SheetsError(`Google returned ${response.status} while ${doing}.${tail}`,
-                         response.status, "sheets");
+                         response.status, response.status === 404 ? "missing" : "sheets",
+                         reason);
 }
 
 async function ask(fetchImpl, url, init, doing) {
@@ -317,4 +326,181 @@ export async function openChosen(token, spreadsheetId, {fetchImpl = fetch} = {})
       "it. Choose a Google Sheets file.", null, "not-a-spreadsheet");
   }
   return {id: known.id, name: known.name, url: known.webViewLink, created: false};
+}
+
+// ---- the exchange-rate sheet's calls (#2185, design #2186) -------------------
+//
+// One spreadsheet the RateX add-in reads, written a piece at a time: rows whose key the
+// sheet lacks are appended, rows whose key it holds are rewritten where they stand. Each
+// call is one Google request; ratesheet.js decides the order.
+
+const jsonHeaders = (token) => sheetsHeaders(token, {"Content-Type": "application/json"});
+
+/**
+ * A spreadsheet with these tabs, made in Drive's root, and each tab's gid.
+ *
+ * The Sheets API's own create, not Drive's: it names the tabs in the same request and
+ * answers their sheetIds, which the published link needs. A file made here is one this
+ * app created, so drive.file reaches it from then on.
+ */
+export async function createSpreadsheet(token, {title, tabs, fetchImpl = fetch}) {
+  const made = await (await ask(
+    fetchImpl,
+    `${SHEETS}?${new URLSearchParams({
+      fields: "spreadsheetId,spreadsheetUrl,sheets(properties(sheetId,title))",
+    })}`,
+    {
+      method: "POST",
+      headers: jsonHeaders(token),
+      body: JSON.stringify({
+        properties: {title},
+        sheets: tabs.map((tab) => ({properties: {title: tab}})),
+      }),
+    },
+    `creating the spreadsheet ${title}`)).json();
+  if (!made.spreadsheetId) {
+    throw new SheetsError(`Google made ${title} and did not say its id.`, null, "shape");
+  }
+  const gids = {};
+  for (const sheet of made.sheets || []) gids[sheet.properties.title] = sheet.properties.sheetId;
+  for (const tab of tabs) {
+    if (!Number.isInteger(gids[tab])) {
+      throw new SheetsError(`Google made ${title} without its tab ${tab}.`, null, "shape");
+    }
+  }
+  return {id: made.spreadsheetId, url: made.spreadsheetUrl || "", gids};
+}
+
+/** Whether a file is still there: `{trashed, url}`. A 404 is SheetsError kind "missing". */
+export async function fileState(token, fileId, {fetchImpl = fetch} = {}) {
+  const known = await (await ask(
+    fetchImpl,
+    `${DRIVE_FILES}/${encodeURIComponent(fileId)}?${new URLSearchParams({
+      fields: "id,trashed,webViewLink",
+    })}`,
+    {headers: sheetsHeaders(token)}, "looking for the sheet")).json();
+  return {trashed: known.trashed === true, url: known.webViewLink || ""};
+}
+
+/** Take a file out of the trash. Its id, and so every link to it, is kept. */
+export async function restoreFile(token, fileId, {fetchImpl = fetch} = {}) {
+  await ask(
+    fetchImpl,
+    `${DRIVE_FILES}/${encodeURIComponent(fileId)}?${new URLSearchParams({fields: "id"})}`,
+    {method: "PATCH", headers: jsonHeaders(token), body: JSON.stringify({trashed: false})},
+    "restoring the sheet");
+}
+
+/** One column's values, top to bottom, as strings: [] for an empty tab. */
+export async function readColumn(token, spreadsheetId, {tab, column = "A", fetchImpl = fetch}) {
+  const found = await (await ask(
+    fetchImpl,
+    `${SHEETS}/${encodeURIComponent(spreadsheetId)}/values/` +
+    `${encodeURIComponent(`'${tab}'!${column}:${column}`)}?${new URLSearchParams({
+      majorDimension: "COLUMNS",
+    })}`,
+    {headers: sheetsHeaders(token)}, `reading the tab ${tab}`)).json();
+  const values = (found.values && found.values[0]) || [];
+  return values.map((value) => String(value));
+}
+
+/** Write rows from a given sheet row down, RAW. */
+export async function putRows(token, spreadsheetId, {tab, row, rows, fetchImpl = fetch}) {
+  await ask(
+    fetchImpl,
+    `${SHEETS}/${encodeURIComponent(spreadsheetId)}/values/` +
+    `${encodeURIComponent(`'${tab}'!A${row}`)}?${new URLSearchParams({
+      valueInputOption: "RAW",
+    })}`,
+    {method: "PUT", headers: jsonHeaders(token), body: JSON.stringify({values: rows})},
+    `writing the tab ${tab}`);
+}
+
+/**
+ * Add rows under the tab's table, RAW, and answer the sheet row the first one landed on.
+ *
+ * Google answers the range it wrote, `'TAB'!A12:H40`. Its row numbers are read from that
+ * and asserted against what was sent, so a changed answer fails here, not as a later
+ * revision rewritten into the wrong row.
+ */
+export async function appendRows(token, spreadsheetId, {tab, rows, fetchImpl = fetch}) {
+  const answer = await (await ask(
+    fetchImpl,
+    `${SHEETS}/${encodeURIComponent(spreadsheetId)}/values/` +
+    `${encodeURIComponent(`'${tab}'!A1`)}:append?${new URLSearchParams({
+      valueInputOption: "RAW", insertDataOption: "INSERT_ROWS",
+    })}`,
+    {method: "POST", headers: jsonHeaders(token), body: JSON.stringify({values: rows})},
+    `adding rows to the tab ${tab}`)).json();
+  const range = String((answer.updates && answer.updates.updatedRange) || "");
+  const found = /![A-Z]+(\d+)(?::[A-Z]+(\d+))?$/.exec(range);
+  if (!found) {
+    throw new SheetsError(
+      `Google added rows to ${tab} and answered a range it did not explain: "${range}".`,
+      null, "shape");
+  }
+  const start = Number(found[1]);
+  const end = found[2] === undefined ? start : Number(found[2]);
+  if (end - start + 1 !== rows.length) {
+    throw new SheetsError(
+      `Google added ${end - start + 1} rows to ${tab} where ${rows.length} were sent.`,
+      null, "shape");
+  }
+  return start;
+}
+
+/** Rewrite rows where they stand: `[{row, values}]`, RAW, in one request. */
+export async function updateRows(token, spreadsheetId, {tab, rows, fetchImpl = fetch}) {
+  await ask(
+    fetchImpl,
+    `${SHEETS}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+    {
+      method: "POST",
+      headers: jsonHeaders(token),
+      body: JSON.stringify({
+        valueInputOption: "RAW",
+        data: rows.map(({row, values}) => ({range: `'${tab}'!A${row}`, values: [values]})),
+      }),
+    },
+    `rewriting rows in the tab ${tab}`);
+}
+
+/**
+ * Publish the file to the web, so a reader holding its link and no Google sign-in can
+ * fetch a tab as TSV. Drive publishes a revision: the newest one, with `publishAuto`, so
+ * every later write is published too.
+ */
+export async function publishToWeb(token, fileId, {fetchImpl = fetch} = {}) {
+  const listed = await (await ask(
+    fetchImpl,
+    `${DRIVE_FILES}/${encodeURIComponent(fileId)}/revisions?${new URLSearchParams({
+      fields: "revisions(id)",
+    })}`,
+    {headers: sheetsHeaders(token)}, "reading the sheet's revisions")).json();
+  const revisions = listed.revisions || [];
+  const newest = revisions.length ? revisions[revisions.length - 1].id : "";
+  if (!newest) {
+    throw new SheetsError("Google listed no revision of the sheet to publish.", null, "shape");
+  }
+  const published = await (await ask(
+    fetchImpl,
+    `${DRIVE_FILES}/${encodeURIComponent(fileId)}/revisions/` +
+    `${encodeURIComponent(newest)}?${new URLSearchParams({
+      fields: "published,publishAuto",
+    })}`,
+    {
+      method: "PATCH",
+      headers: jsonHeaders(token),
+      body: JSON.stringify({published: true, publishAuto: true, publishedOutsideDomain: true}),
+    },
+    "publishing the sheet")).json();
+  if (published.published !== true) {
+    throw new SheetsError("Google did not publish the sheet.", null, "not-published");
+  }
+}
+
+/** The address one tab is read from as TSV, once the file is published. */
+export function publishedTsvLink(spreadsheetId, gid) {
+  return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(spreadsheetId)}` +
+    `/pub?${new URLSearchParams({gid: String(gid), single: "true", output: "tsv"})}`;
 }

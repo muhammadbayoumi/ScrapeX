@@ -32,9 +32,13 @@ import {
 } from "./drive.js";
 import { readPanelPack, datasetSummaries } from "./bundleview.js";
 import {
-  ensureFolder, ensureSpreadsheet, openChosen, writeTab,
+  ensureFolder, ensureSpreadsheet, fileState, openChosen, restoreFile, writeTab,
   DEFAULT_WORKBOOK, SHEET_FOLDER,
 } from "./sheets.js";
+import {
+  STORE_KEY, addInLink, armAlarm, isLocked, outcomeOf, readEnginePage, readStored, sheetNote,
+  sheetStatus, updateSheet, writeStored,
+} from "./ratesheet.js";
 // `deadlineForLocalRequest` and `fetchWithDeadline` left with the request path
 // they belonged to; backend.js is their only caller now.
 import { afterIdle, afterNextPaint, isTimeoutError, markStartup, STARTUP_DEADLINES }
@@ -406,7 +410,10 @@ function showView(name, animate = true) {
   if (name === "schedules") schedulesPage.loading = loadSchedulesPage({ sourcesToo: true });
   if (name === "data") loadDatasets();
   if (name === "sources") loadSources();
-  if (name === "finance") loadGoogleFinance();
+  if (name === "finance") {
+    loadGoogleFinance();
+    loadExchangeRateSheet();
+  }
   if (name === "settings") {
     ensureTimeZoneControl();
     loadStorage();
@@ -1517,6 +1524,230 @@ async function refreshGoogleFinance() {
     button.disabled = false;
     label.textContent = oldLabel;
   }
+}
+
+// ---- the exchange-rate sheet (#2185, design #2186) ---------------------------
+//
+// The card's words and their order are ratesheet.js's (sheetStatus, sheetNote), shared
+// with the hourly check the service worker runs; this draws them and runs the presses.
+// What is kept between visits is in chrome.storage.local, never in this page.
+
+const fxSheet = {stored: {}, peek: null, readError: null, file: null, busy: "",
+                 copyTimer: null};
+
+function fxSheetClock(iso) {
+  const time = window.ScrapeXTime;
+  return time && time.isInstant(iso) ? time.format(iso, "time") : String(iso || "");
+}
+
+function fxSheetWritten(stored) {
+  if (isLocked(stored) && !stored.writtenAt) return "—";
+  if (!stored.writtenAt) return "Not yet";
+  const time = window.ScrapeXTime;
+  return time && time.isInstant(stored.writtenAt)
+    ? time.format(stored.writtenAt, "short") : String(stored.writtenAt);
+}
+
+function fxSheetRows(n, word = "row") {
+  return `${Number(n || 0).toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+}
+
+function fxSheetAccount() {
+  return (state.account && state.account.email) || "";
+}
+
+function setFxSheetBusyLabel(id, busy, words) {
+  const button = $(id);
+  const label = button.querySelector("span") || button;
+  if (!button.dataset.idle) button.dataset.idle = label.textContent;
+  // aria-disabled, not disabled: the button keeps its focus while it works, and a second
+  // press is refused by the handler rather than by taking the control away (#2186).
+  if (busy) button.setAttribute("aria-disabled", "true");
+  else button.removeAttribute("aria-disabled");
+  label.textContent = busy ? words : button.dataset.idle;
+}
+
+function renderExchangeRateSheet() {
+  const stored = fxSheet.stored || {};
+  const account = fxSheetAccount();
+  const peek = fxSheet.peek;
+  const file = fxSheet.file;
+  const trashed = Boolean(stored.id && file && file.trashed);
+  const missing = Boolean(stored.id && file && file.missing);
+  let status;
+  if (fxSheet.busy === "restoring") {
+    status = {tone: "loading", title: "Restoring the sheet", detail: "In your Google Drive"};
+  } else if (state.engineUp && fxSheet.readError && !isLocked(stored)) {
+    status = {tone: "error", title: "The engine could not list the rates",
+              detail: fxSheet.readError};
+  } else {
+    status = sheetStatus({
+      engineUp: state.engineUp, account, stored, file,
+      summary: peek && peek.summary, pending: peek ? peek.pending : 0,
+      clock: fxSheetClock, ago: financeRelativeCheck,
+    });
+  }
+  const surface = $("fx-sheet-state");
+  surface.dataset.tone = status.tone;
+  $("fx-sheet-state-title").textContent = status.title;
+  $("fx-sheet-state-detail").textContent = status.detail;
+
+  const summary = (peek && peek.summary) || null;
+  $("fx-sheet-facts").classList.toggle("hidden", trashed);
+  $("fx-sheet-history").textContent = fxSheetRows(summary ? summary.keys : 0);
+  $("fx-sheet-latest").textContent = summary
+    ? `${fxSheetRows(peek.latest.length)} · ${fxSheetRows(summary.banks, "bank")}`
+    : fxSheetRows(0);
+  $("fx-sheet-written").textContent = fxSheetWritten(stored);
+
+  const locked = isLocked(stored) || Boolean(fxSheet.busy);
+  const otherAccount = Boolean(stored.id && stored.account && account
+                               && stored.account !== account);
+  const ready = state.engineUp && Boolean(account);
+  const showCreate = !stored.id || missing;
+  $("fx-sheet-create").classList.toggle("hidden", !showCreate);
+  $("fx-sheet-create").disabled = !ready || !summary || !summary.keys;
+  setFxSheetBusyLabel("fx-sheet-create",
+                      showCreate && locked && fxSheet.busy !== "restoring", "Creating…");
+  $("fx-sheet-restore").classList.toggle("hidden", !trashed);
+  $("fx-sheet-restore").disabled = !ready;
+  setFxSheetBusyLabel("fx-sheet-restore", fxSheet.busy === "restoring", "Restoring…");
+  const showUpdate = Boolean(stored.id) && !trashed && !missing;
+  $("fx-sheet-update").classList.toggle("hidden", !showUpdate);
+  $("fx-sheet-update").disabled = !ready || otherAccount;
+  setFxSheetBusyLabel("fx-sheet-update", showUpdate && locked, "Updating…");
+
+  const open = $("fx-sheet-open");
+  open.classList.toggle("hidden", !stored.id || trashed || missing || !stored.url);
+  if (stored.url) open.href = stored.url;
+  const link = addInLink(stored);
+  $("fx-sheet-link").classList.toggle("hidden", !link || trashed || missing);
+  if ($("fx-sheet-tsv").value !== link) $("fx-sheet-tsv").value = link;
+
+  const note = trashed || missing ? "" : sheetNote({account, stored});
+  $("fx-sheet-publish-step").classList.toggle("hidden", !note);
+  $("fx-sheet-publish-text").textContent = note;
+
+  $("fx-sheet-auto").closest(".fx-sheet-auto-row")
+    .classList.toggle("hidden", !stored.id || trashed);
+  $("fx-sheet-auto").checked = Boolean(stored.auto);
+}
+
+async function loadExchangeRateSheet({askGoogle = true} = {}) {
+  fxSheet.stored = await readStored();
+  fxSheet.readError = null;
+  if (state.engineUp) {
+    try {
+      fxSheet.peek = await readEnginePage(fxSheet.stored.lastId || 0,
+                                          {base: await backendBase(), peek: true});
+    } catch (err) {
+      fxSheet.peek = null;
+      fxSheet.readError = err.message;
+    }
+  }
+  if (askGoogle && fxSheet.stored.id && state.token && !isLocked(fxSheet.stored)
+      && fxSheet.stored.account === fxSheetAccount()) {
+    try {
+      fxSheet.file = await fileState(state.token, fxSheet.stored.id);
+    } catch (err) {
+      // Only Google's 404 says the file is gone; any other refusal is the last outcome's
+      // business, and the card keeps what it knew.
+      if (err.kind === "missing") fxSheet.file = {missing: true};
+    }
+  }
+  renderExchangeRateSheet();
+}
+
+async function runExchangeRateSheet({recreate = false} = {}) {
+  if (fxSheet.busy || isLocked(await readStored())) return;
+  fxSheet.busy = "writing";
+  renderExchangeRateSheet();
+  const account = fxSheetAccount();
+  try {
+    const base = await backendBase();
+    const {record} = await updateSheet(state.token, {
+      stored: await readStored(), account, recreate,
+      readPage: (afterId) => readEnginePage(afterId, {base}),
+      save: async (record) => {
+        await writeStored(record);
+        fxSheet.stored = record;
+        renderExchangeRateSheet();
+      },
+    });
+    await writeStored({...record, outcome: {at: new Date().toISOString(), ok: true,
+                                            automatic: false}});
+    fxSheet.file = {trashed: false};
+  } catch (err) {
+    const latest = await readStored();
+    delete latest.running;
+    if (err.kind === "trashed") fxSheet.file = {trashed: true};
+    else if (err.kind === "missing") fxSheet.file = {missing: true};
+    const gone = err.kind === "trashed" || err.kind === "missing";
+    await writeStored(gone ? latest : {...latest, outcome: outcomeOf(err)});
+  } finally {
+    fxSheet.busy = "";
+    await loadExchangeRateSheet({askGoogle: false});
+  }
+}
+
+async function restoreExchangeRateSheet() {
+  if (fxSheet.busy) return;
+  fxSheet.busy = "restoring";
+  renderExchangeRateSheet();
+  try {
+    await restoreFile(state.token, fxSheet.stored.id);
+    fxSheet.file = {trashed: false};
+  } catch (err) {
+    const latest = await readStored();
+    await writeStored({...latest, outcome: outcomeOf(err)});
+  } finally {
+    fxSheet.busy = "";
+  }
+  if (fxSheet.file && !fxSheet.file.trashed) await runExchangeRateSheet();
+  else await loadExchangeRateSheet({askGoogle: false});
+}
+
+async function copyExchangeRateSheetLink() {
+  const input = $("fx-sheet-tsv");
+  const button = $("fx-sheet-copy");
+  const label = button.querySelector("span");
+  const result = $("fx-sheet-copy-result");
+  clearTimeout(fxSheet.copyTimer);
+  try {
+    await navigator.clipboard.writeText(input.value);
+    label.textContent = "Copied";
+    result.textContent = "Link copied.";
+    fxSheet.copyTimer = setTimeout(() => {
+      label.textContent = "Copy";
+      result.innerHTML = "&nbsp;";
+    }, 3000);
+    const stored = await readStored();
+    if (stored.recreated) {
+      await writeStored({...stored, recreated: false});
+      fxSheet.stored = {...stored, recreated: false};
+      renderExchangeRateSheet();
+    }
+  } catch (_) {
+    label.textContent = "Copy";
+    result.textContent = "Could not copy. Select the link and press Ctrl+C.";
+    input.focus();
+    input.select();
+  }
+}
+
+async function switchExchangeRateSheet() {
+  const on = $("fx-sheet-auto").checked;
+  const stored = await readStored();
+  try {
+    await armAlarm(on);
+    await writeStored({...stored, auto: on});
+    fxSheet.stored = {...stored, auto: on};
+  } catch (err) {
+    $("fx-sheet-auto").checked = Boolean(stored.auto);
+    out("finance-msg", "the hourly check could not be " + (on ? "armed" : "stopped") +
+        ": " + esc(err.message), "err");
+  }
+  renderExchangeRateSheet();
 }
 
 // ---- display time zone (spec 33) -------------------------------------------
@@ -12872,6 +13103,23 @@ function wireDeferredControls() {
   $("google_finance_auto_refresh").addEventListener("change", renderFinanceSaveState);
   $("google_finance_refresh_hours").addEventListener("input", renderFinanceSaveState);
   $("finance-refresh").addEventListener("click", refreshGoogleFinance);
+  $("fx-sheet-create").addEventListener("click", () =>
+    runExchangeRateSheet({recreate: Boolean(fxSheet.stored.id)}));
+  $("fx-sheet-update").addEventListener("click", () => runExchangeRateSheet());
+  $("fx-sheet-restore").addEventListener("click", restoreExchangeRateSheet);
+  $("fx-sheet-copy").addEventListener("click", copyExchangeRateSheetLink);
+  $("fx-sheet-tsv").addEventListener("focus", (event) => event.target.select());
+  $("fx-sheet-auto").addEventListener("change", switchExchangeRateSheet);
+  // The hourly check writes from the service worker; an open card follows it.
+  if (chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || !(STORE_KEY in changes) || fxSheet.busy) return;
+      const before = changes[STORE_KEY].oldValue || {};
+      fxSheet.stored = changes[STORE_KEY].newValue || {};
+      if (before.running && !fxSheet.stored.running) loadExchangeRateSheet({askGoogle: false});
+      else renderExchangeRateSheet();
+    });
+  }
   $("finance-converter-amount").addEventListener("input", updateFinanceConverter);
   $("finance-converter-currency").addEventListener("change", updateFinanceConverter);
   $("finance-dataset").addEventListener("click", () => openTab("/data/google-finance"));

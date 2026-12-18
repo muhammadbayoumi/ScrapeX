@@ -1232,6 +1232,90 @@
         </div>
 
       </section>
+
+      <!-- The exchange-rate sheet the RateX add-in reads (#2185, design #2186). -->
+      <section id="fx-sheet" class="finance-card"
+               aria-labelledby="fx-sheet-heading">
+        <div class="finance-section-heading">
+          <div>
+            <h2 id="fx-sheet-heading">Exchange-rate sheet</h2>
+            <p>Central-bank rates in a Google Sheet that the RateX add-in reads.</p>
+          </div>
+          <button id="fx-sheet-update" type="button"
+                  class="ghost compact finance-inline-action finance-action-button">
+            <svg class="sx-icon sm" aria-hidden="true"><use href="#material-sync"></use></svg>
+            <span>Update now</span>
+          </button>
+        </div>
+
+        <div id="fx-sheet-state" class="finance-rate-state" data-tone="neutral"
+             role="status" aria-live="polite">
+          <span class="finance-rate-state-copy">
+            <span class="finance-rate-state-dot" aria-hidden="true"></span>
+            <strong id="fx-sheet-state-title">Reading the rates</strong>
+          </span>
+          <span id="fx-sheet-state-detail"></span>
+        </div>
+
+        <div id="fx-sheet-facts" class="finance-rate-facts" aria-label="Sheet details">
+          <article class="finance-rate-fact">
+            <span>History</span>
+            <strong id="fx-sheet-history">0 rows</strong>
+          </article>
+          <article class="finance-rate-fact">
+            <span>Latest day</span>
+            <strong id="fx-sheet-latest">0 rows</strong>
+          </article>
+          <article class="finance-rate-fact">
+            <span>Written</span>
+            <strong id="fx-sheet-written">Not yet</strong>
+          </article>
+        </div>
+
+        <div class="fx-sheet-body">
+          <button id="fx-sheet-create" type="button" class="hidden">Create the sheet</button>
+          <button id="fx-sheet-restore" type="button" class="hidden">Restore the sheet</button>
+          <a id="fx-sheet-open" class="finance-source-link hidden" href="#"
+             target="_blank" rel="noopener noreferrer">
+            <span>mbi-lab Exchange Rates</span>
+            <svg class="sx-icon sm" aria-hidden="true"><use href="#material-open-in-new"></use></svg>
+          </a>
+          <div id="fx-sheet-link" class="fx-sheet-link hidden">
+            <label for="fx-sheet-tsv">Link for the add-in</label>
+            <div class="engine-url-field">
+              <svg class="sx-icon sm" aria-hidden="true"><use href="#material-link"></use></svg>
+              <input id="fx-sheet-tsv" class="tech" readonly
+                     aria-describedby="fx-sheet-link-hint">
+              <button id="fx-sheet-copy" class="ghost fx-sheet-copy" type="button">
+                <svg class="sx-icon sm" aria-hidden="true"><use href="#material-content-copy"></use></svg>
+                <span>Copy</span>
+              </button>
+            </div>
+            <p id="fx-sheet-link-hint" class="fx-sheet-hint">Paste it in the add-in's config sheet.</p>
+            <p id="fx-sheet-copy-result" class="fx-sheet-hint" role="status">&nbsp;</p>
+          </div>
+          <p id="fx-sheet-publish-step" class="text-sm job-tone-warning fx-sheet-note hidden"
+             role="note"><svg class="sx-icon inline-icon" aria-hidden="true"><use href="#material-warning"></use></svg>
+            <span id="fx-sheet-publish-text"></span></p>
+        </div>
+
+        <label class="finance-setting-row finance-toggle-row fx-sheet-auto-row"
+               for="fx-sheet-auto">
+          <span class="finance-setting-copy">
+            <strong>Keep the sheet up to date</strong>
+            <small>Checks for new rates every hour while Chrome is open.</small>
+          </span>
+          <span class="m3-switch">
+            <input id="fx-sheet-auto" type="checkbox" role="switch"
+                   aria-label="Keep the sheet up to date">
+            <span class="m3-switch-track" aria-hidden="true">
+              <span class="m3-switch-handle-container">
+                <span class="m3-switch-handle"></span>
+              </span>
+            </span>
+          </span>
+        </label>
+      </section>
       <div id="finance-msg" class="muted text-sm finance-message"
            role="status" aria-live="polite"></div>
       </div>
@@ -2937,6 +3021,9 @@
   <symbol id="material-link" viewBox="0 0 24 24">
     <path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7a5 5 0 0 0 0 10h4v-1.9H7A3.1 3.1 0 0 1 3.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 1 1 0 6.2h-4V17h4a5 5 0 0 0 0-10z"/>
   </symbol>
+  <symbol id="material-content-copy" viewBox="0 0 24 24">
+    <path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/>
+  </symbol>
   <symbol id="material-insert-drive-file" viewBox="0 0 24 24">
     <path d="M6 2c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6H6zm7 7V3.5L18.5 9H13z"/>
   </symbol>
@@ -3105,7 +3192,7 @@
       "glyphs": [
         "menu", "menu_open", "dashboard", "storage", "trending_up", "history",
         "play_circle", "schedule", "sync", "file_download", "description",
-        "language", "link", "insert_drive_file", "shopping_cart", "file_upload",
+        "language", "link", "content_copy", "insert_drive_file", "shopping_cart", "file_upload",
         "photo_camera", "open_in_new", "arrow_back", "info", "tune",
         "account_circle", "security", "dns", "chevron_right", "filter_list",
         "more_vert", "arrow_upward", "arrow_downward", "check", "push_pin",

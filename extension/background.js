@@ -1,4 +1,6 @@
-importScripts("startup-trace.js");
+// Loaded by worker.js, the module the manifest names, after it imported the trace; the
+// tests load this file alone, as a classic script, and hand it importScripts.
+if (!globalThis.ScrapeXStartupTrace) importScripts("startup-trace.js");
 
 // OPENING THE SIDE PANEL, AND THE COMPETING WRITE THAT WAS REMOVED.
 //
