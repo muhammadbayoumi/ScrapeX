@@ -40,6 +40,7 @@ from .. import (
     datasetjob,
     directories,
     directoryjob,
+    exchangerates,
     interpreter,
     lightfile,
     localinbox,
@@ -4281,6 +4282,45 @@ def create_app(
                 "no bundle has been built yet — POST /api/bundle first"))
         return FileResponse(
             archive, media_type="application/zip", filename=archive.name)
+
+    @app.get("/api/exchange-rates/sheet")
+    def api_exchange_rate_sheet(after_id: int = 0):
+        """The exchange-rate sheet the Finance page writes (#2185, design #2186).
+
+        `history` holds the RATE_KEYs stored after `after_id`, each at its newest reading:
+        the panel appends a key T_EXCHANGE_RATES does not hold and rewrites one it does.
+        `latest` replaces T_EXCHANGE_RATES_LATEST whole. `last_id` is what the panel sends
+        as `after_id` next time; `more` says another piece waits past this one, and
+        `pending` counts the rows still to come, this piece's included. `summary` is what
+        the card states before and after a write.
+        """
+        conn = read_conn()
+        try:
+            try:
+                exchangerates.assert_keys_unique(conn)
+                latest = exchangerates.latest_table(conn)
+                remaining = exchangerates.pending(conn, after_id)
+                history, last_id = exchangerates.history_after(
+                    conn, after_id, limit=exchangerates.HISTORY_PAGE_ROWS)
+                held = exchangerates.summary(conn)
+            except exchangerates.DuplicateRateKey as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+            except ValueError as exc:  # a negative after_id
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+        finally:
+            conn.close()
+        return {
+            "title": exchangerates.SHEET_TITLE,
+            "header": exchangerates.SHEET_HEADER,
+            "history_tab": exchangerates.HISTORY_TAB,
+            "latest_tab": exchangerates.LATEST_TAB,
+            "latest": latest,
+            "history": history,
+            "last_id": last_id,
+            "more": remaining > exchangerates.HISTORY_PAGE_ROWS,
+            "pending": remaining,
+            "summary": held,
+        }
 
     @app.get("/api/export/{source_key}")
     def api_export_rows(source_key: str):

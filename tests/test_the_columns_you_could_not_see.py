@@ -103,7 +103,9 @@ def test_a_published_number_is_written_the_way_it_was_published(value, expected)
 
 
 # What reaches him: the Data table and the export (reports.py), and the panel's grid.
-READERS = ("reports.py", "webui/static/grid.js")
+READERS = ("reports.py", "webui/static/grid.js",
+           # The exchange-rate sheet the Finance page writes for the RateX add-in.
+           "exchangerates.py")
 
 # Plumbing: identity and joins the owner never reads as a column.
 INTERNAL = {
@@ -154,12 +156,8 @@ OWED = {
     "unit_basis_provenance": 2129,
     "geo_region": 507,              # no connector emits it: fill or remove is his call
     "original_currency": 507,       # gpp writes it equal to `currency`; ingest never reads it
-    # A central bank's rate: its reader is the exchange-rate sheet the Finance page
-    # writes, which ships with that page's card (his «PRان (موصى)», #2185).
-    "rate_date": 2185,
-    "from_ccy": 2185,
-    "to_ccy": 2185,
-    "rate_type": 2185,
+    # A central bank's page: the exchange-rate sheet carries the bank's name, not
+    # the page it was read from (#2185).
     "source_url": 2185,
 }
 
