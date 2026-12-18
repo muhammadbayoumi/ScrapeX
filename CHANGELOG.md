@@ -21,7 +21,7 @@ No new capabilities. Fixes and internal change only — an extension and an engi
 
 Minimum supported extension: `0.3.17`.
 
-- **exchange_rate_sheet** (62f116c2) — Create, write and publish the exchange-rate sheet the RateX add-in reads from the Finance page, and keep it current every hour. _Runs in: panel, engine._
+- **exchange_rate_sheet** (f7236dd4) — Create, write and publish the exchange-rate sheet the RateX add-in reads from the Finance page, and keep it current every hour. _Runs in: panel, engine._
 
 ## 0.3.16
 
