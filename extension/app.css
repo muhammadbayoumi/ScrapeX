@@ -3442,7 +3442,9 @@
   .fx-sheet-body > .finance-source-link { margin-top: 0; }
   .fx-sheet-link { display: grid; gap: var(--sp-1); min-width: 0; }
   .fx-sheet-link > label { color: var(--text); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
-  .fx-sheet-hint { margin: 0; color: var(--muted); font-size: var(--fs-2xs); line-height: 1.4; }
+  .fx-sheet-hint { margin: 0; color: var(--muted); font-size: var(--fs-2xs); line-height: 1.4;
+    overflow-wrap: anywhere; }
+  .fx-sheet-hint.err { color: var(--red); }
   .fx-sheet-note { margin: 0; }
   .fx-sheet-auto-row { border-top: 1px solid var(--line); }
 
