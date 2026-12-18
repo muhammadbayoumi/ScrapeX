@@ -464,6 +464,24 @@ class UnitConfirm(BaseModel):
     unit: str
 
 
+class UnitRefute(BaseModel):
+    """Another field of the same row whose statement silences a witness's reading.
+
+    A reading in `unit` is refused where `field`, with its unit word in `unit_field`
+    naming the same unit, states a quantity more than `beyond_pct` per cent of the
+    reading away from it. A field that states nothing, or states another unit,
+    refutes nothing. His answer of 2026-12-06 on #2134, «بلا وحدة (موصى به)»: madar's
+    grout pair states «20 Kg» in its size field and weighs 25, and reads no unit.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str
+    unit_field: str
+    unit: str
+    beyond_pct: float = Field(ge=0)
+
+
 class UnitWitness(BaseModel):
     """One field that may state a unit, and what kind of statement it is."""
 
@@ -495,12 +513,20 @@ class UnitWitness(BaseModel):
     # where the unit word begins («يباع بال» + «طن»), and the units such a
     # sentence may name here. Both are the site's, read off its own pages.
     phrases: list[str] = []
+    # Required for shape "sold_by", as above. Optional for shape "quantity", where
+    # it narrows the pack to what this field may state: madar's product name is
+    # read for kilograms only, because its grams are a roll's «140جم/م²» and its
+    # metres a hoist's lift (#2134).
     units: list[str] = []
     # Only for shape "sold_by", and required there: a second statement the row
     # must make before the sentence is believed. madar's steel mesh carries
     # «يسعر بالطن» too, in a line about contractors, and its price is per sheet;
     # its weight field says which reading is true.
     confirm: UnitConfirm | None = None
+    # Only for shape "quantity": a second statement that silences the reading where
+    # it disagrees. madar's grout pair states «20 Kg» in its size field and weighs
+    # 25, and his answer was no unit (#2134).
+    refuted_by: UnitRefute | None = None
     # "category": this witness is heard only for an offer filed in one of the
     # charter's `believed_categories`, the categories whose goods are sold by the
     # size the site states (#1873). Outside them a hoist's «2 طن» is its capacity
@@ -518,8 +544,12 @@ class UnitWitness(BaseModel):
             raise ValueError(
                 "a sold_by witness must name what confirms it: a sentence in a "
                 "description is not about one offer until the offer agrees")
-        if self.shape != "sold_by" and (self.phrases or self.units or self.confirm):
-            raise ValueError("phrases, units and confirm belong to a sold_by witness")
+        if self.shape != "sold_by" and (self.phrases or self.confirm):
+            raise ValueError("phrases and confirm belong to a sold_by witness")
+        if self.shape not in ("sold_by", "quantity") and self.units:
+            raise ValueError("units belong to a sold_by or a quantity witness")
+        if self.shape != "quantity" and self.refuted_by:
+            raise ValueError("refuted_by belongs to a quantity witness")
         return self
 
 
@@ -610,20 +640,28 @@ class UnitCharter(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _a_sold_by_witness_can_fire(self) -> UnitCharter:
+    def _a_witness_can_fire(self) -> UnitCharter:
         """A unit no word maps to, or one the pack refuses, would pass every row
-        in silence, and his ruling would simply not happen."""
+        in silence, and his ruling would simply not happen. So would a refuter
+        comparing a unit its witness never reads (#2134)."""
         for witness in self.witnesses:
-            if witness.shape != "sold_by":
-                continue
-            for unit in [*witness.units, witness.confirm.unit]:
+            named = [*witness.units]
+            if witness.confirm:
+                named.append(witness.confirm.unit)
+            if witness.refuted_by:
+                named.append(witness.refuted_by.unit)
+            for unit in named:
                 if unit not in UNIT_WORDS:
-                    raise ValueError(f"a sold_by witness names {unit!r}, which is no "
-                                     f"unit: {sorted(UNIT_WORDS)}")
+                    raise ValueError(f"a {witness.shape} witness names {unit!r}, which is "
+                                     f"no unit: {sorted(UNIT_WORDS)}")
             for unit in witness.units:
                 if unit not in self.scales.pack:
-                    raise ValueError(f"a sold_by witness may state {unit!r}, which "
+                    raise ValueError(f"a {witness.shape} witness may state {unit!r}, which "
                                      f"this charter's scales.pack does not admit")
+            if witness.refuted_by and witness.refuted_by.unit not in (
+                    witness.units or self.scales.pack):
+                raise ValueError(f"refuted_by compares {witness.refuted_by.unit!r}, which "
+                                 f"the {witness.field} witness never reads")
         return self
 
 

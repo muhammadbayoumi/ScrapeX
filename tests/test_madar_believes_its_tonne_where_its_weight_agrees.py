@@ -68,7 +68,7 @@ def test_the_sentence_and_the_weight_together_make_a_tonne(madar):
     assert (r.raw, r.raw_lang) == ("يباع بالطن", "ar")
     # The witness names the rules that authorised it AND the agreeing weight, in
     # the shop's own words, which is what lets a reading be traced to both.
-    assert r.witness == "description_ar@ar/v3: يباع بالطن (with weight 1000 kgs)"
+    assert r.witness == "description_ar@ar/v4: يباع بالطن (with weight 1000 kgs)"
 
 
 def test_priced_by_the_tonne_says_the_same_thing(madar):
