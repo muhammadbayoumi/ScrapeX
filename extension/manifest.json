@@ -22,10 +22,12 @@
     "default_path": "app.html"
   },
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "worker.js",
+    "type": "module"
   },
   "permissions": [
     "activeTab",
+    "alarms",
     "identity",
     "downloads",
     "nativeMessaging",

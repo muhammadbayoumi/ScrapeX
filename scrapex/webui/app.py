@@ -4284,7 +4284,7 @@ def create_app(
             archive, media_type="application/zip", filename=archive.name)
 
     @app.get("/api/exchange-rates/sheet")
-    def api_exchange_rate_sheet(after_id: int = 0):
+    def api_exchange_rate_sheet(after_id: int = 0, peek: bool = False):
         """The exchange-rate sheet the Finance page writes (#2185, design #2186).
 
         `history` holds the RATE_KEYs stored after `after_id`, each at its newest reading:
@@ -4292,7 +4292,8 @@ def create_app(
         `latest` replaces T_EXCHANGE_RATES_LATEST whole. `last_id` is what the panel sends
         as `after_id` next time; `more` says another piece waits past this one, and
         `pending` counts the rows still to come, this piece's included. `summary` is what
-        the card states before and after a write.
+        the card states before and after a write. `peek` answers all of it but the
+        history, for the card to draw itself without reading a piece it will not write.
         """
         conn = read_conn()
         try:
@@ -4300,7 +4301,7 @@ def create_app(
                 exchangerates.assert_keys_unique(conn)
                 latest = exchangerates.latest_table(conn)
                 remaining = exchangerates.pending(conn, after_id)
-                history, last_id = exchangerates.history_after(
+                history, last_id = ([], after_id) if peek else exchangerates.history_after(
                     conn, after_id, limit=exchangerates.HISTORY_PAGE_ROWS)
                 held = exchangerates.summary(conn)
             except exchangerates.DuplicateRateKey as exc:

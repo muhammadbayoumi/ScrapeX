@@ -172,6 +172,16 @@ def test_the_route_answers_the_tabs_the_piece_and_the_summary(tmp_path):
     assert after["history"] == [] and after["pending"] == 0 and after["last_id"] == 2
 
 
+def test_a_peek_answers_the_counts_and_no_history(tmp_path):
+    client = _client(tmp_path, [("2026-12-16", "USD", "KWD", "0.3101"),
+                                ("2026-12-17", "USD", "KWD", "0.3102")])
+    body = client.get("/api/exchange-rates/sheet?after_id=1&peek=true").json()
+    assert body["history"] == [] and body["last_id"] == 1
+    assert body["pending"] == 1 and body["more"] is False
+    assert len(body["latest"]) == 1 and body["summary"]["keys"] == 2
+    assert client.get("/api/exchange-rates/sheet?after_id=-1&peek=true").status_code == 400
+
+
 def test_the_route_says_more_only_past_one_piece(tmp_path, monkeypatch):
     monkeypatch.setattr(fx, "HISTORY_PAGE_ROWS", 1)
     client = _client(tmp_path, [("2026-12-16", "USD", "KWD", "0.3101"),
