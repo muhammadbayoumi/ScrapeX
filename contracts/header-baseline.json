@@ -73,6 +73,16 @@
       "lang",
       "attribute_group",
       "is_site_filter"
+    ],
+    "exchange_rate": [
+      "rate_date",
+      "from_ccy",
+      "to_ccy",
+      "rate",
+      "rate_type",
+      "source_name",
+      "note",
+      "source_url"
     ]
   }
 }
