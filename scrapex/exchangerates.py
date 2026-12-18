@@ -39,8 +39,8 @@ LATEST_TAB = "T_EXCHANGE_RATES_LATEST"
 #: write of a long history arrives in pieces its own 40,000-row cap accepts.
 HISTORY_PAGE_ROWS = 20_000
 
-_COLUMNS = "e.exchange_rate_id, e.rate_date, e.from_ccy, e.to_ccy, e.rate, e.rate_type, " \
-           "e.source_name, e.note, e.source_key"
+_COLUMNS = ("e.exchange_rate_id, e.rate_date, e.from_ccy, e.to_ccy, e.rate, e.rate_type, "
+            "e.source_name, e.note, e.source_key")
 
 
 class DuplicateRateKey(ValueError):

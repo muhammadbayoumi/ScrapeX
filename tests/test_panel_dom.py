@@ -3949,21 +3949,23 @@ def test_google_finance_is_a_standalone_responsive_page(open_panel):
     assert not page.is_visible("#view-settings")
     assert page.get_attribute(FINANCE_TAB, "aria-current") == "page"
     assert page.locator("#view-finance .finance-summary").count() == 0
-    finance_source_link = page.locator("#view-finance .finance-source-link")
+    # Google Finance's own link; the exchange-rate sheet card links its sheet (#2185).
+    finance_source_link = page.locator("#view-finance .finance-source-link:not(#fx-sheet-open)")
     assert finance_source_link.count() == 1
     assert finance_source_link.get_attribute("href") == "https://www.google.com/finance/"
     assert finance_source_link.get_attribute("target") == "_blank"
     assert finance_source_link.locator("use").get_attribute("href") == \
         "#material-open-in-new"
-    assert page.locator("#view-finance .finance-card").count() == 3
+    assert page.locator("#view-finance .finance-card").count() == 4
     assert page.locator("details.finance-preferences-card[open]").count() == 0
     assert page.locator("#view-finance .finance-card").evaluate_all("""elements =>
       elements.map(element => element.querySelector('h2')?.id)
     """) == [
-        "finance-status-heading", "finance-refresh-heading", "finance-converter-heading"]
+        "finance-status-heading", "finance-refresh-heading", "finance-converter-heading",
+        "fx-sheet-heading"]
     page.click(".finance-preferences-card > summary")
     assert page.locator("details.finance-preferences-card[open]").count() == 1
-    assert page.locator("#view-finance .finance-rate-fact").count() == 3
+    assert page.locator("#view-finance .finance-rate-fact:not(#fx-sheet-facts *)").count() == 3
     card_elevation = page.locator("#view-finance .finance-card").evaluate_all("""elements =>
       elements.map(element => {
         const style = getComputedStyle(element);
@@ -4263,9 +4265,11 @@ def test_google_finance_is_a_standalone_responsive_page(open_panel):
     setting_copy_lefts = page.locator(".finance-settings-surface .finance-setting-copy").evaluate_all(
         "elements => elements.map(element => Math.round(element.getBoundingClientRect().left))")
     assert len(set(setting_copy_lefts)) == 1
-    stat_tops = page.locator(".finance-rate-facts .finance-rate-fact").evaluate_all(
-        "elements => elements.map(element => Math.round(element.getBoundingClientRect().top))")
-    assert len(set(stat_tops)) == 1
+    # Each card's facts sit in one row; the exchange-rate sheet card has its own (#2185).
+    for facts in (".finance-rate-facts:not(#fx-sheet-facts)", "#fx-sheet-facts"):
+        stat_tops = page.locator(f"{facts} .finance-rate-fact").evaluate_all(
+            "elements => elements.map(element => Math.round(element.getBoundingClientRect().top))")
+        assert len(stat_tops) == 3 and len(set(stat_tops)) == 1, facts
     action_sizes = page.locator("#finance-refresh, #finance-dataset").evaluate_all("""elements =>
         elements.map(element => ({
           width: Math.round(element.getBoundingClientRect().width),

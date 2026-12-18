@@ -3436,7 +3436,7 @@
      panel's ghost button, tiny, inside the group's inline-end. */
   .fx-sheet-copy {
     margin-inline-end: var(--sp-1);
-    min-height: var(--control-height-tiny);
+    min-height: var(--sp-5);
     padding-block: 0;
   }
   .fx-sheet-body > .finance-source-link { margin-top: 0; }

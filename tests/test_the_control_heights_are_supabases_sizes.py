@@ -151,6 +151,9 @@ STEPS = {
     # InputGroupButton, h-6, 24px (input-group.tsx@86c813ec:125, :130). It was a 32px segment
     # of the group, InputGroupButton's `small` (:126), until #1430.
     (APP, ".engine-url-save", "min-height"): ("var(--sp-5)", GROUP_BUTTON),
+    # `#fx-sheet-copy`, Copy in the exchange-rate sheet's link group, is the same
+    # InputGroupButton in the same group (#2186).
+    (APP, ".fx-sheet-copy", "min-height"): ("var(--sp-5)", GROUP_BUTTON),
     # The account row's face; the row's first column is the face (the test below).
     (APP, ".account-face", "width"): ("var(--sp-7)", AVATAR),
     (APP, ".account-face", "height"): ("var(--sp-7)", AVATAR),
