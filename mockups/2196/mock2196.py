@@ -13,15 +13,16 @@ HOW = ("In the sheet, choose File › Share › Publish to web, pick T_EXCHANGE_
 PLACEHOLDER = "https://docs.google.com/spreadsheets/d/e/…/pub?output=tsv"
 SAVED_HINT = "Paste it in the add-in's config sheet."
 
-W = dict(m.WRITTEN, link="")
+W = dict(m.WRITTEN, link="", title="Sheet up to date")
 EMPTY = dict(value="", button="save", disabled=True, hint=HOW, result="No link saved for the add-in.")
 PASTED = dict(EMPTY, value=LINK, disabled=False)
 SAVED = dict(value=LINK, button="copy", hint=SAVED_HINT, ok=True,
-             result="Checked at 09:02: the link shows the newest rows.")
+             result="Checked 17 Dec, 09:03: the link shows the newest rows.")
 
 
 def err(text, base=PASTED):
-    return dict(base, err=True, result=text)
+    # aria-invalid only for a refusal at Save; a saved link he did not change is not invalid input.
+    return dict(base, err=True, invalid=base is not SAVED, result=text)
 
 
 STATES = {
@@ -29,25 +30,29 @@ STATES = {
     "02-pasted": dict(W, field=PASTED),
     "03-checking": dict(W, field=dict(PASTED, button="busy", result="Checking the link…")),
     "04-saved": dict(W, field=SAVED),
-    "05-copied": dict(W, field=dict(SAVED, button="copied", result="Link copied.")),
+    "05-copied": dict(W, field=dict(SAVED, button="copied")),
     "06-refused": dict(W, field=err("Google answered 404. Check that the sheet is published "
                                     "to the web, then save again.")),
     "07-not-a-publish-link": dict(W, field=err(
-        "This is not a Publish to web link. It starts with "
-        "https://docs.google.com/spreadsheets/d/e/ and ends with output=tsv.",
+        "This is not a Publish to web link. A Publish to web link starts with "
+        "https://docs.google.com/spreadsheets/d/e/ and has output=tsv.",
         dict(PASTED, value="https://docs.google.com/spreadsheets/d/1kQ3vR8sT0uW2xY4zA6bC8dE0fG2hI4jK6lM8nO0pQ2r/edit"))),
     "08-not-the-header": dict(W, field=err(
         "Its first row is not the rates header (RATE_KEY…). Publish T_EXCHANGE_RATES as .tsv.")),
     "09-unreachable": dict(W, field=err("Could not reach Google. Check the connection, then save again.")),
-    "10-behind": dict(W, field=err(
-        "Checked at 09:03: the link does not show the rows written at 09:02 yet. Google can take "
-        "a few minutes to republish; the card checks again after the next write.", SAVED)),
+    "10-behind": dict(W, field=dict(SAVED, result=(
+        "Checked 17 Dec, 09:03: Google has not republished the rows written 17 Dec, 09:02 yet. "
+        "The card checks again every hour."))),
+    "10b-still-behind": dict(W, field=err(
+        "Checked 17 Dec, 10:03: the rows written 17 Dec, 09:02 are still missing. In the sheet's "
+        "Publish to web dialog, check that \u201cAutomatically republish when changes are made\u201d "
+        "is ticked.", SAVED)),
     "11-stopped": dict(W, field=err(
-        "Checked at 09:03: Google answered 404. Check that the sheet is still published "
+        "Checked 17 Dec, 10:03: Google answered 404. Check that the sheet is still published "
         "to the web.", SAVED)),
     "12-recheck-offline": dict(W, field=dict(
-        SAVED, result="Checked at 09:03: could not reach Google. The card checks again after "
-                      "the next write.")),
+        SAVED, result="Checked 17 Dec, 10:03: could not reach Google. The card checks again "
+                      "every hour.")),
     "13-edited": dict(W, field=dict(PASTED, value=LINK[:-10] + "gid=0&single=true&output=tsv",
                                     result="Not checked yet. Press Save to check it.")),
     "14-recreated": dict(W, field=dict(
@@ -80,7 +85,8 @@ EXTRA = """(s) => {
   if (f.result) r.textContent = f.result;
   r.classList.toggle('err', !!f.err);
   r.classList.toggle('ok-text', !!f.ok && !f.err);
-  if (f.err) { input.setAttribute('aria-invalid', 'true');
+  if (f.invalid) input.setAttribute('aria-invalid', 'true');
+  if (f.err) {
     input.setAttribute('aria-describedby', 'fx-sheet-link-hint fx-sheet-copy-result'); }
 }""" % PLACEHOLDER
 
