@@ -155,6 +155,13 @@ def test_rows_are_ordered_by_key_then_date_and_observed_and_reported_both_count(
         ("EGY", "2024-10-21"), ("EGY", "2025-04-14"), ("SAU", "2026-01-05")]
 
 
+def test_rows_follow_the_alpha3_key_not_the_stored_alpha2_code(conn):
+    """Austria is AT before Australia's AU, and AUT after AUS."""
+    _price(conn, _offer(conn, "AT", currency="EUR"), "2026-01-05", 1.6, "EUR")
+    _price(conn, _offer(conn, "AU", currency="AUD"), "2026-01-05", 2.0, "AUD")
+    assert [r[0] for r in ds.sheet_rows(conn)] == ["AUS", "AUT"]
+
+
 def test_only_the_global_connectors_diesel_is_written(conn):
     """Until #2199: another source's diesel, and the global connector's petrol, stay out."""
     _price(conn, _offer(conn, "SA", currency="SAR",
