@@ -2192,8 +2192,10 @@
         <!-- THE DIESEL SHEET (#2198). The Console coordinates what the add-in reads (the
              owner, 2026-12-19), and still never calls the engine (console.js:4): this card
              reads only chrome.storage, and the service worker reads the engine and writes
-             Google (dieselalarm.js). The parts are the exchange-rate card's (#2186). -->
-        <section id="ds-sheet" class="finance-card" aria-labelledby="ds-sheet-heading">
+             Google (dieselalarm.js). The parts are the exchange-rate card's (#2186).
+             Hidden until the worker and the card's logic land (#2198 part 2): a card
+             with nothing behind it is a control with no capability. -->
+        <section id="ds-sheet" class="finance-card hidden" aria-labelledby="ds-sheet-heading">
           <div class="finance-section-heading">
             <div>
               <h2 id="ds-sheet-heading">Diesel price sheet</h2>
