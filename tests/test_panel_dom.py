@@ -17371,6 +17371,24 @@ def test_an_answer_for_text_he_has_since_edited_is_dropped(open_panel):
     assert text_of(page, "#fx-sheet-copy-result") == "No link saved for the add-in."
 
 
+def test_a_sheet_written_before_the_link_check_takes_its_header_from_the_engine(open_panel):
+    """A record from before #2196 holds no header until its next write; Save checks the
+    link against the header the engine's answer carries."""
+    old = {k: v for k, v in WRITTEN_SHEET.items()
+           if k not in ("header", "historyRowsAfter", "newestKey", "newestWrittenAt")}
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
+                      local={RATE_SHEET_KEY: old})
+    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
+    _google_publishes(page, {"status": 200, "body": PUBLISHED_TSV})
+    _open_finance(page)
+    _paste(page, PUBLISHED_LINK)
+    page.click("#fx-sheet-copy")
+    _result_settles(page)
+    assert _kept(page)["link"]["result"] == "basic"
+    assert text_of(page, "#fx-sheet-copy-result").endswith(
+        ": it answers with the rates header. The card checks the rows after the next write.")
+
+
 def test_save_works_with_the_engine_down(open_panel):
     """The check needs neither the engine nor a Google sign-in."""
     page = open_panel(engine_up=False, rate_sheet=_rate_sheet(),
