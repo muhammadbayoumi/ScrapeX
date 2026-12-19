@@ -73,7 +73,7 @@ from enum import StrEnum
 # The release stamp. Bump it for a functional, architectural or behavioural
 # change (issue 32 section 1.1), and regenerate the baseline + CHANGELOG in the
 # same commit: python -m scrapex.cli export-version
-VERSION = "0.4.108"
+VERSION = "0.4.109"
 
 #: Whether ScrapeX has been published to anybody but its owner.
 #:
@@ -349,6 +349,26 @@ CAPABILITIES: tuple[Capability, ...] = (
         # The commit that built it. A squash merge does not keep it: if this lands that way,
         # cite the merge commit instead.
         commit="f7236dd4",
+    ),
+    Capability(
+        key="diesel_sheet",
+        # #2198 part 2, the design he confirmed on 2026-12-19 (#2204): the Console makes the
+        # add-in's diesel sheet ("mbi-lab Diesel Prices", tab T_DIESEL) in his Drive from
+        # GET /api/diesel/sheet (part 1, engine 0.4.108), rewrites it whole when the
+        # engine's digest moves, keeps it current hourly under its own switch, and checks
+        # the link he published. The card reads chrome.storage only; the service worker
+        # reads the engine (console.js:4). An engine without the route answers 404, and
+        # the card says the engine answered 404.
+        since="0.3.19",
+        summary="Create and write the diesel price sheet the add-in's Diesel button reads "
+                "from the Console, keep it current every hour, and check the link the owner "
+                "published for the add-in.",
+        surfaces=(Surface.PANEL, Surface.ENGINE),
+        panel_control="ds-sheet",
+        settings=(),
+        # The commit that built it. A squash merge does not keep it: if this lands that way,
+        # cite the merge commit instead.
+        commit="d04b95e4",
     ),
 )
 

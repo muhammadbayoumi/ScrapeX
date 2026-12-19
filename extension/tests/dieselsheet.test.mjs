@@ -600,6 +600,20 @@ test("the hourly check: off, unchanged after a peek, written when the rows chang
   assert.equal(outcome.kind, "engine-down");
 });
 
+test("the hourly check leaves a write another worker holds alone: no peek, no link check", async () => {
+  const google = new FakeGoogle();
+  const storage = memoryStorage({
+    [DS_AUTO_KEY]: true,
+    [DS_STORE_KEY]: {id: "s1", digest: "d2", running: {phase: "writing", at: "2026-12-19T08:59:00.000Z"}},
+    [DS_LINK_KEY]: {url: LINK, sheetId: "s1", savedAt: "x", checkedAt: "x", result: "pass"},
+  });
+  const w = worker(google, sheetOf(rows(2)), {storage});
+  assert.equal(await dieselAutomatic(w), "busy");
+  assert.deepEqual(w.asked, [], "the engine is not asked while another write holds the lock");
+  assert.equal(storage.held[DS_CHECK_KEY], undefined, "the link is not checked mid-write");
+  assert.equal(storage.held[DS_ENGINE_KEY], undefined);
+});
+
 test("the worker answers only its own messages, and says an unknown action", async () => {
   const listeners = {alarm: null, message: null};
   listenDiesel({onAlarm: {addListener: (f) => { listeners.alarm = f; }}},

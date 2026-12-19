@@ -14,7 +14,7 @@ them touches, and it is short because there is not much to describe.
 the cloud, and nowhere for your data to be sent to us — because there is no
 "us" to send it to. Everything the extension collects is written to a file on
 your own machine, and the only place it ever travels to is **your own Google
-Drive**, when you ask for a backup or for the exchange-rate sheet.
+Drive**, when you ask for a backup, the exchange-rate sheet or the diesel sheet.
 
 **We collect nothing.** Not analytics, not crash reports, not usage counts, not
 your email address. The extension contains no telemetry of any kind.
@@ -36,12 +36,14 @@ your email address. The extension contains no telemetry of any kind.
 | The spreadsheet you chose for exports — its name, its link, and Google's id for it | The same | You |
 | The spreadsheet holding your Excel add-in's configuration, if you open the Console — its name and id | The same | You |
 | The exchange-rate sheet, if you create it on the Finance page — Google's id for it, its link, the account that made it, how far it is written and when, the newest rate it wrote, the published link you pasted and when ScrapeX last checked it, and whether it keeps itself up to date | The same | You |
+| The diesel sheet, if you create it in the Console — the same as the exchange-rate sheet's, with how many rows and countries it wrote and the engine's last answer about the diesel prices | The same | You |
 | How each source's table is arranged on the Data page — visible features, grouping, nesting, English or Arabic names, rows per product and column widths | This browser's storage for the extension | You |
 
 Nothing in that table leaves your computer unless you press a button that says
 it will.
 
-**The exchange-rate sheet is the one thing you may publish from ScrapeX.** Its
+**The exchange-rate sheet and the diesel sheet are the only things you may publish
+from ScrapeX.** The exchange-rate sheet's
 job is to be read by your RateX Excel add-in, which reads it without signing in,
 so the add-in needs the sheet published to the web: anyone holding its link can
 read it. ScrapeX does not publish it for you. You publish it in Google Sheets
@@ -54,6 +56,13 @@ nothing about you. Turn on **Keep the sheet up to date** and Chrome wakes Scrape
 once an hour while it is open to write any new rates from your engine into it;
 turning the switch off stops that. Stopping publishing in Google Sheets makes
 the link stop answering, and deleting the sheet in Drive removes it.
+
+The diesel sheet works the same way from the Console, for the add-in's Diesel
+button. It holds each country's published diesel prices and nothing about you.
+You publish its T_DIESEL tab and paste the link into the Console, and ScrapeX
+reads that link without your cookies, as above. Its own switch, **Keep the diesel
+sheet up to date**, wakes ScrapeX once an hour to rewrite the tab when the
+prices in your engine changed.
 
 **The accounts list is a list, not a keyring.** It holds no password and no
 sign-in token: those are Chrome's, and a token is obtained fresh each time one
