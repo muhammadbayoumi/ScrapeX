@@ -175,7 +175,7 @@ export async function readPublished(url, {fetchImpl = fetch} = {}) {
   return {status: 200, header, keys, rows: keys.length};
 }
 
-const sameHeader = (a, b) => Array.isArray(b) && a.length === b.length
+export const sameHeader = (a, b) => Array.isArray(b) && a.length === b.length
   && a.every((cell, index) => cell === b[index]);
 
 /**
@@ -488,6 +488,19 @@ function cause(outcome) {
   return outcome.message.replace(/[.\s]+$/, "");
 }
 
+/**
+ * A failed write's status line, for both sheets' cards (#2186, #2204): the automatic
+ * check's names its time and cause; a press's names Google's refusal and the next step.
+ */
+export function failedStatus(outcome, {auto, clock}) {
+  if (outcome.automatic) {
+    return {tone: "error", title: `The ${clock(outcome.at)} automatic update failed`,
+            detail: `${cause(outcome)}. Press Update now`};
+  }
+  return {tone: "error", title: outcome.status ? googleTitle(outcome) : outcome.message,
+          detail: nextStep(outcome, auto)};
+}
+
 const count = (n, word) => `${Number(n).toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
 
 /**
@@ -533,14 +546,7 @@ export function sheetStatus(view) {
             detail: "It was deleted, or ScrapeX's access to it was removed"};
   }
   const outcome = stored.outcome;
-  if (outcome && !outcome.ok) {
-    if (outcome.automatic) {
-      return {tone: "error", title: `The ${clock(outcome.at)} automatic update failed`,
-              detail: `${cause(outcome)}. Press Update now`};
-    }
-    return {tone: "error", title: outcome.status ? googleTitle(outcome) : outcome.message,
-            detail: nextStep(outcome, Boolean(stored.auto))};
-  }
+  if (outcome && !outcome.ok) return failedStatus(outcome, {auto: Boolean(stored.auto), clock});
   if (!summary || !summary.keys) {
     return {tone: "neutral", title: "No central-bank rates collected yet",
             detail: "Run the central-bank sources from Run"};
@@ -576,12 +582,12 @@ export function sheetNote({account, stored = {}}) {
   return "";
 }
 
-/** Arm or disarm the hourly check. */
-export async function armAlarm(on, alarms = chrome.alarms) {
+/** Arm or disarm an hourly check: this sheet's by default, the diesel sheet's by name. */
+export async function armAlarm(on, alarms = chrome.alarms, name = ALARM) {
   if (on) {
-    await alarms.create(ALARM, {delayInMinutes: PERIOD_MINUTES,
-                                periodInMinutes: PERIOD_MINUTES});
+    await alarms.create(name, {delayInMinutes: PERIOD_MINUTES,
+                               periodInMinutes: PERIOD_MINUTES});
   } else {
-    await alarms.clear(ALARM);
+    await alarms.clear(name);
   }
 }
