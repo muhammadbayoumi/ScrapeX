@@ -461,6 +461,13 @@ window.chrome = {{
   // getManifest is the extension's only honest answer to "which version of ME
   // is running", so the panel reads it and the harness has to provide it.
   runtime: {{ getURL: p => p, lastError: null,
+              // The diesel card's messages to the service worker (#2204), kept for a test
+              // to read; no worker runs here, so none is answered unless a test answers it.
+              sendMessage: (message) => {{
+                (window.__runtimeMessages = window.__runtimeMessages || []).push(message);
+                return window.__answerRuntime ? window.__answerRuntime(message)
+                                              : new Promise(() => {{}});
+              }},
               getManifest: () => ({{version: {extension_version!r}}}),
               sendNativeMessage: (_host, message, callback) => {{
                 window.__nativeCalls.push(message.command);
@@ -1125,6 +1132,8 @@ def build_page(tmp: Path, stub_js: str, name: str = "panel.html") -> Path:
     sheets_js = flatten((EXT / "sheets.js").read_text(encoding="utf-8"))
     # The exchange-rate sheet card's writer and status (#2185), after sheets.js it calls.
     ratesheet_js = flatten((EXT / "ratesheet.js").read_text(encoding="utf-8"))
+    # The diesel sheet card's words and link checks (#2198), after ratesheet.js it calls.
+    dieselsheet_js = flatten((EXT / "dieselsheet.js").read_text(encoding="utf-8"))
     bundleview_js = flatten((EXT / "bundleview.js").read_text(encoding="utf-8"))
     # jobsview.js arrived on 2026-09-09 with the Jobs page, and its absence cost a
     # debugging round exactly as the comment above predicts: `rowsFrom is not defined`,
@@ -1168,7 +1177,7 @@ def build_page(tmp: Path, stub_js: str, name: str = "panel.html") -> Path:
         # would run init() twice and double-bind every listener — a click would
         # then toggle twice and appear to do nothing at all.
         f"<script>{startup_js}\n{transport_js}\n{version_js}\n{releases_js}\n{identity_js}\n"
-        f"{accounts_js}\n{drive_js}\n{sheets_js}\n{ratesheet_js}\n{bundleview_js}\n"
+        f"{accounts_js}\n{drive_js}\n{sheets_js}\n{ratesheet_js}\n{dieselsheet_js}\n{bundleview_js}\n"
         f"{engine_js}\n{backend_js}\n{jobsview_js}\n{app_js}</script></body></html>",
         encoding="utf-8")
     return page
