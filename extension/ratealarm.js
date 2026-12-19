@@ -12,7 +12,7 @@ import { getBackend } from "./engine.js";
 import { accountFor, getToken } from "./identity.js";
 import {
   ALARM, checkSavedLink, isLocked, outcomeOf, readEnginePage, readStored, updateSheet,
-  writeLink, writeStored,
+  writeCheck, writeStored,
 } from "./ratesheet.js";
 import { SheetsError } from "./sheets.js";
 
@@ -34,7 +34,7 @@ export async function runAutomatic({
                                         startedAt});
   const latest = await readStored(storage);
   const checked = await checkSavedLink(latest, {fetchImpl, runStartedAt: startedAt, now});
-  if (checked.link) await writeLink(checked.link, {}, storage);
+  if (checked.link) await writeCheck(checked.link, storage);
   return done;
 }
 

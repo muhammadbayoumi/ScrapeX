@@ -17031,9 +17031,12 @@ PUBLISHED_TSV = "\r\n".join([
     "2026-12-16|USD|KWD|OFFICIAL\t2026-12-16\tUSD\tKWD\t0.3101\tOFFICIAL\tCBK\t",
     "2026-12-17|USD|KWD|OFFICIAL\t2026-12-17\tUSD\tKWD\t0.3102\tOFFICIAL\tCBK\t",
 ])
-#: The link lives under its own key, so a write run that saves the record cannot undo a Save.
+#: The link lives under its own key, so a write run that saves the record cannot undo a Save,
+#: and a later check of it under another, so a check cannot undo a Save either.
 LINK_STORE_KEY = "exchangeRateSheetLink"
-SAVED = {"url": PUBLISHED_LINK, "sheetId": "sheet1", "checkedAt": "2026-12-17T06:03:00Z",
+CHECK_STORE_KEY = "exchangeRateSheetLinkCheck"
+SAVED = {"url": PUBLISHED_LINK, "sheetId": "sheet1", "savedAt": "2026-12-17T06:03:00Z",
+         "checkedAt": "2026-12-17T06:03:00Z",
          "result": "pass"}
 SAVED_LINK = {RATE_SHEET_KEY: WRITTEN_SHEET, LINK_STORE_KEY: SAVED}
 
@@ -17475,6 +17478,49 @@ def test_a_first_miss_is_neutral(open_panel):
         "yet. The card checks again in an hour.")
 
 
+def test_a_save_during_update_now_stays_in_the_field(open_panel):
+    """A run saves the record it began from; the field keeps the link saved since (#2201)."""
+    new = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQnewNEW-456/pub?output=tsv"
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(pending=0),
+                      local={**SAVED_LINK, RATE_SHEET_KEY: {**WRITTEN_SHEET, "auto": False}})
+    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
+    _google_publishes(page, {"status": 200, "body": PUBLISHED_TSV})
+    _open_finance(page)
+    # Sheets: Drive's files.get is held until released; readColumn answers the keys;
+    # every later Sheets call is held forever, so the run stops after its first save.
+    page.evaluate("""() => {
+      const inner = window.fetch;
+      window.__gate = new Promise((r) => { window.__open = r; });
+      window.__sheets = [];
+      window.fetch = async (url, options) => {
+        const u = String(url);
+        if (u.includes("drive/v3/files/sheet1") && window.__held !== false) {
+          window.__held = true; await window.__gate; window.__held = false;
+          return inner(url, options);
+        }
+        if (u.includes("sheets.googleapis.com")) {
+          window.__sheets.push(u);
+          if (u.includes("/values/") && u.includes("COLUMNS")) {
+            return new Response(JSON.stringify({values: [["RATE_KEY",
+              "2026-12-16|USD|KWD|OFFICIAL", "2026-12-17|USD|KWD|OFFICIAL"]]}), {status: 200});
+          }
+          return new Promise(() => {});
+        }
+        return inner(url, options);
+      };
+    }""")
+    page.click("#fx-sheet-update")
+    page.wait_for_function("() => window.__held === true", timeout=8_000)
+    _paste(page, new)
+    page.click("#fx-sheet-copy")
+    _result_settles(page)
+    page.evaluate("() => window.__open()")
+    page.wait_for_function("() => window.__sheets.length >= 2", timeout=8_000)
+    page.wait_for_timeout(300)
+    assert page.input_value("#fx-sheet-tsv") == new
+    assert _kept(page)["url"] == new
+
+
 def test_update_now_turns_a_link_red_that_still_lacks_an_earlier_write(open_panel):
     """With the switch off, Update now is the only check: it must be a later run."""
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(pending=269),
@@ -17485,9 +17531,12 @@ def test_update_now_turns_a_link_red_that_still_lacks_an_earlier_write(open_pane
     _open_finance(page)
     page.click("#fx-sheet-update")
     page.wait_for_function(
-        f"async () => ((await chrome.storage.local.get('{LINK_STORE_KEY}'))"
-        f"['{LINK_STORE_KEY}'] || {{}}).checkedAt !== '{SAVED['checkedAt']}'", timeout=8_000)
-    assert _kept(page)["result"] == "late"
+        f"async () => ((await chrome.storage.local.get('{CHECK_STORE_KEY}'))"
+        f"['{CHECK_STORE_KEY}'] || {{}}).result === 'late'", timeout=8_000)
+    assert _kept(page) == SAVED, "the check never writes the saved link's key"
+    page.wait_for_function(
+        "() => document.getElementById('fx-sheet-copy-result').textContent"
+        ".includes('are still missing')", timeout=8_000)
 
 
 def test_update_now_checks_the_link_even_when_the_write_fails(open_panel):
@@ -17499,8 +17548,8 @@ def test_update_now_checks_the_link_even_when_the_write_fails(open_panel):
     page.click("#fx-sheet-update")
     page.wait_for_function("() => window.__sx_google_read.length === 1", timeout=8_000)
     page.wait_for_function(
-        f"async () => ((await chrome.storage.local.get('{LINK_STORE_KEY}'))"
-        f"['{LINK_STORE_KEY}'] || {{}}).result === 'status'", timeout=8_000)
+        f"async () => ((await chrome.storage.local.get('{CHECK_STORE_KEY}'))"
+        f"['{CHECK_STORE_KEY}'] || {{}}).result === 'status'", timeout=8_000)
     assert page.evaluate("() => window.__sx_google_read[0].credentials") == "omit"
     page.wait_for_function(
         "() => document.getElementById('fx-sheet-copy-result').textContent"

@@ -24,6 +24,9 @@ import {
 export const STORE_KEY = "exchangeRateSheet";
 //: The add-in's link, written only by Save and by the link check, never by a write run.
 export const LINK_KEY = "exchangeRateSheetLink";
+//: A later check of that link, written only by the checks: Save and a check never write
+//: the same key, so neither can undo the other, whichever finishes last.
+export const CHECK_KEY = "exchangeRateSheetLinkCheck";
 export const ALARM = "exchange-rate-sheet";
 //: The switch's promise, "Checks for new rates every hour while Chrome is open."
 export const PERIOD_MINUTES = 60;
@@ -72,13 +75,21 @@ export async function readEnginePage(afterId, {base, peek = false, fetchImpl = f
  */
 export async function readStored(storage = chrome.storage.local) {
   return withLink((await storage.get(STORE_KEY))[STORE_KEY] || {},
-                  (await storage.get(LINK_KEY))[LINK_KEY]);
+                  (await storage.get(LINK_KEY))[LINK_KEY],
+                  (await storage.get(CHECK_KEY))[CHECK_KEY]);
 }
 
-/** The record with `link` set to this link when it was saved for this sheet, else none. */
-export function withLink(record, link) {
+/**
+ * The record with `link` set to the saved link when it was saved for this sheet, else
+ * none; and with its latest check when that check was of this very save (`savedAt`), so a
+ * check that began before a newer Save is never shown.
+ */
+export function withLink(record, link, check = null) {
   const {link: _ignored, ...rest} = record;
-  return link && rest.id && link.sheetId === rest.id ? {...rest, link} : rest;
+  if (!link || !rest.id || link.sheetId !== rest.id) return rest;
+  const current = check && check.url === link.url && check.sheetId === link.sheetId
+    && check.savedAt === link.savedAt && check.checkedAt >= link.checkedAt;
+  return {...rest, link: current ? check : link};
 }
 
 /** The sheet's record, without the link, which only `writeLink` writes. */
@@ -87,19 +98,14 @@ export async function writeStored(record, storage = chrome.storage.local) {
   await storage.set({[STORE_KEY]: rest});
 }
 
-/**
- * Keep a link and its check. Save passes `{replace: true}`: the owner's paste wins. A
- * check keeps its result only while the saved link is still the one it read, so a check
- * that ends after a newer Save never puts the old link back.
- */
-export async function writeLink(link, {replace = false} = {},
-                                storage = chrome.storage.local) {
-  if (!replace) {
-    const held = (await storage.get(LINK_KEY))[LINK_KEY];
-    if (!held || held.url !== link.url || held.sheetId !== link.sheetId) return false;
-  }
+/** Keep the link the owner saved, with Save's own check: the paste always wins. */
+export async function writeLink(link, storage = chrome.storage.local) {
   await storage.set({[LINK_KEY]: link});
-  return true;
+}
+
+/** Keep a later check of the saved link, under its own key; `withLink` decides if it shows. */
+export async function writeCheck(link, storage = chrome.storage.local) {
+  await storage.set({[CHECK_KEY]: link});
 }
 
 /** Whether another write holds the lock, at `now`. */
@@ -212,7 +218,7 @@ const NEEDS_ATTENTION = new Set(["late", "status", "header", "rows"]);
 /**
  * The owner's Save: the link checked, and the record to keep, or the refusal. Answers
  * `{record}` when kept, `{refused}` (a judgement, or `{result: "shape"}`) when not. The
- * caller keeps `record.link` with `writeLink(..., {replace: true})`, never the record: a
+ * caller keeps `record.link` with `writeLink`, never the record: a
  * write run may be saving the record meanwhile. A recreated sheet's note needs no
  * clearing, as it shows only while this sheet has no link.
  */
@@ -227,12 +233,14 @@ export async function saveLink(text, stored, {fetchImpl = fetch,
   const at = now();
   const judged = judgeLink(await readPublished(url, {fetchImpl}), stored, {at, atSave: true});
   if (REFUSED.has(judged.result)) return {refused: judged};
-  return {record: {...stored, link: {url, sheetId: stored.id, checkedAt: at, ...judged}}};
+  return {record: {...stored,
+                   link: {url, sheetId: stored.id, savedAt: at, checkedAt: at, ...judged}}};
 }
 
 /**
  * Check the saved link again, after a write run, whatever the write's outcome. Answers the
- * record with the new check as `link`; the caller keeps it with `writeLink`, which drops it
+ * record with the new check as `link`; the caller keeps it with `writeCheck`, and it shows
+ * only while it is the check of the save it read; `withLink` drops it
  * if a newer Save replaced the link meanwhile.
  */
 export async function checkSavedLink(stored, {fetchImpl = fetch, runStartedAt = "",
@@ -242,7 +250,8 @@ export async function checkSavedLink(stored, {fetchImpl = fetch, runStartedAt = 
   const at = now();
   const judged = judgeLink(await readPublished(url, {fetchImpl}), stored,
                            {at, runStartedAt});
-  return {...stored, link: {url, sheetId: stored.id, checkedAt: at, ...judged}};
+  return {...stored, link: {url, sheetId: stored.id, savedAt: stored.link.savedAt,
+                            checkedAt: at, ...judged}};
 }
 
 /**
