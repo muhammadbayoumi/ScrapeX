@@ -17275,6 +17275,26 @@ def test_a_pasted_link_that_answers_401_is_refused_and_not_kept(open_panel):
         "a refusal at Save is the field's, not the sheet's")
 
 
+def test_a_second_save_after_a_refusal_clears_it(open_panel):
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
+                      local={RATE_SHEET_KEY: WRITTEN_SHEET})
+    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
+    _google_publishes(page, {"status": 401, "body": "<html>Sign in</html>"})
+    _open_finance(page)
+    _paste(page, PUBLISHED_LINK)
+    page.click("#fx-sheet-copy")
+    _result_settles(page)
+    assert page.get_attribute("#fx-sheet-tsv", "aria-invalid") == "true"
+    # He publishes the sheet and presses Save again, the field untouched.
+    _google_publishes(page, {"status": 200, "body": PUBLISHED_TSV})
+    page.click("#fx-sheet-copy")
+    _result_settles(page)
+    assert _kept(page)["result"] == "pass"
+    assert page.get_attribute("#fx-sheet-tsv", "aria-invalid") is None
+    assert "err" not in page.get_attribute("#fx-sheet-copy-result", "class")
+    assert text_of(page, "#fx-sheet-copy-result").endswith(": it shows the newest rows.")
+
+
 def test_a_link_google_cannot_be_reached_for_is_refused(open_panel):
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
                       local={RATE_SHEET_KEY: WRITTEN_SHEET})
@@ -17453,6 +17473,21 @@ def test_a_first_miss_is_neutral(open_panel):
     assert "err" not in page.get_attribute("#fx-sheet-copy-result", "class")
     assert text_of(page, "#fx-sheet-copy-result").endswith(
         "yet. The card checks again in an hour.")
+
+
+def test_update_now_turns_a_link_red_that_still_lacks_an_earlier_write(open_panel):
+    """With the switch off, Update now is the only check: it must be a later run."""
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(pending=269),
+                      local={**SAVED_LINK, RATE_SHEET_KEY: {**WRITTEN_SHEET, "auto": False}})
+    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
+    # Google's copy still lacks the newest key, written 2026-12-17 06:02, long ago.
+    _google_publishes(page, {"status": 200, "body": "\r\n".join(PUBLISHED_TSV.split("\r\n")[:2])})
+    _open_finance(page)
+    page.click("#fx-sheet-update")
+    page.wait_for_function(
+        f"async () => ((await chrome.storage.local.get('{LINK_STORE_KEY}'))"
+        f"['{LINK_STORE_KEY}'] || {{}}).checkedAt !== '{SAVED['checkedAt']}'", timeout=8_000)
+    assert _kept(page)["result"] == "late"
 
 
 def test_update_now_checks_the_link_even_when_the_write_fails(open_panel):

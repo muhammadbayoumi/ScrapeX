@@ -680,6 +680,12 @@ test("Save keeps a link only once it answered, and a link Google refuses is not 
   assert.deepEqual(kept.record.link, {url: LINK, sheetId: record.id,
                                       checkedAt: "2026-12-18T07:00:00.000Z", result: "pass"});
   assert.equal(addInLink(kept.record), LINK);
+  // A first row that is not the rates header is refused: with the header on record, and
+  // on a record no write of this build reached, where the first cell decides.
+  const notRates = async (stored) => saveLink(LINK, stored, {fetchImpl: async () => ({
+    status: 200, text: async () => "DATE\tRATE\n2026-12-17\t1\n"})});
+  assert.deepEqual(await notRates(record), {refused: {result: "header"}});
+  assert.deepEqual(await notRates({...record, header: undefined}), {refused: {result: "header"}});
   // Unreachable is refused too: a link nobody read is never kept.
   assert.deepEqual(await saveLink(LINK, record, {fetchImpl: async () => { throw new TypeError(); }}),
                    {refused: {result: "unreachable"}});
