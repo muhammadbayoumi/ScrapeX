@@ -36,9 +36,10 @@ import {
   DEFAULT_WORKBOOK, SHEET_FOLDER,
 } from "./sheets.js";
 import {
-  NOT_CHECKED, NO_LINK, PUBLISH_STEPS, RECREATED_LINK, SAVED_HINT, STORE_KEY, addInLink,
+  LINK_KEY, NOT_CHECKED, NO_LINK, PUBLISH_STEPS, RECREATED_LINK, SAVED_HINT, STORE_KEY, addInLink,
   armAlarm, checkSavedLink, isLocked, linkNeedsAttention, linkText, outcomeOf, readEnginePage,
-  readStored, refusalText, saveLink, sheetNote, sheetStatus, updateSheet, writeStored,
+  readStored, refusalText, saveLink, sheetNote, sheetStatus, updateSheet, withLink,
+  writeLink, writeStored,
 } from "./ratesheet.js";
 // `deadlineForLocalRequest` and `fetchWithDeadline` left with the request path
 // they belonged to; backend.js is their only caller now.
@@ -1708,25 +1709,33 @@ async function saveExchangeRateSheetLink() {
   fxSheet.checking = true;
   fxSheet.refusal = null;
   renderExchangeRateSheet();
-  const stored = await readStored();
-  // A sheet written before #2196 has no header on record yet; the engine's answer has it.
-  const header = stored.header || (fxSheet.peek && fxSheet.peek.header) || null;
-  let answer;
   try {
-    answer = await saveLink(text, header ? {...stored, header} : stored);
+    const stored = await readStored();
+    // A sheet written before #2196 has no header on record yet; the engine's answer has it.
+    const header = stored.header || (fxSheet.peek && fxSheet.peek.header) || null;
+    const answer = await saveLink(text, header ? {...stored, header} : stored);
+    // He edited the field while Google answered: this answer is for text that is gone.
+    if (seq !== fxSheet.linkSeq) return;
+    if (answer.record) {
+      // The link alone: a write run may be saving the sheet's record meanwhile (#2196).
+      await writeLink(answer.record.link, {replace: true});
+      fxSheet.stored = {...fxSheet.stored, link: answer.record.link};
+      fxSheet.draft = null;
+    } else {
+      fxSheet.refusal = answer.refused;
+    }
+  } catch (err) {
+    // A store that refused the write, or any other surprise: said under the field, and
+    // the button is free again.
+    if (seq === fxSheet.linkSeq) {
+      fxSheet.refusal = {result: "failed", message: String((err && err.message) || err)};
+    }
   } finally {
-    if (seq === fxSheet.linkSeq) fxSheet.checking = false;
+    if (seq === fxSheet.linkSeq) {
+      fxSheet.checking = false;
+      renderExchangeRateSheet();
+    }
   }
-  // He edited the field while Google answered: this answer is for text that is gone.
-  if (seq !== fxSheet.linkSeq) return;
-  if (answer.record) {
-    await writeStored(answer.record);
-    fxSheet.stored = answer.record;
-    fxSheet.draft = null;
-  } else {
-    fxSheet.refusal = answer.refused;
-  }
-  renderExchangeRateSheet();
 }
 
 function editExchangeRateSheetLink(event) {
@@ -1803,7 +1812,8 @@ async function runExchangeRateSheet({recreate = false} = {}) {
   }
   // Update now checks the saved link too, whatever the write did (#2196).
   try {
-    await writeStored(await checkSavedLink(await readStored(), {runStartedAt: startedAt}));
+    const checked = await checkSavedLink(await readStored(), {runStartedAt: startedAt});
+    if (checked.link) await writeLink(checked.link);
   } finally {
     fxSheet.busy = "";
     await loadExchangeRateSheet({askGoogle: false});
@@ -13234,11 +13244,21 @@ function wireDeferredControls() {
   // The hourly check writes from the service worker; an open card follows it.
   if (chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== "local" || !(STORE_KEY in changes) || fxSheet.busy) return;
-      const before = changes[STORE_KEY].oldValue || {};
-      fxSheet.stored = changes[STORE_KEY].newValue || {};
-      if (before.running && !fxSheet.stored.running) loadExchangeRateSheet({askGoogle: false});
-      else renderExchangeRateSheet();
+      if (area !== "local" || fxSheet.busy) return;
+      if (STORE_KEY in changes) {
+        const before = changes[STORE_KEY].oldValue || {};
+        // The record alone holds no link (#2196): keep the one the card already shows,
+        // while it belongs to this sheet.
+        fxSheet.stored = withLink(changes[STORE_KEY].newValue || {}, fxSheet.stored.link);
+        if (before.running && !fxSheet.stored.running) {
+          loadExchangeRateSheet({askGoogle: false});
+          return;
+        }
+      }
+      if (LINK_KEY in changes) {
+        fxSheet.stored = withLink(fxSheet.stored, changes[LINK_KEY].newValue);
+      }
+      if (STORE_KEY in changes || LINK_KEY in changes) renderExchangeRateSheet();
     });
   }
   $("finance-converter-amount").addEventListener("input", updateFinanceConverter);

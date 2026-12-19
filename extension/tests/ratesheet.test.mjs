@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import {
   addInLink, ALARM, checkSavedLink, isLocked, judgeLink, LINK_GRACE_MINUTES, linkNeedsAttention,
   linkText, LOCK_MINUTES, NO_LINK, outcomeOf, parsePublishLink, readEnginePage, readPublished,
-  refusalText, saveLink, sheetNote, sheetStatus, STORE_KEY, updateSheet,
+  LINK_KEY, readStored, refusalText, saveLink, sheetNote, sheetStatus, STORE_KEY, updateSheet,
+  withLink, writeLink, writeStored,
 } from "../ratesheet.js";
 import { appendRows, SheetsError } from "../sheets.js";
 import { listen, runAutomatic } from "../ratealarm.js";
@@ -625,7 +626,11 @@ test("a read is judged in #2196's order: refusal, header, newest key, then the r
   assert.deepEqual(judge({status: null, unreachable: true}), {result: "unreachable"});
   assert.deepEqual(judge({status: 401}), {result: "status", status: 401});
   assert.deepEqual(judge({status: 404}), {result: "status", status: 404});
-  assert.deepEqual(judge(READ, {...KEPT, header: undefined}), {result: "no-header"});
+  // No header on record yet (a sheet no write of this build reached): the first cell decides.
+  assert.deepEqual(judge({...READ, header: ["RATE_KEY", "OTHER"]}, {...KEPT, header: undefined}),
+                   {result: "basic"});
+  assert.deepEqual(judge({...READ, header: ["DATE"]}, {...KEPT, header: undefined}),
+                   {result: "header"});
   assert.deepEqual(judge({...READ, header: ["DATE"]}), {result: "header"});
   assert.deepEqual(judge({...READ, header: [...HEADER, "EXTRA"]}), {result: "header"});
   assert.deepEqual(judge(READ, {...KEPT, newestKey: ""}), {result: "basic"});
@@ -672,9 +677,8 @@ test("Save keeps a link only once it answered, and a link Google refuses is not 
   assert.ok(!google.calls.some((c) => c.includes("/spreadsheets/d/x")), "a wrong link is never read");
   google.publishTab(LINK, record.id, H);
   const kept = await save(`  ${LINK} `, {...record, recreated: true});
-  assert.deepEqual(kept.record.link, {url: LINK, checkedAt: "2026-12-18T07:00:00.000Z",
-                                      result: "pass"});
-  assert.equal(kept.record.recreated, false);
+  assert.deepEqual(kept.record.link, {url: LINK, sheetId: record.id,
+                                      checkedAt: "2026-12-18T07:00:00.000Z", result: "pass"});
   assert.equal(addInLink(kept.record), LINK);
   // Unreachable is refused too: a link nobody read is never kept.
   assert.deepEqual(await saveLink(LINK, record, {fetchImpl: async () => { throw new TypeError(); }}),
@@ -800,7 +804,7 @@ test("the link's trouble is said after a failure and pending rows, before up to 
   assert.equal(said({stored: bad, pending: 3})[1], "3 new rows to write");
   assert.equal(said({stored: {...bad, outcome: {ok: false, status: 500, message: "x"}}})[1],
                "Google returned 500: x");
-  for (const result of ["pass", "basic", "behind", "unreachable", "no-header"]) {
+  for (const result of ["pass", "basic", "behind", "unreachable"]) {
     assert.equal(said({stored: {...bad, link: {...bad.link, result}}})[1], "Sheet up to date");
   }
   // A link field with no sheet behind it is no link.
@@ -827,14 +831,15 @@ test("every result has its words, and who checks next follows the switch", () =>
   assert.match(text({result: "header"}), /not the rates header \(RATE_KEY…\)/);
   assert.match(text({result: "rows", rows: 1, expected: 538}),
                /shows 1 row; T_EXCHANGE_RATES holds 538 rows\./);
-  assert.match(text({result: "no-header"}), /does not know the sheet's header yet/);
+  assert.throws(() => text({result: "no-header"}), /No link text for no-header/);
   assert.throws(() => text({result: "new"}), /No link text for new/);
   assert.match(refusalText({result: "shape"}), /^This is not a Publish to web link\. .*has output=tsv\.$/);
   assert.equal(refusalText({result: "status", status: 401}),
                "Google answered 401. Check that the sheet is published to the web, then save again.");
   assert.match(refusalText({result: "unreachable"}), /^Could not reach Google\./);
   assert.match(refusalText({result: "header"}), /^Its first row is not the rates header/);
-  assert.match(refusalText({result: "no-header"}), /Start the engine/);
+  assert.equal(refusalText({result: "failed", message: "QUOTA_BYTES quota exceeded"}),
+               "Could not save the link: QUOTA_BYTES quota exceeded. Save again.");
   assert.throws(() => refusalText({result: "pass"}), /No refusal text for pass/);
   assert.equal(NO_LINK, "No link saved for the add-in.");
 });
@@ -847,23 +852,25 @@ test("the hourly check reads the saved link whatever the write did", async () =>
   const saved = (await saveLink(LINK, first.record, {fetchImpl: google.fetch})).record;
   const engineDown = async (url, init) => (url.startsWith("http://engine")
     ? Promise.reject(new TypeError("refused")) : automaticFetch(google, rows)(url, init));
-  const storage = memoryStorage({[STORE_KEY]: {...saved, auto: true}});
+  const storage = memoryStorage({[STORE_KEY]: {...saved, auto: true}, [LINK_KEY]: saved.link});
   google.published.delete(LINK);
   assert.equal(await runAutomatic({storage, ...chromeIdentity("tok"), fetchImpl: engineDown,
                                    backend: async () => "http://engine",
                                    now: () => "2026-12-18T09:00:00.000Z"}), "failed");
   const kept = storage.held[STORE_KEY];
   assert.equal(kept.outcome.kind, "engine-down");
-  assert.deepEqual(kept.link, {url: LINK, checkedAt: "2026-12-18T09:00:00.000Z",
-                               result: "status", status: 404});
+  assert.deepEqual(storage.held[LINK_KEY], {url: LINK, sheetId: first.record.id,
+                                            checkedAt: "2026-12-18T09:00:00.000Z",
+                                            result: "status", status: 404});
+  assert.equal(kept.link, undefined, "the record never holds the link");
   // Signed out of Chrome: the write is refused, the link is still read.
-  const signedOut = memoryStorage({[STORE_KEY]: {...saved, auto: true}});
+  const signedOut = memoryStorage({[STORE_KEY]: {...saved, auto: true}, [LINK_KEY]: saved.link});
   google.publishTab(LINK, first.record.id, H);
   assert.equal(await runAutomatic({storage: signedOut, ...chromeIdentity(""),
                                    fetchImpl: automaticFetch(google, rows),
                                    backend: async () => "http://engine",
                                    now: () => "2026-12-18T09:00:00.000Z"}), "failed");
-  assert.equal(signedOut.held[STORE_KEY].link.result, "pass");
+  assert.equal(signedOut.held[LINK_KEY].result, "pass");
 });
 
 test("the hourly check turns a link red that still lacks an earlier run's rows", async () => {
@@ -875,11 +882,65 @@ test("the hourly check turns a link red that still lacks an earlier run's rows",
   // The last write, two hours before this run, left a key Google has not republished.
   const storage = memoryStorage({[STORE_KEY]: {
     ...saved, auto: true, newestKey: "2026-12-18|USD|KWD|OFFICIAL",
-    newestWrittenAt: "2026-12-18T07:00:00.000Z"}});
+    newestWrittenAt: "2026-12-18T07:00:00.000Z"}, [LINK_KEY]: saved.link});
   const engineDown = async (url, init) => (url.startsWith("http://engine")
     ? Promise.reject(new TypeError("refused")) : automaticFetch(google, rows)(url, init));
   await runAutomatic({storage, ...chromeIdentity("tok"), fetchImpl: engineDown,
                       backend: async () => "http://engine",
                       now: () => "2026-12-18T09:00:00.000Z"});
-  assert.equal(storage.held[STORE_KEY].link.result, "late");
+  assert.equal(storage.held[LINK_KEY].result, "late");
+});
+
+test("a link saved while a write runs survives the write's saves of the record", async () => {
+  const google = new FakeGoogle();
+  const rows = [[1, row("2026-12-16", "0.3101")]];
+  const first = await write(google, rows);
+  rows.push([2, row("2026-12-17", "0.3102")]);
+  const storage = memoryStorage({[STORE_KEY]: {...first.record, auto: true}});
+  const NEW = LINK.replace("2PACX-", "2PACX-new");
+  let saved = false;
+  const inner = automaticFetch(google, rows);
+  // The owner presses Save while the hourly write appends its rows.
+  const fetchImpl = async (url, init) => {
+    if (!saved && String(url).includes(":append")) {
+      saved = true;
+      await writeLink({url: NEW, sheetId: first.record.id, checkedAt: "s", result: "pass"},
+                      {replace: true}, storage);
+    }
+    return inner(url, init);
+  };
+  assert.equal(await runAutomatic({storage, ...chromeIdentity("tok"), fetchImpl,
+                                   backend: async () => "http://engine",
+                                   now: () => "2026-12-18T09:00:00.000Z"}), "written");
+  assert.ok(saved, "the Save landed inside the write");
+  assert.equal(storage.held[LINK_KEY].url, NEW, "the write never undoes a Save");
+  assert.equal(storage.held[STORE_KEY].link, undefined);
+  assert.equal(storage.held[STORE_KEY].lastId, 2, "and the Save never undoes the write");
+  assert.equal(storage.held[STORE_KEY].running, undefined);
+});
+
+test("a check that ends after a newer Save never puts the old link back", async () => {
+  const storage = memoryStorage({[LINK_KEY]: {url: "new", sheetId: "s1", result: "pass"}});
+  assert.equal(await writeLink({url: "old", sheetId: "s1", result: "status", status: 404}, {},
+                               storage), false);
+  assert.equal(storage.held[LINK_KEY].url, "new");
+  // The same link's check is kept.
+  assert.equal(await writeLink({url: "new", sheetId: "s1", result: "late"}, {}, storage), true);
+  assert.equal(storage.held[LINK_KEY].result, "late");
+  // A link saved for another sheet is not this one's: its check is not kept either.
+  assert.equal(await writeLink({url: "new", sheetId: "s2", result: "pass"}, {}, storage), false);
+});
+
+test("the record and the link are stored apart, and a link reads only with its sheet", async () => {
+  const storage = memoryStorage({});
+  await writeStored({id: "s1", lastId: 3, link: {url: "x", sheetId: "s1"}}, storage);
+  assert.deepEqual(storage.held[STORE_KEY], {id: "s1", lastId: 3});
+  assert.deepEqual(await readStored(storage), {id: "s1", lastId: 3});
+  await writeLink({url: "x", sheetId: "s1"}, {replace: true}, storage);
+  assert.deepEqual((await readStored(storage)).link, {url: "x", sheetId: "s1"});
+  // A recreated sheet has a new id: the old sheet's link is not its link.
+  await writeStored({id: "s2", lastId: 0, recreated: true}, storage);
+  assert.equal((await readStored(storage)).link, undefined);
+  assert.equal(addInLink(await readStored(storage)), "");
+  assert.deepEqual(withLink({id: "s2", link: {url: "y", sheetId: "s2"}}, null), {id: "s2"});
 });

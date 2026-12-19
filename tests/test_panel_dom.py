@@ -17031,9 +17031,11 @@ PUBLISHED_TSV = "\r\n".join([
     "2026-12-16|USD|KWD|OFFICIAL\t2026-12-16\tUSD\tKWD\t0.3101\tOFFICIAL\tCBK\t",
     "2026-12-17|USD|KWD|OFFICIAL\t2026-12-17\tUSD\tKWD\t0.3102\tOFFICIAL\tCBK\t",
 ])
-SAVED_LINK = {**WRITTEN_SHEET, "link": {"url": PUBLISHED_LINK,
-                                        "checkedAt": "2026-12-17T06:03:00Z",
-                                        "result": "pass"}}
+#: The link lives under its own key, so a write run that saves the record cannot undo a Save.
+LINK_STORE_KEY = "exchangeRateSheetLink"
+SAVED = {"url": PUBLISHED_LINK, "sheetId": "sheet1", "checkedAt": "2026-12-17T06:03:00Z",
+         "result": "pass"}
+SAVED_LINK = {RATE_SHEET_KEY: WRITTEN_SHEET, LINK_STORE_KEY: SAVED}
 
 
 def _rate_sheet(**over):
@@ -17130,11 +17132,10 @@ def _google_publishes(page, answer):
     }""", answer)
 
 
-def _kept(page):
-    """What chrome.storage.local holds for the card now."""
-    return page.evaluate(
-        f"async () => (await chrome.storage.local.get('{RATE_SHEET_KEY}'))"
-        f"['{RATE_SHEET_KEY}']")
+def _kept(page, key=LINK_STORE_KEY):
+    """What chrome.storage.local holds under `key` now: the saved link, by default."""
+    return page.evaluate(f"async () => (await chrome.storage.local.get('{key}'))['{key}'] "
+                         "|| null")
 
 
 def _paste(page, text):
@@ -17148,7 +17149,7 @@ def _result_settles(page):
 
 def test_a_written_sheet_is_up_to_date_with_its_link_for_the_add_in(open_panel):
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
-                      local={RATE_SHEET_KEY: SAVED_LINK})
+                      local=SAVED_LINK)
     _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
     page.evaluate("""() => {
       window.__copied = [];
@@ -17186,7 +17187,7 @@ def test_a_written_sheet_is_up_to_date_with_its_link_for_the_add_in(open_panel):
 
 def test_a_refused_copy_says_press_ctrl_c_and_selects_the_link(open_panel):
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
-                      local={RATE_SHEET_KEY: SAVED_LINK})
+                      local=SAVED_LINK)
     _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
     page.evaluate("""() => {
       navigator.clipboard.writeText = () => Promise.reject(new Error("denied"));
@@ -17242,9 +17243,10 @@ def test_a_pasted_link_that_google_serves_is_checked_without_cookies_and_kept(op
     assert [r["url"] for r in read] == [PUBLISHED_LINK], "the trimmed link, read once"
     assert read[0]["credentials"] == "omit", "the add-in reads it with no sign-in"
     kept = _kept(page)
-    assert kept["link"]["url"] == PUBLISHED_LINK
-    assert kept["link"]["result"] == "pass"
-    assert kept["recreated"] is False, "a saved new link ends the recreated note"
+    assert kept["url"] == PUBLISHED_LINK
+    assert kept["result"] == "pass"
+    assert kept["sheetId"] == "sheet1", "kept for this sheet"
+    assert "link" not in _kept(page, RATE_SHEET_KEY), "Save never writes the sheet's record"
     assert page.input_value("#fx-sheet-tsv") == PUBLISHED_LINK
     assert text_of(page, "#fx-sheet-copy") == "Copy"
     assert text_of(page, "#fx-sheet-copy-result").endswith(": it shows the newest rows.")
@@ -17268,7 +17270,7 @@ def test_a_pasted_link_that_answers_401_is_refused_and_not_kept(open_panel):
     assert page.get_attribute("#fx-sheet-tsv", "aria-invalid") == "true"
     assert text_of(page, "#fx-sheet-copy") == "Save", "still his to fix and save again"
     assert page.input_value("#fx-sheet-tsv") == PUBLISHED_LINK, "his text stays"
-    assert "link" not in _kept(page)
+    assert _kept(page) is None
     assert text_of(page, "#fx-sheet-state-title") == "Sheet up to date", (
         "a refusal at Save is the field's, not the sheet's")
 
@@ -17284,7 +17286,7 @@ def test_a_link_google_cannot_be_reached_for_is_refused(open_panel):
     _result_settles(page)
     assert text_of(page, "#fx-sheet-copy-result") == (
         "Could not reach Google. Check the connection, then save again.")
-    assert "link" not in _kept(page)
+    assert _kept(page) is None
 
 
 def test_a_link_to_the_wrong_tab_is_refused_by_its_row_count(open_panel):
@@ -17300,7 +17302,7 @@ def test_a_link_to_the_wrong_tab_is_refused_by_its_row_count(open_panel):
     assert text_of(page, "#fx-sheet-copy-result") == (
         "This link shows 2 rows; T_EXCHANGE_RATES holds 538 rows. Publish T_EXCHANGE_RATES.")
     assert page.get_attribute("#fx-sheet-tsv", "aria-invalid") == "true"
-    assert "link" not in _kept(page)
+    assert _kept(page) is None
 
 
 def test_a_link_that_is_not_a_publish_link_is_refused_without_asking_google(open_panel):
@@ -17317,7 +17319,7 @@ def test_a_link_that_is_not_a_publish_link_is_refused_without_asking_google(open
         "This is not a Publish to web link.")
     assert page.get_attribute("#fx-sheet-tsv", "aria-invalid") == "true"
     assert page.evaluate("() => window.__sx_google_read") == []
-    assert "link" not in _kept(page)
+    assert _kept(page) is None
 
 
 def test_enter_in_the_field_saves(open_panel):
@@ -17330,19 +17332,19 @@ def test_enter_in_the_field_saves(open_panel):
     page.press("#fx-sheet-tsv", "Enter")
     page.wait_for_function("() => document.getElementById('fx-sheet-copy').dataset.mode"
                            " === 'copy'")
-    assert _kept(page)["link"]["url"] == PUBLISHED_LINK
+    assert _kept(page)["url"] == PUBLISHED_LINK
 
 
 def test_an_edit_returns_the_button_to_save_and_keeps_the_saved_link(open_panel):
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
-                      local={RATE_SHEET_KEY: SAVED_LINK})
+                      local=SAVED_LINK)
     _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
     _open_finance(page)
     _paste(page, PUBLISHED_LINK + "x")
     assert text_of(page, "#fx-sheet-copy") == "Save"
     assert text_of(page, "#fx-sheet-copy-result") == "Not checked yet. Press Save to check it."
     assert text_of(page, "#fx-sheet-link-hint").startswith("In the sheet, choose File")
-    assert _kept(page)["link"]["url"] == PUBLISHED_LINK, "an edit is never kept unchecked"
+    assert _kept(page)["url"] == PUBLISHED_LINK, "an edit is never kept unchecked"
     _paste(page, "")
     assert page.is_disabled("#fx-sheet-copy"), "a cleared field has nothing to save"
     _paste(page, PUBLISHED_LINK)
@@ -17365,7 +17367,7 @@ def test_an_answer_for_text_he_has_since_edited_is_dropped(open_panel):
     assert text_of(page, "#fx-sheet-copy") == "Save"
     page.evaluate(f"() => window.__sx_release({{status: 200, body: {PUBLISHED_TSV!r}}})")
     page.wait_for_timeout(200)
-    assert "link" not in _kept(page), "the answer was for text that is gone"
+    assert _kept(page) is None, "the answer was for text that is gone"
     assert page.input_value("#fx-sheet-tsv") == PUBLISHED_LINK + "&gid=7"
     assert text_of(page, "#fx-sheet-copy") == "Save"
     assert text_of(page, "#fx-sheet-copy-result") == "No link saved for the add-in."
@@ -17384,9 +17386,30 @@ def test_a_sheet_written_before_the_link_check_takes_its_header_from_the_engine(
     _paste(page, PUBLISHED_LINK)
     page.click("#fx-sheet-copy")
     _result_settles(page)
-    assert _kept(page)["link"]["result"] == "basic"
+    assert _kept(page)["result"] == "basic"
     assert text_of(page, "#fx-sheet-copy-result").endswith(
         ": it answers with the rates header. The card checks the rows after the next write.")
+
+
+def test_a_store_that_refuses_the_save_says_so_and_frees_the_button(open_panel):
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
+                      local={RATE_SHEET_KEY: WRITTEN_SHEET})
+    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
+    _google_publishes(page, {"status": 200, "body": PUBLISHED_TSV})
+    _open_finance(page)
+    page.evaluate("""() => {
+      const inner = chrome.storage.local.set;
+      chrome.storage.local.set = (patch) => ('exchangeRateSheetLink' in patch
+        ? Promise.reject(new Error("QUOTA_BYTES quota exceeded")) : inner(patch));
+    }""")
+    _paste(page, PUBLISHED_LINK)
+    page.click("#fx-sheet-copy")
+    _result_settles(page)
+    assert text_of(page, "#fx-sheet-copy-result") == (
+        "Could not save the link: QUOTA_BYTES quota exceeded. Save again.")
+    assert text_of(page, "#fx-sheet-copy") == "Save"
+    assert page.get_attribute("#fx-sheet-tsv", "aria-invalid") == "true"
+    assert page.js_errors == []
 
 
 def test_save_works_with_the_engine_down(open_panel):
@@ -17399,14 +17422,14 @@ def test_save_works_with_the_engine_down(open_panel):
     _paste(page, PUBLISHED_LINK)
     page.click("#fx-sheet-copy")
     _result_settles(page)
-    assert _kept(page)["link"]["result"] == "pass"
+    assert _kept(page)["result"] == "pass"
 
 
 def test_a_saved_link_that_stopped_is_marked_on_the_status_but_not_invalid(open_panel):
-    late = {**SAVED_LINK, "link": {**SAVED_LINK["link"], "result": "late",
+    late = {**SAVED_LINK, LINK_STORE_KEY: {**SAVED, "result": "late",
                                    "writtenAt": "2026-12-17T06:02:00Z"}}
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
-                      local={RATE_SHEET_KEY: late})
+                      local=late)
     _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
     _open_finance(page)
     assert page.get_attribute("#fx-sheet-state", "data-tone") == "error"
@@ -17420,10 +17443,10 @@ def test_a_saved_link_that_stopped_is_marked_on_the_status_but_not_invalid(open_
 
 
 def test_a_first_miss_is_neutral(open_panel):
-    behind = {**SAVED_LINK, "link": {**SAVED_LINK["link"], "result": "behind",
+    behind = {**SAVED_LINK, LINK_STORE_KEY: {**SAVED, "result": "behind",
                                      "writtenAt": "2026-12-17T06:02:00Z"}}
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
-                      local={RATE_SHEET_KEY: behind})
+                      local=behind)
     _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
     _open_finance(page)
     assert text_of(page, "#fx-sheet-state-title") == "Sheet up to date"
@@ -17434,20 +17457,20 @@ def test_a_first_miss_is_neutral(open_panel):
 
 def test_update_now_checks_the_link_even_when_the_write_fails(open_panel):
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(pending=269),
-                      local={RATE_SHEET_KEY: SAVED_LINK})
+                      local=SAVED_LINK)
     _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
     _google_publishes(page, {"status": 404, "body": "Not Found"})
     _open_finance(page)
     page.click("#fx-sheet-update")
     page.wait_for_function("() => window.__sx_google_read.length === 1", timeout=8_000)
     page.wait_for_function(
-        f"async () => (await chrome.storage.local.get('{RATE_SHEET_KEY}'))"
-        f"['{RATE_SHEET_KEY}'].link.result === 'status'", timeout=8_000)
+        f"async () => ((await chrome.storage.local.get('{LINK_STORE_KEY}'))"
+        f"['{LINK_STORE_KEY}'] || {{}}).result === 'status'", timeout=8_000)
     assert page.evaluate("() => window.__sx_google_read[0].credentials") == "omit"
     page.wait_for_function(
         "() => document.getElementById('fx-sheet-copy-result').textContent"
         ".includes('Google answered 404.')", timeout=8_000)
-    assert _kept(page)["link"]["url"] == PUBLISHED_LINK, "a failing check keeps the link"
+    assert _kept(page)["url"] == PUBLISHED_LINK, "a failing check keeps the link"
 
 
 def test_rows_stored_since_the_last_write_are_not_called_up_to_date(open_panel):

@@ -11,8 +11,10 @@
 // spreadsheet's id and link, the account that made it, the tabs' gids, the last stored
 // row written (`lastId`), when it was written and checked, what the last write left in
 // the history (its header, its row count, its newest key and when that key was written),
-// the link the owner pasted for the add-in and its last check (#2196), the switch, the
-// last outcome, and a lock while a write runs.
+// the switch, the last outcome, and a lock while a write runs. The link the owner pasted
+// for the add-in and its last check live apart, under LINK_KEY (#2196): a write run
+// writes STORE_KEY back after every piece from the copy it read when it started, so a
+// link kept in that record and saved meanwhile was undone by the run's next save.
 
 import {
   appendRows, createSpreadsheet, fileState, putRows, readColumn, SheetsError, updateRows,
@@ -20,6 +22,8 @@ import {
 } from "./sheets.js";
 
 export const STORE_KEY = "exchangeRateSheet";
+//: The add-in's link, written only by Save and by the link check, never by a write run.
+export const LINK_KEY = "exchangeRateSheetLink";
 export const ALARM = "exchange-rate-sheet";
 //: The switch's promise, "Checks for new rates every hour while Chrome is open."
 export const PERIOD_MINUTES = 60;
@@ -61,13 +65,41 @@ export async function readEnginePage(afterId, {base, peek = false, fetchImpl = f
   return page;
 }
 
+/**
+ * The sheet's record, with the add-in's link as `link` when one was saved for this very
+ * sheet: a link carries the id of the sheet it was saved for, so a recreated sheet,
+ * which has a new id and a new published link, starts with none.
+ */
 export async function readStored(storage = chrome.storage.local) {
-  const found = await storage.get(STORE_KEY);
-  return found[STORE_KEY] || {};
+  return withLink((await storage.get(STORE_KEY))[STORE_KEY] || {},
+                  (await storage.get(LINK_KEY))[LINK_KEY]);
 }
 
+/** The record with `link` set to this link when it was saved for this sheet, else none. */
+export function withLink(record, link) {
+  const {link: _ignored, ...rest} = record;
+  return link && rest.id && link.sheetId === rest.id ? {...rest, link} : rest;
+}
+
+/** The sheet's record, without the link, which only `writeLink` writes. */
 export async function writeStored(record, storage = chrome.storage.local) {
-  await storage.set({[STORE_KEY]: record});
+  const {link: _ignored, ...rest} = record;
+  await storage.set({[STORE_KEY]: rest});
+}
+
+/**
+ * Keep a link and its check. Save passes `{replace: true}`: the owner's paste wins. A
+ * check keeps its result only while the saved link is still the one it read, so a check
+ * that ends after a newer Save never puts the old link back.
+ */
+export async function writeLink(link, {replace = false} = {},
+                                storage = chrome.storage.local) {
+  if (!replace) {
+    const held = (await storage.get(LINK_KEY))[LINK_KEY];
+    if (!held || held.url !== link.url || held.sheetId !== link.sheetId) return false;
+  }
+  await storage.set({[LINK_KEY]: link});
+  return true;
 }
 
 /** Whether another write holds the lock, at `now`. */
@@ -151,9 +183,12 @@ const sameHeader = (a, b) => Array.isArray(b) && a.length === b.length
 export function judgeLink(read, stored, {at, atSave = false, runStartedAt = ""} = {}) {
   if (read.unreachable) return {result: "unreachable"};
   if (read.status !== 200) return {result: "status", status: read.status};
-  if (!stored.header) return {result: "no-header"};
-  if (!sameHeader(read.header, stored.header)) return {result: "header"};
-  if (!stored.newestKey) return {result: "basic"};
+  // A sheet no write of this build has reached keeps no header yet; the owner's rule for
+  // it is a 200 that starts with the RATE_KEY header (#2196), checked on its first cell.
+  if (stored.header ? !sameHeader(read.header, stored.header) : read.header[0] !== "RATE_KEY") {
+    return {result: "header"};
+  }
+  if (!stored.header || !stored.newestKey) return {result: "basic"};
   if (!read.keys.includes(stored.newestKey)) {
     const written = Date.parse(stored.newestWrittenAt || "");
     const later = Boolean(runStartedAt) && Number.isFinite(written)
@@ -170,13 +205,16 @@ export function judgeLink(read, stored, {at, atSave = false, runStartedAt = ""} 
 }
 
 //: Results that refuse a link at Save; at a later check the link is kept and they show.
-const REFUSED = new Set(["unreachable", "status", "no-header", "header", "rows"]);
+const REFUSED = new Set(["unreachable", "status", "header", "rows"]);
 //: Results that put the card's status on "The add-in's link needs attention".
 const NEEDS_ATTENTION = new Set(["late", "status", "header", "rows"]);
 
 /**
  * The owner's Save: the link checked, and the record to keep, or the refusal. Answers
- * `{record}` when kept, `{refused}` (a judgement, or `{result: "shape"}`) when not.
+ * `{record}` when kept, `{refused}` (a judgement, or `{result: "shape"}`) when not. The
+ * caller keeps `record.link` with `writeLink(..., {replace: true})`, never the record: a
+ * write run may be saving the record meanwhile. A recreated sheet's note needs no
+ * clearing, as it shows only while this sheet has no link.
  */
 export async function saveLink(text, stored, {fetchImpl = fetch,
                                               now = () => new Date().toISOString()} = {}) {
@@ -189,10 +227,14 @@ export async function saveLink(text, stored, {fetchImpl = fetch,
   const at = now();
   const judged = judgeLink(await readPublished(url, {fetchImpl}), stored, {at, atSave: true});
   if (REFUSED.has(judged.result)) return {refused: judged};
-  return {record: {...stored, link: {url, checkedAt: at, ...judged}, recreated: false}};
+  return {record: {...stored, link: {url, sheetId: stored.id, checkedAt: at, ...judged}}};
 }
 
-/** Check the saved link again, after a write run, whatever the write's outcome. */
+/**
+ * Check the saved link again, after a write run, whatever the write's outcome. Answers the
+ * record with the new check as `link`; the caller keeps it with `writeLink`, which drops it
+ * if a newer Save replaced the link meanwhile.
+ */
 export async function checkSavedLink(stored, {fetchImpl = fetch, runStartedAt = "",
                                               now = () => new Date().toISOString()} = {}) {
   const url = addInLink(stored);
@@ -200,7 +242,7 @@ export async function checkSavedLink(stored, {fetchImpl = fetch, runStartedAt = 
   const at = now();
   const judged = judgeLink(await readPublished(url, {fetchImpl}), stored,
                            {at, runStartedAt});
-  return {...stored, link: {url, checkedAt: at, ...judged}};
+  return {...stored, link: {url, sheetId: stored.id, checkedAt: at, ...judged}};
 }
 
 /**
@@ -236,15 +278,14 @@ export function refusalText(refused) {
     case "status":
       return `Google answered ${refused.status}. Check that the sheet is published to the ` +
         "web, then save again.";
-    case "no-header":
-      return "The card does not know the sheet's header yet. Start the engine from " +
-        "Engines and press Update now, then save again.";
     case "header":
       return "Its first row is not the rates header (RATE_KEY…). Publish T_EXCHANGE_RATES " +
         "as .tsv.";
     case "rows":
       return `This link shows ${rowCount(refused.rows)}; T_EXCHANGE_RATES holds ` +
         `${rowCount(refused.expected)}. Publish T_EXCHANGE_RATES.`;
+    case "failed":
+      return `Could not save the link: ${refused.message}. Save again.`;
     default:
       throw new Error(`No refusal text for ${refused.result}.`);
   }
@@ -273,8 +314,6 @@ export function linkText(stored, {when}) {
         "are made” is ticked.";
     case "unreachable":
       return `${head}could not reach Google. ${again}`;
-    case "no-header":
-      return `${head}the card does not know the sheet's header yet. ${again}`;
     case "status":
       return `${head}Google answered ${link.status}. Check that the sheet is still ` +
         "published to the web.";
