@@ -97,8 +97,8 @@ STATES = {
                                    invalid=True,
                                    result="Its first row is not the diesel header "
                                           "(CountryKey…). Publish T_DIESEL as .tsv."),
-    "24-no-answer": dict(WRITTEN, tone="error", title="The background worker did not answer",
-                         detail="Nothing was written. Press Update now again"),
+    "24-no-answer": dict(WRITTEN, tone="loading", title="No answer yet",
+                         detail="The card shows the result when it arrives", update="busy"),
     "25-draft-kept-across-a-redraw": dict(WRITTEN, tone="neutral",
                                           title="The sheet's rows changed",
                                           detail="26,318 written, 26,325 now. The next hourly "
