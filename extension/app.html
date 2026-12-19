@@ -2216,7 +2216,7 @@
             <span id="ds-sheet-state-detail"></span>
           </div>
 
-          <div id="ds-sheet-facts" class="finance-rate-facts" aria-label="Sheet details">
+          <div id="ds-sheet-facts" class="finance-rate-facts" aria-label="In the sheet">
             <article class="finance-rate-fact">
               <span>Countries</span>
               <strong id="ds-sheet-countries">0</strong>
@@ -2263,12 +2263,12 @@
           <label class="finance-setting-row finance-toggle-row fx-sheet-auto-row"
                  for="ds-sheet-auto">
             <span class="finance-setting-copy">
-              <strong>Keep the sheet up to date</strong>
-              <small>Checks for new diesel prices every hour while Chrome is open.</small>
+              <strong id="ds-sheet-auto-name">Keep the diesel sheet up to date</strong>
+              <small id="ds-sheet-auto-hint">Checks for new diesel prices every hour while Chrome is open.</small>
             </span>
             <span class="m3-switch">
               <input id="ds-sheet-auto" type="checkbox" role="switch"
-                     aria-label="Keep the diesel sheet up to date">
+                     aria-labelledby="ds-sheet-auto-name" aria-describedby="ds-sheet-auto-hint">
               <span class="m3-switch-track" aria-hidden="true">
                 <span class="m3-switch-handle-container">
                   <span class="m3-switch-handle"></span>
