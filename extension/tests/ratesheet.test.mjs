@@ -571,6 +571,8 @@ test("the worker listens for its own alarm only", async () => {
 
 test("only a Publish-to-web TSV link on docs.google.com is taken, trimmed", () => {
   assert.equal(parsePublishLink(`  ${LINK}\n`), LINK);
+  // A no-break space from a copied page: URL would refuse it, so the paste is trimmed first.
+  assert.equal(parsePublishLink(`\u00a0${LINK}\u00a0`), LINK);
   assert.equal(parsePublishLink(LATEST_LINK), LATEST_LINK);
   for (const wrong of [
     "", "   ", "not a link", "javascript:alert(1)",
@@ -583,6 +585,7 @@ test("only a Publish-to-web TSV link on docs.google.com is taken, trimmed", () =
     LINK.replace("/pub?", "/pubhtml?"),
     // Another host, however the address dresses it up: only docs.google.com is ever read.
     LINK.replace("docs.google.com", "docs.google.com.example.com"),
+    LINK.replace("docs.google.com", "sheets.google.com"),
     LINK.replace("docs.google.com", "example.com/docs.google.com"),
     LINK.replace("https://", "https://docs.google.com@example.com/"),
   ]) {
@@ -861,4 +864,22 @@ test("the hourly check reads the saved link whatever the write did", async () =>
                                    backend: async () => "http://engine",
                                    now: () => "2026-12-18T09:00:00.000Z"}), "failed");
   assert.equal(signedOut.held[STORE_KEY].link.result, "pass");
+});
+
+test("the hourly check turns a link red that still lacks an earlier run's rows", async () => {
+  const google = new FakeGoogle();
+  const rows = [[1, row("2026-12-16", "0.3101")]];
+  const first = await write(google, rows);
+  google.publishTab(LINK, first.record.id, H);
+  const saved = (await saveLink(LINK, first.record, {fetchImpl: google.fetch})).record;
+  // The last write, two hours before this run, left a key Google has not republished.
+  const storage = memoryStorage({[STORE_KEY]: {
+    ...saved, auto: true, newestKey: "2026-12-18|USD|KWD|OFFICIAL",
+    newestWrittenAt: "2026-12-18T07:00:00.000Z"}});
+  const engineDown = async (url, init) => (url.startsWith("http://engine")
+    ? Promise.reject(new TypeError("refused")) : automaticFetch(google, rows)(url, init));
+  await runAutomatic({storage, ...chromeIdentity("tok"), fetchImpl: engineDown,
+                      backend: async () => "http://engine",
+                      now: () => "2026-12-18T09:00:00.000Z"});
+  assert.equal(storage.held[STORE_KEY].link.result, "late");
 });
