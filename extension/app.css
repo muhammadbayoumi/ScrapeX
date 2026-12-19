@@ -3004,6 +3004,20 @@
   }
   .m3-switch input:disabled { cursor: default; }
   .m3-switch input:disabled + .m3-switch-track { opacity: .38; }
+  /* Forced colours discard the track's background and its inset shadow, and the handle's
+     background: the switch drew nothing (#2205). An outline survives and takes no room,
+     and the handle and the on track keep system colours: off is an outlined track with a
+     CanvasText handle, on is a Highlight track with a HighlightText handle. */
+  @media (forced-colors: active) {
+    .m3-switch-track { outline: 2px solid CanvasText; outline-offset: -2px; }
+    .m3-switch-handle { forced-color-adjust: none; background: CanvasText; }
+    .m3-switch input:checked + .m3-switch-track {
+      forced-color-adjust: none;
+      background: Highlight;
+      outline-color: Highlight;
+    }
+    .m3-switch input:checked + .m3-switch-track .m3-switch-handle { background: HighlightText; }
+  }
   .finance-number-field { position: relative; flex: none; width: 10rem; }
   .finance-number-field input {
     width: 100%;
@@ -3039,10 +3053,9 @@
   .finance-rate-state {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
     justify-content: space-between;
     min-height: var(--touch-target);
-    gap: var(--sp-1) var(--sp-3);
+    gap: var(--sp-3);
     margin: 0 var(--sp-3) var(--sp-3);
     padding: var(--sp-3);
     border-radius: var(--radius-md);
@@ -3051,19 +3064,18 @@
   }
   .finance-rate-state-copy {
     display: inline-flex;
-    flex: 1 1 14rem;
     align-items: center;
     gap: var(--sp-2);
     min-width: 0;
   }
   .finance-rate-state-copy strong { font-size: var(--fs-xs); }
   /* A detail longer than its line wraps on its own side, and never pushes the title
-     into a column one word wide (#2186 stage 4, Google's refusals). Beside a title of
-     two lines it moves under the title rather than into a column one word wide itself
-     (#2204 stage 5, S1): the row wraps once the title needs more than its 14rem. */
+     into a column one word wide (#2186 stage 4, Google's refusals). Nor is it squeezed
+     into one itself beside a title of two lines (#2204 stage 5, S1): it keeps 8rem. */
   .finance-rate-state > span:last-child {
     flex: 0 1 auto;
-    max-width: 100%;
+    min-width: 8rem;
+    max-width: 50%;
     text-align: end;
     color: var(--muted);
     font-size: var(--fs-2xs);
@@ -3452,17 +3464,19 @@
   .fx-sheet-hint.err { color: var(--red); }
   .fx-sheet-note { margin: 0; }
   .fx-sheet-auto-row { border-top: 1px solid var(--line); }
-  /* Forced colours drop the tone's background and the dot (#2204 stage 5): the box keeps
-     a border and the dot its system colour, and the words carry the tone. */
+  /* Forced colours drop the tone's background (#2204 stage 5): the box keeps a border,
+     the dot is drawn in the text's system colour (as specific as the tone rules, and
+     after them), and the words carry the tone. */
   @media (forced-colors: active) {
     .finance-rate-state { border: 1px solid CanvasText; }
-    .finance-rate-state-dot { forced-color-adjust: none; background: CanvasText; }
+    .finance-rate-state[data-tone] .finance-rate-state-dot {
+      forced-color-adjust: none;
+      background: CanvasText;
+    }
   }
 
   @media (max-width: 430px) {
     .finance-rate-state { align-items: flex-start; flex-direction: column; }
-    /* Its 14rem is a width; in a column it would be a height. */
-    .finance-rate-state-copy { flex: none; }
     .finance-rate-state > span:last-child { max-width: none; text-align: start; white-space: normal; }
     .finance-rate-facts { grid-template-columns: minmax(0, 1fr); }
     .finance-rate-fact {
