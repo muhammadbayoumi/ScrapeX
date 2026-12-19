@@ -4,18 +4,22 @@
 // fires, this writes whatever the engine stored since the last write, exactly as Update now
 // does, and records how it went where the card reads it. It runs with no window: the token
 // is Chrome's silent one, so it opens no sign-in, and a refusal is recorded, never retried
-// in a loop. Nothing here runs while the switch is off or the sheet does not exist.
+// in a loop. Nothing here runs while the switch is off or the sheet does not exist. After
+// the write, whatever its outcome, the add-in's saved link is checked again (#2196): that
+// read needs neither the engine nor a Google sign-in.
 
 import { getBackend } from "./engine.js";
 import { accountFor, getToken } from "./identity.js";
 import {
-  ALARM, isLocked, outcomeOf, readEnginePage, readStored, updateSheet, writeStored,
+  ALARM, checkSavedLink, isLocked, outcomeOf, readEnginePage, readStored, updateSheet,
+  writeStored,
 } from "./ratesheet.js";
 import { SheetsError } from "./sheets.js";
 
 /**
- * The hourly write. Answers what it did, for the tests: "off", "busy", "written" or
- * "failed"; a failure is also on record, `outcome.automatic`, for the card.
+ * The hourly write, then the link check. Answers what the write did, for the tests: "off",
+ * "busy", "written" or "failed"; a failure is also on record, `outcome.automatic`, for the
+ * card, and the link's check is on record as `link` whatever the write did.
  */
 export async function runAutomatic({
   storage = globalThis.chrome?.storage.local, identity = globalThis.chrome?.identity,
@@ -25,6 +29,18 @@ export async function runAutomatic({
   const stored = await readStored(storage);
   if (!stored.auto || !stored.id) return "off";
   if (isLocked(stored, Date.parse(now()))) return "busy";
+  const startedAt = now();
+  const done = await writeOnce(stored, {storage, identity, runtime, fetchImpl, backend, now,
+                                        startedAt});
+  const latest = await readStored(storage);
+  await writeStored(await checkSavedLink(latest, {fetchImpl, runStartedAt: startedAt, now}),
+                    storage);
+  return done;
+}
+
+/** One automatic write, its outcome recorded: "written" or "failed". */
+async function writeOnce(stored, {storage, identity, runtime, fetchImpl, backend, now,
+                                  startedAt}) {
   try {
     const held = await getToken({interactive: false, identity, runtime});
     if (held.state !== "ok") {
@@ -42,7 +58,7 @@ export async function runAutomatic({
       stored, account: email,
       readPage: (afterId) => readEnginePage(afterId, {base, fetchImpl}),
       save: (record) => writeStored(record, storage),
-      fetchImpl, now,
+      fetchImpl, now, startedAt,
     });
     await writeStored({...record, outcome: {at: now(), ok: true, automatic: true}}, storage);
     return "written";

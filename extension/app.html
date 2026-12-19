@@ -1284,11 +1284,13 @@
             <label for="fx-sheet-tsv">Link for the add-in</label>
             <div class="engine-url-field">
               <svg class="sx-icon sm" aria-hidden="true"><use href="#material-link"></use></svg>
-              <input id="fx-sheet-tsv" class="tech" readonly
-                     aria-describedby="fx-sheet-link-hint">
+              <input id="fx-sheet-tsv" class="tech" type="url" spellcheck="false"
+                     autocomplete="off"
+                     placeholder="https://docs.google.com/spreadsheets/d/e/…/pub?output=tsv"
+                     aria-describedby="fx-sheet-link-hint fx-sheet-copy-result">
               <button id="fx-sheet-copy" class="ghost fx-sheet-copy" type="button">
-                <svg class="sx-icon sm" aria-hidden="true"><use href="#material-content-copy"></use></svg>
-                <span>Copy</span>
+                <svg class="sx-icon sm" aria-hidden="true"><use href="#material-check"></use></svg>
+                <span>Save</span>
               </button>
             </div>
             <p id="fx-sheet-link-hint" class="fx-sheet-hint">Paste it in the add-in's config sheet.</p>

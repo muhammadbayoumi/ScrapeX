@@ -9,12 +9,14 @@
 //
 // What is kept between writes lives in chrome.storage.local under STORE_KEY: the
 // spreadsheet's id and link, the account that made it, the tabs' gids, the last stored
-// row written (`lastId`), when it was written and checked, whether Google published it,
-// the switch, the last outcome, and a lock while a write runs.
+// row written (`lastId`), when it was written and checked, what the last write left in
+// the history (its header, its row count, its newest key and when that key was written),
+// the link the owner pasted for the add-in and its last check (#2196), the switch, the
+// last outcome, and a lock while a write runs.
 
 import {
-  appendRows, createSpreadsheet, fileState, publishToWeb, publishedTsvLink, putRows,
-  readColumn, SheetsError, updateRows, writeTab,
+  appendRows, createSpreadsheet, fileState, putRows, readColumn, SheetsError, updateRows,
+  writeTab,
 } from "./sheets.js";
 
 export const STORE_KEY = "exchangeRateSheet";
@@ -74,10 +76,217 @@ export function isLocked(stored, now = Date.now()) {
   return Number.isFinite(at) && now - at < LOCK_MINUTES * 60_000;
 }
 
-/** The link the add-in reads, or "" while Google has not published the sheet. */
+/** The link the owner saved for the add-in, or "" for none (#2196). */
 export function addInLink(stored) {
-  if (!stored.id || !stored.published || !Number.isInteger(stored.historyGid)) return "";
-  return publishedTsvLink(stored.id, stored.historyGid);
+  return (stored.id && stored.link && stored.link.url) || "";
+}
+
+// ---- the add-in's link (#2196) -------------------------------------------------------
+//
+// Google gives a sheet's Publish-to-web link (/d/e/2PACX-…/pub) only in its own dialog,
+// never to an API, and the file-id form answers 401 to a reader with no sign-in. So the
+// owner pastes the link once, and the card keeps it only after reading it the way the
+// add-in does: no cookies, 200, the rates header first, and the rows the last write left.
+// Google's answers carry Access-Control-Allow-Origin, so this needs no host permission.
+
+//: A miss of the newest rows turns red only in a later run and this long after the write:
+//: Google republishes within minutes, so a sooner miss is Google still working.
+export const LINK_GRACE_MINUTES = 15;
+
+const PUBLISH_PATH = /^\/spreadsheets\/d\/e\/2PACX-[\w-]+\/pub$/;
+
+/** The pasted text as a Publish-to-web TSV link, or a `shape` SheetsError. */
+export function parsePublishLink(text) {
+  const raw = String(text || "").trim();
+  let url = null;
+  try {
+    url = new URL(raw);
+  } catch (_) {
+    // Not a URL at all: refused below with the same words as any other wrong link.
+  }
+  if (!url || url.protocol !== "https:" || url.hostname !== "docs.google.com"
+      || !PUBLISH_PATH.test(url.pathname) || url.searchParams.get("output") !== "tsv") {
+    throw new SheetsError("This is not a Publish to web link.", null, "shape");
+  }
+  return url.href;
+}
+
+/**
+ * Read a published link with no cookies, as the add-in does. Answers `{unreachable}`,
+ * `{status}` for a refusal, or `{status: 200, header, keys, rows}`: the first row's cells,
+ * the first cell of every row under it, and how many rows that is, an empty key included.
+ */
+export async function readPublished(url, {fetchImpl = fetch} = {}) {
+  let response;
+  try {
+    response = await fetchImpl(url, {credentials: "omit", cache: "no-store"});
+  } catch (_) {
+    return {status: null, unreachable: true};
+  }
+  if (response.status !== 200) return {status: response.status};
+  let body;
+  try {
+    body = await response.text();
+  } catch (_) {
+    return {status: null, unreachable: true};
+  }
+  const lines = body.split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+  const header = (lines[0] || "").split("\t");
+  const keys = lines.slice(1).map((line) => line.split("\t")[0]);
+  return {status: 200, header, keys, rows: keys.length};
+}
+
+const sameHeader = (a, b) => Array.isArray(b) && a.length === b.length
+  && a.every((cell, index) => cell === b[index]);
+
+/**
+ * What one read of the link says, against what the last write left (`stored`).
+ *
+ * `atSave` is the owner's Save; `runStartedAt` is the start of the write run that checks.
+ * The order is #2196's: a refusal, then the newest key, then the row count. A miss of the
+ * newest key never reads as the wrong tab, because rows are appended in order: a copy that
+ * holds the newest key holds the whole write.
+ */
+export function judgeLink(read, stored, {at, atSave = false, runStartedAt = ""} = {}) {
+  if (read.unreachable) return {result: "unreachable"};
+  if (read.status !== 200) return {result: "status", status: read.status};
+  if (!stored.header) return {result: "no-header"};
+  if (!sameHeader(read.header, stored.header)) return {result: "header"};
+  if (!stored.newestKey) return {result: "basic"};
+  if (!read.keys.includes(stored.newestKey)) {
+    const written = Date.parse(stored.newestWrittenAt || "");
+    const later = Boolean(runStartedAt) && Number.isFinite(written)
+      && Date.parse(runStartedAt) > written;
+    const long = Number.isFinite(written)
+      && Date.parse(at) - written >= LINK_GRACE_MINUTES * 60_000;
+    return {result: !atSave && later && long ? "late" : "behind",
+            writtenAt: stored.newestWrittenAt};
+  }
+  if (read.rows < (stored.historyRowsAfter || 0)) {
+    return {result: "rows", rows: read.rows, expected: stored.historyRowsAfter};
+  }
+  return {result: "pass"};
+}
+
+//: Results that refuse a link at Save; at a later check the link is kept and they show.
+const REFUSED = new Set(["unreachable", "status", "no-header", "header", "rows"]);
+//: Results that put the card's status on "The add-in's link needs attention".
+const NEEDS_ATTENTION = new Set(["late", "status", "header", "rows"]);
+
+/**
+ * The owner's Save: the link checked, and the record to keep, or the refusal. Answers
+ * `{record}` when kept, `{refused}` (a judgement, or `{result: "shape"}`) when not.
+ */
+export async function saveLink(text, stored, {fetchImpl = fetch,
+                                              now = () => new Date().toISOString()} = {}) {
+  let url;
+  try {
+    url = parsePublishLink(text);
+  } catch (_) {
+    return {refused: {result: "shape"}};
+  }
+  const at = now();
+  const judged = judgeLink(await readPublished(url, {fetchImpl}), stored, {at, atSave: true});
+  if (REFUSED.has(judged.result)) return {refused: judged};
+  return {record: {...stored, link: {url, checkedAt: at, ...judged}, recreated: false}};
+}
+
+/** Check the saved link again, after a write run, whatever the write's outcome. */
+export async function checkSavedLink(stored, {fetchImpl = fetch, runStartedAt = "",
+                                              now = () => new Date().toISOString()} = {}) {
+  const url = addInLink(stored);
+  if (!url) return stored;
+  const at = now();
+  const judged = judgeLink(await readPublished(url, {fetchImpl}), stored,
+                           {at, runStartedAt});
+  return {...stored, link: {url, checkedAt: at, ...judged}};
+}
+
+/**
+ * Whether the saved link's last check is a problem: the status names the link, and the
+ * result line under the field reads red.
+ */
+export function linkNeedsAttention(stored) {
+  return Boolean(addInLink(stored) && NEEDS_ATTENTION.has(stored.link.result));
+}
+
+//: The Publish-to-web steps: one owner of them, the hint under the field.
+export const PUBLISH_STEPS =
+  "In the sheet, choose File › Share › Publish to web, pick T_EXCHANGE_RATES and " +
+  "Tab-separated values (.tsv), keep “Automatically republish when changes are made” " +
+  "ticked, press Publish, and paste the link it gives you here.";
+export const SAVED_HINT = "Paste it in the add-in's config sheet.";
+export const NO_LINK = "No link saved for the add-in.";
+export const RECREATED_LINK =
+  "This is a new sheet, so it has a new link. Publish it, paste the link here, then " +
+  "replace the old link in the add-in's config sheet.";
+export const NOT_CHECKED = "Not checked yet. Press Save to check it.";
+
+const rowCount = (n) => `${Number(n).toLocaleString("en-US")} row${n === 1 ? "" : "s"}`;
+
+/** Why a pasted link was not kept: the result line under the field, at Save. */
+export function refusalText(refused) {
+  switch (refused.result) {
+    case "shape":
+      return "This is not a Publish to web link. A Publish to web link starts with " +
+        "https://docs.google.com/spreadsheets/d/e/ and has output=tsv.";
+    case "unreachable":
+      return "Could not reach Google. Check the connection, then save again.";
+    case "status":
+      return `Google answered ${refused.status}. Check that the sheet is published to the ` +
+        "web, then save again.";
+    case "no-header":
+      return "The card does not know the sheet's header yet. Start the engine from " +
+        "Engines and press Update now, then save again.";
+    case "header":
+      return "Its first row is not the rates header (RATE_KEY…). Publish T_EXCHANGE_RATES " +
+        "as .tsv.";
+    case "rows":
+      return `This link shows ${rowCount(refused.rows)}; T_EXCHANGE_RATES holds ` +
+        `${rowCount(refused.expected)}. Publish T_EXCHANGE_RATES.`;
+    default:
+      throw new Error(`No refusal text for ${refused.result}.`);
+  }
+}
+
+/**
+ * The saved link's last check, as the result line says it. `when(iso)` says a time with
+ * its day; the switch decides who checks next.
+ */
+export function linkText(stored, {when}) {
+  const link = stored.link;
+  const again = stored.auto ? "The card checks again in an hour." : "Update now checks it again.";
+  const head = `Link checked ${when(link.checkedAt)}: `;
+  switch (link.result) {
+    case "pass":
+      return `${head}it shows the newest rows.`;
+    case "basic":
+      return `${head}it answers with the rates header. The card checks the rows after the ` +
+        "next write.";
+    case "behind":
+      return `${head}Google has not republished the rows written ${when(link.writtenAt)} ` +
+        `yet. ${again}`;
+    case "late":
+      return `${head}the rows written ${when(link.writtenAt)} are still missing. In the ` +
+        "sheet's Publish to web dialog, check that “Automatically republish when changes " +
+        "are made” is ticked.";
+    case "unreachable":
+      return `${head}could not reach Google. ${again}`;
+    case "no-header":
+      return `${head}the card does not know the sheet's header yet. ${again}`;
+    case "status":
+      return `${head}Google answered ${link.status}. Check that the sheet is still ` +
+        "published to the web.";
+    case "header":
+      return `${head}its first row is not the rates header (RATE_KEY…). Publish ` +
+        "T_EXCHANGE_RATES as .tsv.";
+    case "rows":
+      return `${head}this link shows ${rowCount(link.rows)}; T_EXCHANGE_RATES holds ` +
+        `${rowCount(link.expected)}. Publish T_EXCHANGE_RATES.`;
+    default:
+      throw new Error(`No link text for ${link.result}.`);
+  }
 }
 
 /**
@@ -91,7 +300,7 @@ export function addInLink(stored) {
  */
 export async function updateSheet(token, {
   stored, account, readPage, save, recreate = false, fetchImpl = fetch,
-  now = () => new Date().toISOString(),
+  now = () => new Date().toISOString(), startedAt = now(),
 }) {
   let record = {...stored};
   delete record.running;
@@ -117,8 +326,9 @@ export async function updateSheet(token, {
     record = {
       ...record, id: made.id, url: made.url, account,
       historyGid: made.gids[page.history_tab], latestGid: made.gids[page.latest_tab],
-      lastId: 0, published: false, publishProblem: "", recreated: Boolean(stored.id),
-      writtenAt: "",
+      lastId: 0, recreated: Boolean(stored.id), writtenAt: "",
+      // A new sheet has a new published link: the old one reads a sheet nobody writes.
+      link: null, historyRowsAfter: 0, newestKey: "", newestWrittenAt: "",
     };
     await putRows(token, made.id, {tab: page.history_tab, row: 1, rows: [page.header],
                                    fetchImpl});
@@ -127,6 +337,10 @@ export async function updateSheet(token, {
 
   const first = page.pending;
   const rowOf = new Map();
+  // What the history holds after each piece, for the link check (#2196): its data rows
+  // (the header excluded) and its newest key. Rows are only ever appended, in order.
+  let dataRows = 0;
+  let newestKey = "";
   if (!creating) {
     const keys = await readColumn(token, record.id, {tab: page.history_tab, fetchImpl});
     if (keys.length && keys[0] !== page.header[0]) {
@@ -140,7 +354,11 @@ export async function updateSheet(token, {
                                        fetchImpl});
     }
     keys.forEach((key, index) => { if (index > 0 && key) rowOf.set(key, index + 1); });
+    dataRows = Math.max(keys.length - 1, 0);
+    newestKey = keys.slice(1).filter(Boolean).pop() || "";
   }
+  record = {...record, header: page.header, historyRowsAfter: dataRows, newestKey,
+            newestWrittenAt: record.newestWrittenAt || record.writtenAt || ""};
   const phase = creating || !record.lastId ? "history" : "updating";
   let wrote = 0;
   for (;;) {
@@ -161,6 +379,9 @@ export async function updateSheet(token, {
           tab: page.history_tab, rows: appends, fetchImpl,
         });
         appends.forEach((row, index) => rowOf.set(row[0], start + index));
+        dataRows += appends.length;
+        newestKey = appends[appends.length - 1][0];
+        record = {...record, historyRowsAfter: dataRows, newestKey, newestWrittenAt: startedAt};
       }
       wrote += page.history.length;
     }
@@ -173,17 +394,6 @@ export async function updateSheet(token, {
   await writeTab(token, record.id, {
     tab: page.latest_tab, header: page.header, rows: page.latest, fetchImpl,
   });
-
-  if (!record.published) {
-    try {
-      await publishToWeb(token, record.id, {fetchImpl});
-      record = {...record, published: true, publishProblem: ""};
-    } catch (error) {
-      // Not a failed write: the rates are in the sheet. The card shows the steps to
-      // publish it by hand, and the next write tries again.
-      record = {...record, published: false, publishProblem: String(error.message || error)};
-    }
-  }
 
   const at = now();
   record = {
@@ -237,11 +447,11 @@ const count = (n, word) => `${Number(n).toLocaleString("en-US")} ${word}${n === 
  *
  * `view`: engineUp, account (the signed-in address, "" when none), stored, file
  * (`{trashed}`, `{missing: true}` or null when not asked), summary and pending from the
- * engine, and `clock(iso)` and `ago(iso)` to say a time the owner's way.
+ * engine, `clock(iso)` to say a time and `when(iso)` to say it with its day.
  */
 export function sheetStatus(view) {
   const {engineUp, account, stored = {}, file = null, summary = null,
-         pending = 0, clock, ago, now = Date.now()} = view;
+         pending = 0, clock, when, now = Date.now()} = view;
   if (!engineUp) {
     return {tone: "error", title: "The engine is not running", detail: "Start it from Engines"};
   }
@@ -298,24 +508,22 @@ export function sheetStatus(view) {
     return {tone: "neutral", title: `${count(pending, "new row")} to write`,
             detail: stored.auto ? "The next hourly check writes them" : "Press Update now"};
   }
-  return {tone: "positive", title: "Up to date", detail: ago(stored.checkedAt)};
+  if (linkNeedsAttention(stored)) {
+    return {tone: "error", title: "The add-in's link needs attention",
+            detail: `Sheet written ${when(stored.writtenAt)}`};
+  }
+  return {tone: "positive", title: "Sheet up to date",
+          detail: `Rates checked ${when(stored.checkedAt)}`};
 }
 
-/** The warning under the link, or "" for none: one at a time, the most pressing first. */
+/**
+ * The warning under the link, or "" for none. Publishing and a new sheet's link are the
+ * link field's own lines (#2196), so only another account's sheet is left here.
+ */
 export function sheetNote({account, stored = {}}) {
   if (stored.id && stored.account && account && stored.account !== account) {
     return `Switch to ${stored.account} from the Account button to update it. ` +
       "Creating a sheet here would put a second one in this account.";
-  }
-  if (stored.id && !stored.published && stored.checkedAt) {
-    return "Google did not publish the sheet, so the add-in cannot read it yet. Open the " +
-      "sheet, choose File › Share › Publish to web, pick T_EXCHANGE_RATES and " +
-      "Tab-separated values (.tsv), and paste the link it gives you in the add-in's " +
-      "config sheet. Update now checks again.";
-  }
-  if (stored.recreated) {
-    return "This is a new sheet, so its link is new. Copy it and replace the old link in " +
-      "the add-in's config sheet.";
   }
   return "";
 }
