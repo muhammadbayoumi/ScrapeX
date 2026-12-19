@@ -13,12 +13,12 @@ HOW = ("In the sheet, choose File › Share › Publish to web, pick T_EXCHANGE_
 PLACEHOLDER = "https://docs.google.com/spreadsheets/d/e/…/pub?output=tsv"
 SAVED_HINT = "Paste it in the add-in's config sheet."
 
-W = dict(m.WRITTEN, link="", title="Sheet up to date", detail="Written 17 Dec, 09:02")
-W_LINK_BAD = dict(W, tone="error", title="Sheet up to date", detail="The add-in's link needs attention")
+W = dict(m.WRITTEN, link="", title="Sheet up to date", detail="Rates checked 17 Dec, 10:02")
+W_LINK_BAD = dict(W, tone="error", title="The add-in's link needs attention", detail="Sheet written 17 Dec, 09:02")
 EMPTY = dict(value="", button="save", disabled=True, hint=HOW, result="No link saved for the add-in.")
 PASTED = dict(EMPTY, value=LINK, disabled=False)
 SAVED = dict(value=LINK, button="copy", hint=SAVED_HINT, ok=True,
-             result="Link checked 17 Dec, 09:02: it shows the newest rows.")
+             result="Link checked 17 Dec, 10:02: it shows the newest rows.")
 
 
 def err(text, base=PASTED):
@@ -41,15 +41,15 @@ STATES = {
         dict(PASTED, value="https://docs.google.com/spreadsheets/d/1kQ3vR8sT0uW2xY4zA6bC8dE0fG2hI4jK6lM8nO0pQ2r/edit"))),
     "08-not-the-header": dict(W, field=err(
         "Its first row is not the rates header (RATE_KEY…). Publish T_EXCHANGE_RATES as .tsv.")),
-    "08b-latest-tab": dict(W, field=err(
-        "This link is for T_EXCHANGE_RATES_LATEST. Publish T_EXCHANGE_RATES.",
+    "08b-too-few-rows": dict(W, field=err(
+        "This link shows 269 rows; T_EXCHANGE_RATES holds 538. Publish T_EXCHANGE_RATES.",
         dict(PASTED, value=LINK[:-10] + "gid=1791335885&single=true&output=tsv"))),
     "09-unreachable": dict(W, field=err("Could not reach Google. Check the connection, then save again.")),
     "10-behind": dict(W, field=dict(SAVED, result=(
-        "Link checked 17 Dec, 09:40: Google has not republished the rows written 17 Dec, 09:02 "
-        "yet. The card checks again every hour."))),
+        "Link checked 17 Dec, 09:02: Google has not republished the rows written 17 Dec, 09:02 "
+        "yet. The card checks again in an hour."))),
     "10c-behind-switch-off": dict(W, auto=False, field=dict(SAVED, result=(
-        "Link checked 17 Dec, 09:40: Google has not republished the rows written 17 Dec, 09:02 "
+        "Link checked 17 Dec, 09:02: Google has not republished the rows written 17 Dec, 09:02 "
         "yet. Update now checks it again."))),
     "10b-still-behind": dict(W_LINK_BAD, field=err(
         "Link checked 17 Dec, 10:02: the rows written 17 Dec, 09:02 are still missing. In the "
@@ -80,7 +80,7 @@ EXTRA = """(s) => {
   const b = $('fx-sheet-copy');
   const icon = b.querySelector('use');
   const label = b.querySelector('span');
-  const words = {save: 'Save', busy: 'Checking…', copy: 'Copy', copied: 'Copied', copyfail: 'Copy failed'}[f.button];
+  const words = {save: 'Save', busy: 'Checking…', copy: 'Copy', copied: 'Copied', copyfail: 'Press Ctrl+C'}[f.button];
   label.textContent = words;
   icon.setAttribute('href', f.button.startsWith('cop')
     ? '#material-content-copy' : f.button === 'busy' ? '#material-sync' : '#material-check');
