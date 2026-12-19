@@ -13,8 +13,8 @@ settles how sources combine, and `data_source` names the source.
 
 A CHANGE POINT is a date on which a country's price differs from its price before. The
 store keeps a reading per crawl and per back-filled date, so a run of one price collapses
-to its first date. When one date holds two different readings, the one stored last wins:
-it is the source's latest word on that date. A currency change starts a new series, with
+to its first date, at the time the lab first read it. When one date holds two different
+readings, the one stored last wins: it is the source's latest word on that date. A currency change starts a new series, with
 no previous price, because no percentage holds across two currencies.
 
 THE TAB IS WRITTEN WHOLE. A date back-filled later can split or merge a change point and so
@@ -96,8 +96,13 @@ def sheet_rows(conn: sqlite3.Connection) -> list[list]:
             raise DieselSheetError(f"reading {r[5]} has the date {r[1]!r}, not yyyy-mm-dd")
         if r[6] not in UNITS:
             raise DieselSheetError(f"reading {r[5]} is priced per {r[6]!r}, not per litre")
-        # A later reading of one date replaces the earlier: ids ascend within a date.
-        by_region.setdefault(r[0], {})[r[1]] = tuple(r)
+        # Ids ascend within a date. A later reading replaces the earlier only when it
+        # differs in price or currency, so a re-crawl that finds the same price keeps the
+        # first reading's time and leaves the digest, and the sheet, as they were.
+        days = by_region.setdefault(r[0], {})
+        held = days.get(r[1])
+        if held is None or (held[2], held[3]) != (r[2], r[3]):
+            days[r[1]] = tuple(r)
 
     rows: list[list] = []
     for region, days in by_region.items():

@@ -108,6 +108,17 @@ def test_on_one_date_the_reading_stored_last_wins(conn):
     assert [(r[5], r[4]) for r in rows] == [("2026-01-05", 1.79)]
 
 
+def test_a_re_read_of_the_same_price_keeps_the_first_reading_and_the_digest(conn):
+    """A weekly crawl re-reads a date at the same price: the sheet must not be rewritten."""
+    eg = _offer(conn, "EG")
+    _price(conn, eg, "2026-03-09", 20.5, read="2026-07-27T14:12:11Z")
+    before = ds.sheet_rows(conn)
+    _price(conn, eg, "2026-03-09", 20.5, read="2026-10-08T07:00:00Z")
+    after = ds.sheet_rows(conn)
+    assert after[0][9] == "2026-07-27T14:12:11Z"
+    assert ds.digest(after) == ds.digest(before)
+
+
 def test_a_back_filled_date_changes_the_next_rows_previous_price(conn):
     """Why the tab is written whole: a later store rewrites an earlier row's neighbour."""
     eg = _offer(conn, "EG")
@@ -250,6 +261,20 @@ def test_the_route_answers_the_whole_tab_its_digest_and_summary(tmp_path):
     assert [r[5] for r in body["rows"]] == ["2024-10-21", "2025-04-14"]
     assert body["digest"] == ds.digest(body["rows"])
     assert body["summary"] == {"countries": 1, "rows": 2, "newest_date": "2025-04-14"}
+
+
+def test_a_peek_answers_the_digest_and_summary_without_the_rows(tmp_path):
+    def seed(c):
+        eg = _offer(c, "EG")
+        _price(c, eg, "2024-10-21", 13.5)
+
+    client = _client(tmp_path, seed)
+    full = client.get("/api/diesel/sheet").json()
+    peek = client.get("/api/diesel/sheet", params={"peek": "true"}).json()
+    assert peek["rows"] == []
+    assert peek["digest"] == full["digest"] == ds.digest(full["rows"])
+    assert peek["summary"] == full["summary"] == {"countries": 1, "rows": 1,
+                                                  "newest_date": "2024-10-21"}
 
 
 def test_the_route_refuses_a_row_it_cannot_state(tmp_path):
