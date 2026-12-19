@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>رابط الإضافة في كارت شيت أسعار الصرف (#2196)</title>
+<style>
+  :root { color-scheme: light dark; --bg:#fafafa; --fg:#1c1c1c; --muted:#5f5f5f; --line:#e2e2e2; --card:#fff; --accent:#1f7a4d; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#121212; --fg:#ededed; --muted:#a8a8a8; --line:#2e2e2e; --card:#1b1b1b; --accent:#4cc38a; } }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.7 system-ui, "Segoe UI", Tahoma, sans-serif; }
+  main { max-width:1340px; margin:0 auto; padding:24px 20px 64px; }
+  h1 { font-size:26px; margin:0 0 8px; }
+  h2 { font-size:20px; margin:40px 0 12px; padding-top:12px; border-top:1px solid var(--line); }
+  h3 { font-size:17px; margin:0 0 4px; }
+  .lead { color:var(--muted); max-width:860px; }
+  .box { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px 20px; margin:16px 0; max-width:900px; }
+  .box ul { margin:6px 0; padding-inline-start:22px; }
+  .state { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; margin:16px 0; }
+  .state p { margin:0 0 12px; color:var(--muted); max-width:900px; }
+  .state img { width:100%; height:auto; display:block; border-radius:4px; }
+  .tag { font:600 13px/1 ui-monospace, monospace; background:var(--line); padding:3px 6px; border-radius:4px; }
+  code, .en { direction:ltr; unicode-bidi:isolate; font-family:ui-monospace, monospace; font-size:14px; }
+  strong { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+<h1>رابط الإضافة: تلصقه مرة واحدة، والكارت يتأكد أنه يعمل</h1>
+<p class="lead">المشكلة (#2196): الرابط الذي كان الكارت يبنيه يعطي 401 لمن ليس مسجلًا دخوله، والرابط الذي يعمل (2PACX) لا يعطيه Google لأي API. اخترت: «خانة لصق الرابط والتحقق منه».</p>
+
+<div class="box">
+<h3>ما الذي يتغير في الكارت</h3>
+<ul>
+  <li>خانة «Link for the add-in» تصبح قابلة للكتابة، بزر واحد: <span class="en">Save</span> قبل الحفظ، ثم <span class="en">Copy</span>.</li>
+  <li>يُحذف الرابط المبني من رقم الملف، وتُحذف محاولة النشر عبر Drive API.</li>
+  <li>لا يظهر رابط كـ«صالح» إلا بعد قراءته بلا تسجيل دخول: رد 200، وأول صف هو رأس RATE_KEY، وفيه أحدث صف كتبه الكارت، وعدد صفوفه يساوي التاريخ كله.</li>
+  <li>يُعاد الفحص مع كل تحديث (كل ساعة إذا كان التحديث التلقائي مفعّلًا، أو عند «Update now»).</li>
+  <li>عنوان الحالة يصبح «Sheet up to date»، وسطرها «Rates checked 17 Dec, 10:02».</li>
+</ul>
+</div>
+
+<div class="box">
+<h3>ما لا يتغير</h3>
+<ul>
+  <li><strong>لا صلاحية جديدة للإضافة.</strong> قِسنا ردود Google: تسمح للوحة بقراءتها (CORS مفتوح على التحويل 307 والرد 200 والرفض 404).</li>
+  <li>لا طلب جديد للمحرك. كل فحص طلب واحد لـ Google بلا تسجيل دخول، حوالي 30 KB اليوم، ويكبر مع التاريخ.</li>
+</ul>
+</div>
+
+<div class="box">
+<h3>المراجعة المستقلة</h3>
+<p>سبع جولات من مراجع مستقل. آخر جولة: <strong>لا شيء يجب إصلاحه</strong>، وملاحظتان في صياغة القواعد أُصلحتا. الجولات والقواعد كاملة في #2196. التباين: الأحمر 5.9:1 فاتح و7.4:1 داكن، والنص الرمادي 9.4:1 و9.3:1.</p>
+</div>
+
+<p class="lead">كل صورة تعرض الكارت بثلاثة عروض: 320 و400 و480 بكسل. الصور تتبع وضع جهازك: فاتح أو داكن.</p>
+<h2>قبل حفظ الرابط</h2>
+<section class="state" id="01-no-link">
+  <h3><span class="tag">01</span> لا رابط محفوظ</h3>
+  <p>الخانة فارغة وزر Save معطّل. تحتها خطوات «Publish to web» بالترتيب، ومنها أن تترك خانة «Automatically republish» مفعّلة.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/01-no-link-dark.png">
+  <img src="img/01-no-link-light.png" alt="لا رابط محفوظ: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="02-pasted">
+  <h3><span class="tag">02</span> لصقت الرابط</h3>
+  <p>يصبح زر Save متاحًا.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/02-pasted-dark.png">
+  <img src="img/02-pasted-light.png" alt="لصقت الرابط: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="03-checking">
+  <h3><span class="tag">03</span> جاري الفحص</h3>
+  <p>يقرأ الكارت الرابط بلا تسجيل دخول، تمامًا كما تقرؤه الإضافة.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/03-checking-dark.png">
+  <img src="img/03-checking-light.png" alt="جاري الفحص: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<h2>الرابط سليم</h2>
+<section class="state" id="04-saved">
+  <h3><span class="tag">04</span> حُفظ</h3>
+  <p>الرابط أجاب 200، وأول صف هو رأس RATE_KEY، وفيه أحدث صف كتبه الكارت، وعدد صفوفه يساوي التاريخ كله. يتحول الزر إلى Copy.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/04-saved-dark.png">
+  <img src="img/04-saved-light.png" alt="حُفظ: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="05-copied">
+  <h3><span class="tag">05</span> نُسخ</h3>
+  <p>كلمة «Copied» تظهر على الزر فقط، ولا تمسح سطر النتيجة.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/05-copied-dark.png">
+  <img src="img/05-copied-light.png" alt="نُسخ: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="05b-copy-failed">
+  <h3><span class="tag">05b</span> تعذّر النسخ</h3>
+  <p>يقول الزر «Press Ctrl+C»، ويُحدَّد الرابط لتنسخه بنفسك.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/05b-copy-failed-dark.png">
+  <img src="img/05b-copy-failed-light.png" alt="تعذّر النسخ: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<h2>رفض عند الحفظ — لا يُحفظ الرابط</h2>
+<section class="state" id="06-refused">
+  <h3><span class="tag">06</span> Google رفض</h3>
+  <p>يذكر رقم الرد كما جاء (هنا 404) وخطوة واحدة، ولا يخمّن السبب.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/06-refused-dark.png">
+  <img src="img/06-refused-light.png" alt="Google رفض: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="07-not-a-publish-link">
+  <h3><span class="tag">07</span> ليس رابط نشر</h3>
+  <p>رابط التحرير /edit أو أي رابط لا يبدأ بـ /spreadsheets/d/e/ ولا يحمل output=tsv.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/07-not-a-publish-link-dark.png">
+  <img src="img/07-not-a-publish-link-light.png" alt="ليس رابط نشر: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="08-not-the-header">
+  <h3><span class="tag">08</span> أول صف ليس الرأس</h3>
+  <p>مثلًا نشرت شيتًا آخر، أو اخترت صيغة غير TSV.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/08-not-the-header-dark.png">
+  <img src="img/08-not-the-header-light.png" alt="أول صف ليس الرأس: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="08b-too-few-rows">
+  <h3><span class="tag">08b</span> تبويب خطأ</h3>
+  <p>رابط T_EXCHANGE_RATES_LATEST: له نفس الرأس وفيه أحدث يوم، لكن صفوفه أقل من التاريخ (269 مقابل 538). يُرفض ابتداءً من ثاني كتابة؛ في اليوم الأول يتطابق التبويبان.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/08b-too-few-rows-dark.png">
+  <img src="img/08b-too-few-rows-light.png" alt="تبويب خطأ: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="09-unreachable">
+  <h3><span class="tag">09</span> تعذّر الوصول لـ Google</h3>
+  <p>انقطاع الإنترنت مثلًا. احفظ مرة أخرى بعد عودته.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/09-unreachable-dark.png">
+  <img src="img/09-unreachable-light.png" alt="تعذّر الوصول لـ Google: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<h2>بعد الحفظ — فحص كل ساعة</h2>
+<section class="state" id="10-behind">
+  <h3><span class="tag">10</span> Google لم يُعِد النشر بعد</h3>
+  <p>رمادي، ليس خطأ: Google يحتاج دقائق ليعيد النشر. يعيد الكارت الفحص بعد ساعة.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/10-behind-dark.png">
+  <img src="img/10-behind-light.png" alt="Google لم يُعِد النشر بعد: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="10c-behind-switch-off">
+  <h3><span class="tag">10c</span> نفسها والتحديث التلقائي مطفأ</h3>
+  <p>لا فحص كل ساعة، فيقول إن «Update now» هو من يعيد الفحص.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/10c-behind-switch-off-dark.png">
+  <img src="img/10c-behind-switch-off-light.png" alt="نفسها والتحديث التلقائي مطفأ: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="10b-still-behind">
+  <h3><span class="tag">10b</span> ما زالت الصفوف ناقصة</h3>
+  <p>أحمر فقط إذا استمر النقص في دورة لاحقة وبعد 15 دقيقة على الأقل من الكتابة. يطلب التأكد من خانة «Automatically republish». العنوان يصبح «The add-in&#x27;s link needs attention».</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/10b-still-behind-dark.png">
+  <img src="img/10b-still-behind-light.png" alt="ما زالت الصفوف ناقصة: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="11-stopped">
+  <h3><span class="tag">11</span> الرابط توقف</h3>
+  <p>Google أجاب 404 في فحص لاحق، مثلًا لو ألغيت النشر.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/11-stopped-dark.png">
+  <img src="img/11-stopped-light.png" alt="الرابط توقف: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="12-recheck-offline">
+  <h3><span class="tag">12</span> تعذّر الوصول أثناء الفحص</h3>
+  <p>ليس خطأ في الرابط؛ يعيد الفحص بعد ساعة.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/12-recheck-offline-dark.png">
+  <img src="img/12-recheck-offline-light.png" alt="تعذّر الوصول أثناء الفحص: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<h2>حالات أخرى</h2>
+<section class="state" id="13-edited">
+  <h3><span class="tag">13</span> عدّلت الرابط المحفوظ</h3>
+  <p>يعود الزر إلى Save، ويبقى الرابط القديم هو المحفوظ والمفحوص حتى ينجح حفظ الجديد.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/13-edited-dark.png">
+  <img src="img/13-edited-light.png" alt="عدّلت الرابط المحفوظ: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="14-recreated">
+  <h3><span class="tag">14</span> شيت جديد</h3>
+  <p>بعد إعادة الإنشاء يُفرَّغ الحقل لأن الرابط القديم لشيت لم يعد يُكتب.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/14-recreated-dark.png">
+  <img src="img/14-recreated-light.png" alt="شيت جديد: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="15-engine-down">
+  <h3><span class="tag">15</span> المحرك متوقف</h3>
+  <p>الفحص لا يحتاج المحرك ولا تسجيل الدخول، فيبقى الرابط وفحصه كما هما.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/15-engine-down-dark.png">
+  <img src="img/15-engine-down-light.png" alt="المحرك متوقف: 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+<section class="state" id="22-height-320">
+  <h3><span class="tag">22</span> أقصر ارتفاع (400×320)</h3>
+  <p>آخر عنصر في الكارت يمكن الوصول إليه بالتمرير.</p>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="img/22-height-320-dark.png">
+  <img src="img/22-height-320-light.png" alt="أقصر ارتفاع (400×320): 320 و400 و480 بكسل" loading="lazy"></picture>
+</section>
+</main>
+</body>
+</html>
