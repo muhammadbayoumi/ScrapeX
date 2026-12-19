@@ -3011,9 +3011,13 @@
   @media (forced-colors: active) {
     .m3-switch-track { outline: 2px solid CanvasText; outline-offset: -2px; }
     .m3-switch-handle { forced-color-adjust: none; background: CanvasText; }
-    .m3-switch input:checked + .m3-switch-track {
+    /* Hover is as specific as the hover rules above, which paint tokens: on the on track,
+       which opts out of forced colours, a token would show through. */
+    .m3-switch input:checked + .m3-switch-track,
+    .m3-switch input:hover:checked + .m3-switch-track {
       forced-color-adjust: none;
       background: Highlight;
+      box-shadow: none;
       outline-color: Highlight;
     }
     .m3-switch input:checked + .m3-switch-track .m3-switch-handle { background: HighlightText; }
