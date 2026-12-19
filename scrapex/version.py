@@ -73,7 +73,7 @@ from enum import StrEnum
 # The release stamp. Bump it for a functional, architectural or behavioural
 # change (issue 32 section 1.1), and regenerate the baseline + CHANGELOG in the
 # same commit: python -m scrapex.cli export-version
-VERSION = "0.4.106"
+VERSION = "0.4.107"
 
 #: Whether ScrapeX has been published to anybody but its owner.
 #:
@@ -334,11 +334,15 @@ CAPABILITIES: tuple[Capability, ...] = (
         key="exchange_rate_sheet",
         # #2185 part 2, the design he confirmed on 2026-12-18 (#2186): the Finance page makes
         # the RateX add-in's exchange-rate sheet in his Drive from GET /api/exchange-rates/sheet,
-        # writes it, publishes it and keeps it current hourly. An engine without the route
-        # answers 404, and the card says the engine could not list the rates.
+        # writes it and keeps it current hourly. An engine without the route answers 404,
+        # and the card says the engine could not list the rates. Since 0.3.18 (#2196) the
+        # card no longer publishes it: the owner pastes Google's Publish-to-web link, and
+        # the card keeps it only after reading it with no cookies, then checks it after
+        # every write. No engine route changed, so the floor stays at 0.3.17.
         since="0.3.17",
-        summary="Create, write and publish the exchange-rate sheet the RateX add-in reads "
-                "from the Finance page, and keep it current every hour.",
+        summary="Create and write the exchange-rate sheet the RateX add-in reads from the "
+                "Finance page, keep it current every hour, and check the link the owner "
+                "published for the add-in.",
         surfaces=(Surface.PANEL, Surface.ENGINE),
         panel_control="fx-sheet",
         settings=(),

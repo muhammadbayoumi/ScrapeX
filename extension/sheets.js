@@ -340,7 +340,7 @@ const jsonHeaders = (token) => sheetsHeaders(token, {"Content-Type": "applicatio
  * A spreadsheet with these tabs, made in Drive's root, and each tab's gid.
  *
  * The Sheets API's own create, not Drive's: it names the tabs in the same request and
- * answers their sheetIds, which the published link needs. A file made here is one this
+ * answers their sheetIds, which the card keeps for each tab. A file made here is one this
  * app created, so drive.file reaches it from then on.
  */
 export async function createSpreadsheet(token, {title, tabs, fetchImpl = fetch}) {
@@ -463,44 +463,4 @@ export async function updateRows(token, spreadsheetId, {tab, rows, fetchImpl = f
       }),
     },
     `rewriting rows in the tab ${tab}`);
-}
-
-/**
- * Publish the file to the web, so a reader holding its link and no Google sign-in can
- * fetch a tab as TSV. Drive publishes a revision: the newest one, with `publishAuto`, so
- * every later write is published too.
- */
-export async function publishToWeb(token, fileId, {fetchImpl = fetch} = {}) {
-  const listed = await (await ask(
-    fetchImpl,
-    `${DRIVE_FILES}/${encodeURIComponent(fileId)}/revisions?${new URLSearchParams({
-      fields: "revisions(id)",
-    })}`,
-    {headers: sheetsHeaders(token)}, "reading the sheet's revisions")).json();
-  const revisions = listed.revisions || [];
-  const newest = revisions.length ? revisions[revisions.length - 1].id : "";
-  if (!newest) {
-    throw new SheetsError("Google listed no revision of the sheet to publish.", null, "shape");
-  }
-  const published = await (await ask(
-    fetchImpl,
-    `${DRIVE_FILES}/${encodeURIComponent(fileId)}/revisions/` +
-    `${encodeURIComponent(newest)}?${new URLSearchParams({
-      fields: "published,publishAuto",
-    })}`,
-    {
-      method: "PATCH",
-      headers: jsonHeaders(token),
-      body: JSON.stringify({published: true, publishAuto: true, publishedOutsideDomain: true}),
-    },
-    "publishing the sheet")).json();
-  if (published.published !== true) {
-    throw new SheetsError("Google did not publish the sheet.", null, "not-published");
-  }
-}
-
-/** The address one tab is read from as TSV, once the file is published. */
-export function publishedTsvLink(spreadsheetId, gid) {
-  return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(spreadsheetId)}` +
-    `/pub?${new URLSearchParams({gid: String(gid), single: "true", output: "tsv"})}`;
 }
