@@ -205,10 +205,43 @@ def compose(shots, label, out):
     sheet.save(out)
 
 
+#: Image 28: forced colours, in both schemes, the switch off and on, at rest and hovered
+#: (#2204 round 3: the on switch turned to a theme colour under the pointer).
+FORCED = (("10-written-auto-on", False), ("10-written-auto-on", True),
+          ("11-written-auto-off", False), ("11-written-auto-off", True), ("22-link-late", False))
+
+
+def forced_images(browser, tmp):
+    for name, hover in FORCED:
+        for scheme in ("light", "dark"):
+            shots = []
+            for width in WIDTHS:
+                page, errors = open_console(browser, tmp, STATES[name], scheme, width, forced=True)
+                page.evaluate("document.getElementById('ds-sheet').scrollIntoView({block:'start'})")
+                if hover:
+                    page.hover("#ds-sheet-auto", force=True)
+                page.wait_for_timeout(300)
+                if errors:
+                    print(name, scheme, width, errors[:1])
+                path = tmp / f"fc-{name}-{scheme}-{width}{'-hover' if hover else ''}.png"
+                page.screenshot(path=str(path))
+                shots.append(path)
+                page.close()
+            tag = f"{name}{'-hover' if hover else ''}"
+            compose(shots, f"28-forced-colours {tag} · {scheme} · 320 / 400 / 480 px",
+                    OUT / f"28-forced-colours-{tag}-{scheme}.png")
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     tmp = OUT / "_tmp"
     tmp.mkdir(exist_ok=True)
+    if sys.argv[3:] == ["forced"]:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            forced_images(browser, tmp)
+            browser.close()
+        return
     only = sys.argv[3:] or list(STATES)
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
@@ -235,20 +268,7 @@ def main():
                     page.close()
                 compose(shots, f"27-height-320 · {scheme} · 320 / 400 / 480 px",
                         OUT / f"27-height-320-{scheme}.png")
-            for name in ("10-written-auto-on", "22-link-late"):
-                shots = []
-                for width in WIDTHS:
-                    page, _ = open_console(browser, tmp, STATES[name], "light", width,
-                                           forced=True)
-                    page.evaluate("document.getElementById('ds-sheet')"
-                                  ".scrollIntoView({block:'start'})")
-                    page.wait_for_timeout(300)
-                    path = tmp / f"fc-{name}-{width}.png"
-                    page.screenshot(path=str(path))
-                    shots.append(path)
-                    page.close()
-                compose(shots, f"28-forced-colours {name} · 320 / 400 / 480 px",
-                        OUT / f"28-forced-colours-{name}.png")
+            forced_images(browser, tmp)
         browser.close()
 
 
