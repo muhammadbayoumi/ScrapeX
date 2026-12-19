@@ -1,6 +1,6 @@
 # ScrapeX — Privacy Policy
 
-*Last updated: 18 December 2026*
+*Last updated: 19 December 2026*
 
 ScrapeX is a Chrome extension and a companion program, **ScrapeX-Engine**, that
 run on your own computer. This policy describes every piece of data either of
@@ -35,19 +35,25 @@ your email address. The extension contains no telemetry of any kind.
 | The address of your local engine — `127.0.0.1:8000` unless you change it | The same | You |
 | The spreadsheet you chose for exports — its name, its link, and Google's id for it | The same | You |
 | The spreadsheet holding your Excel add-in's configuration, if you open the Console — its name and id | The same | You |
-| The exchange-rate sheet, if you create it on the Finance page — Google's id for it, its link, the account that made it, how far it is written, when, and whether it keeps itself up to date | The same | You |
+| The exchange-rate sheet, if you create it on the Finance page — Google's id for it, its link, the account that made it, how far it is written and when, the newest rate it wrote, the published link you pasted and when ScrapeX last checked it, and whether it keeps itself up to date | The same | You |
 | How each source's table is arranged on the Data page — visible features, grouping, nesting, English or Arabic names, rows per product and column widths | This browser's storage for the extension | You |
 
 Nothing in that table leaves your computer unless you press a button that says
 it will.
 
-**The exchange-rate sheet is the one thing ScrapeX publishes.** Its job is to be
-read by your RateX Excel add-in, which reads it without signing in, so ScrapeX
-asks Google to publish that one sheet to the web: anyone holding its link can
-read it. It holds the central banks' own published exchange rates and nothing
-about you. Turn on **Keep the sheet up to date** and Chrome wakes ScrapeX once an
-hour while it is open to write any new rates from your engine into it; turning
-the switch off stops that, and deleting the sheet in Drive removes it.
+**The exchange-rate sheet is the one thing you may publish from ScrapeX.** Its
+job is to be read by your RateX Excel add-in, which reads it without signing in,
+so the add-in needs the sheet published to the web: anyone holding its link can
+read it. ScrapeX does not publish it for you. You publish it in Google Sheets
+(File › Share › Publish to web) and paste the link Google gives you into the
+Finance page. ScrapeX then reads that link the way the add-in does, without your
+Google cookies or sign-in: when you press Save, after every write, and once an
+hour while the switch below is on. It keeps the link only if the sheet's rates
+are there. The sheet holds the central banks' own published exchange rates and
+nothing about you. Turn on **Keep the sheet up to date** and Chrome wakes ScrapeX
+once an hour while it is open to write any new rates from your engine into it;
+turning the switch off stops that. Stopping publishing in Google Sheets makes
+the link stop answering, and deleting the sheet in Drive removes it.
 
 **The accounts list is a list, not a keyring.** It holds no password and no
 sign-in token: those are Chrome's, and a token is obtained fresh each time one
