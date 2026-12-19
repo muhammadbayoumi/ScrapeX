@@ -35,8 +35,8 @@ STATES = {
     "01-not-signed-in": dict(tone="neutral", title="Not signed in to Google",
                              detail="Sign in from the Account button", create="off",
                              signed_in=False),
-    "02-reading": dict(tone="loading", title="Reading the diesel prices",
-                       detail="From the engine", create="off"),
+    "02-reading-first-open": dict(tone="loading", title="Reading the diesel prices",
+                                  detail="The first time only", create="off"),
     "03-engine-down": dict(tone="error", title="The engine is not running",
                            detail="Start it from Engines", create="off"),
     "04-engine-down-sheet-made": dict(WRITTEN, tone="error", title="The engine is not running",
@@ -55,11 +55,13 @@ STATES = {
                            hint=PUBLISH),
     "10-written-auto-on": dict(WRITTEN),
     "11-written-auto-off": dict(WRITTEN, auto=False),
-    "12-changes-to-write": dict(WRITTEN, tone="neutral", title="The diesel prices changed",
-                                detail="The next hourly check writes them"),
-    "12b-changes-auto-off": dict(WRITTEN, tone="neutral", title="The diesel prices changed",
-                                 detail="Press Update now", auto=False),
-    "13-google-429": dict(WRITTEN, tone="error", title="Google returned 429: quota exceeded",
+    "12-changes-to-write": dict(WRITTEN, tone="neutral", title="The sheet's rows changed",
+                                detail="26,318 written, 26,325 now. The next hourly check "
+                                       "writes them"),
+    "12b-changes-auto-off": dict(WRITTEN, tone="neutral", title="The sheet's rows changed",
+                                 detail="26,318 written, 26,325 now. Press Update now",
+                                 auto=False),
+    "13-google-429": dict(WRITTEN, tone="error", title="Google returned 429: rateLimitExceeded",
                           detail="The next hourly check tries again"),
     "14-google-403-permission": dict(WRITTEN, tone="error",
                                      title="Google returned 403: insufficientPermissions",
@@ -69,8 +71,8 @@ STATES = {
                                  detail="The engine was not running. Press Update now"),
     "16-engine-refused": dict(WRITTEN, tone="error",
                               title="The engine answered 409: the country code 'XK' has no "
-                                    "ISO 3166 alpha-3 key",
-                              detail="Press Update now"),
+                                    "ISO 3166 alpha-3 key.",
+                              detail="Nothing was written; the sheet keeps its last rows"),
     "17-in-trash": dict(tone="error", title="The sheet is in your Drive's trash",
                         detail="Restore it to keep its link", restore="on", facts=None),
     "18-not-found": dict(tone="error", title="Google cannot find the sheet",
@@ -82,7 +84,7 @@ STATES = {
                              detail="The sheet belongs to owner@example.com",
                              note=OTHER_ACCOUNT),
     "21-link-behind": dict(WRITTEN, result="Link checked 19 Dec, 10:02: Google has not "
-                           "republished the rows written 19 Dec, 10:01 yet. The card checks "
+                           "republished the rows written 19 Dec, 09:02 yet. The card checks "
                            "again in an hour."),
     "22-link-late": dict(WRITTEN, tone="error", title="The add-in's link needs attention",
                          detail="Sheet written 19 Dec, 09:02", bad=True,
@@ -92,8 +94,18 @@ STATES = {
                                 "is ticked."),
     "23-save-refused-header": dict(WRITTEN, link="https://docs.google.com/spreadsheets/d/e/"
                                    "2PACX-1vQ9other/pub?gid=0&single=true&output=tsv", bad=True,
+                                   invalid=True,
                                    result="Its first row is not the diesel header "
                                           "(CountryKey…). Publish T_DIESEL as .tsv."),
+    "24-no-answer": dict(WRITTEN, tone="error", title="The background worker did not answer",
+                         detail="Nothing was written. Press Update now again"),
+    "25-draft-kept-across-a-redraw": dict(WRITTEN, tone="neutral",
+                                          title="The sheet's rows changed",
+                                          detail="26,318 written, 26,325 now. The next hourly "
+                                                 "check writes them",
+                                          link="https://docs.google.com/spreadsheets/d/e/2PACX-1vQ",
+                                          result="\u00a0", focus="ds-sheet-tsv"),
+    "26-late-answer-focus-on-update": dict(WRITTEN, focus="ds-sheet-update"),
 }
 
 APPLY = """(s) => {
@@ -124,7 +136,9 @@ APPLY = """(s) => {
   if (s.hint) $('ds-sheet-link-hint').textContent = s.hint;
   const r = $('ds-sheet-save-result');
   r.textContent = s.result || '\\u00a0';
-  r.classList.toggle('job-tone-danger', !!s.bad);
+  r.classList.toggle('err', !!s.bad);
+  if (s.invalid) $('ds-sheet-tsv').setAttribute('aria-invalid', 'true');
+  if (s.focus) $(s.focus).focus();
   show('ds-sheet-note', !!s.note);
   if (s.note) $('ds-sheet-note-text').textContent = s.note;
   const row = document.querySelector('#ds-sheet .fx-sheet-auto-row');
@@ -135,13 +149,14 @@ APPLY = """(s) => {
 WIDTHS = (320, 400, 480)
 
 
-def open_console(browser, tmp, state, scheme, width, height=900):
+def open_console(browser, tmp, state, scheme, width, height=900, forced=False):
     stub = panel_harness.stub(engine_up=True,
                               signed_in=None if state.get("signed_in") is False
                               else {"email": "owner@example.com", "name": "Owner"})
     page_file = panel_harness.build_page(tmp, stub)
     page = browser.new_page(viewport={"width": width, "height": height},
-                            color_scheme=scheme, timezone_id="Asia/Riyadh")
+                            color_scheme=scheme, timezone_id="Asia/Riyadh",
+                            forced_colors="active" if forced else "none")
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(page_file.as_uri())
@@ -160,7 +175,8 @@ def shoot(browser, name, state, scheme, tmp):
         page.wait_for_timeout(300)
         overflow = page.evaluate("() => { const c = document.getElementById('ds-sheet');"
                                  " return c.scrollWidth > c.clientWidth"
-                                 " || document.documentElement.scrollWidth > innerWidth; }")
+                                 " || document.documentElement.scrollWidth > innerWidth"
+                                 " || document.documentElement.scrollHeight > innerHeight; }")
         if overflow or errors:
             print(name, scheme, width, "OVERFLOW" if overflow else "", errors[:1])
         path = tmp / f"{name}-{scheme}-{width}.png"
@@ -203,15 +219,36 @@ def main():
                         OUT / f"{name}-{scheme}.png")
         if not sys.argv[3:]:
             for scheme in ("light", "dark"):
-                page, _ = open_console(browser, tmp, WRITTEN, scheme, 400, 320)
-                page.evaluate("document.querySelector('#ds-sheet .fx-sheet-auto-row')"
-                              ".scrollIntoView({block:'end'})")
-                page.wait_for_timeout(300)
-                box = page.evaluate("""() => { const r = document.getElementById('ds-sheet-auto')
-                    .getBoundingClientRect(); return [r.top, r.bottom, innerHeight]; }""")
-                print("height-320", scheme, "switch box", box)
-                page.screenshot(path=str(OUT / f"24-height-320-{scheme}.png"))
-                page.close()
+                shots = []
+                for width in WIDTHS:
+                    page, _ = open_console(browser, tmp, WRITTEN, scheme, width, 320)
+                    page.evaluate("document.querySelector('#ds-sheet .fx-sheet-auto-row')"
+                                  ".scrollIntoView({block:'end'})")
+                    page.wait_for_timeout(300)
+                    box = page.evaluate("""() => { const r = document.getElementById('ds-sheet-auto')
+                        .getBoundingClientRect(); return [r.top, r.bottom, innerHeight,
+                        document.documentElement.scrollHeight]; }""")
+                    print("height-320", scheme, width, "switch box, viewport, document", box)
+                    path = tmp / f"h320-{scheme}-{width}.png"
+                    page.screenshot(path=str(path))
+                    shots.append(path)
+                    page.close()
+                compose(shots, f"27-height-320 · {scheme} · 320 / 400 / 480 px",
+                        OUT / f"27-height-320-{scheme}.png")
+            for name in ("10-written-auto-on", "22-link-late"):
+                shots = []
+                for width in WIDTHS:
+                    page, _ = open_console(browser, tmp, STATES[name], "light", width,
+                                           forced=True)
+                    page.evaluate("document.getElementById('ds-sheet')"
+                                  ".scrollIntoView({block:'start'})")
+                    page.wait_for_timeout(300)
+                    path = tmp / f"fc-{name}-{width}.png"
+                    page.screenshot(path=str(path))
+                    shots.append(path)
+                    page.close()
+                compose(shots, f"28-forced-colours {name} · 320 / 400 / 480 px",
+                        OUT / f"28-forced-colours-{name}.png")
         browser.close()
 
 
