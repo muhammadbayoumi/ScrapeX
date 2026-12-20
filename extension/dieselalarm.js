@@ -8,8 +8,7 @@
 // nothing here opens a sign-in; a refusal is recorded, never retried in a loop.
 
 import { getBackend } from "./engine.js";
-import { accountFor, getToken } from "./identity.js";
-import { isLocked, outcomeOf } from "./ratesheet.js";
+import { isLocked, outcomeOf, silentSheetToken } from "./ratesheet.js";
 import { fileState, restoreFile, SheetsError } from "./sheets.js";
 import {
   DS_ALARM, DS_MESSAGE, checkDieselLink, readDieselEngine, readDieselStored,
@@ -41,21 +40,6 @@ export async function dieselPeek(deps = {}) {
   return engine;
 }
 
-/** A token for the sheet's own account, or a SheetsError the card can say. */
-async function dieselToken(stored, {identity, runtime, fetchImpl}) {
-  const held = await getToken({interactive: false, identity, runtime});
-  if (held.state !== "ok") {
-    throw new SheetsError("Chrome is not signed in to Google.", 401, "no-token");
-  }
-  const who = await accountFor(held.token, fetchImpl);
-  const email = who.state === "ok" ? who.account.email : "";
-  if (stored.account && email !== stored.account) {
-    throw new SheetsError(`Chrome is signed in as ${email || "another account"}, and the ` +
-                          `sheet belongs to ${stored.account}.`, null, "other-account");
-  }
-  return {token: held.token, email};
-}
-
 /**
  * Write the sheet if the engine's rows changed, then check the add-in's link. Answers
  * "busy", "written", "unchanged" or "failed". `recreate` is Create the sheet after Google
@@ -84,7 +68,7 @@ export async function dieselUpdate({automatic = false, recreate = false, restore
 async function dieselWriteOnce(stored, {automatic, recreate, restore, storage, identity,
                                         runtime, fetchImpl, backend, now}) {
   try {
-    const {token, email} = await dieselToken(stored, {identity, runtime, fetchImpl});
+    const {token, email} = await silentSheetToken(stored, {identity, runtime, fetchImpl});
     if (stored.id && restore) await restoreFile(token, stored.id, {fetchImpl});
     if (stored.id && !recreate) {
       const file = await fileState(token, stored.id, {fetchImpl});
@@ -131,6 +115,12 @@ export async function dieselAutomatic(deps = {}) {
     // Down or refused, the write records it as the automatic update that failed.
     return dieselUpdate({...all, automatic: true});
   }
+  // The rows are already the sheet's: the check went well, and an earlier automatic
+  // failure stops being the card's news, as dieselUpdate's own unchanged path records it.
+  const latest = await readDieselStored(all.storage);
+  const at = all.now();
+  await writeDieselRecord({...latest, checkedAt: at, outcome: {at, ok: true, automatic: true}},
+                          all.storage);
   const check = await checkDieselLink(stored, {fetchImpl: all.fetchImpl, now: all.now,
                                                runStartedAt: all.now()});
   if (check) await writeDieselCheck(check, all.storage);

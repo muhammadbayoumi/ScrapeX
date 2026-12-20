@@ -172,10 +172,14 @@ test("a first write makes the sheet, grows its grid, and writes the header and e
   assert.equal(record.gid, 7);
   assert.ok(record.writtenAt && record.writtenAt === record.checkedAt);
   assert.equal(record.running, undefined);
-  // The card's progress: creating, then each piece before it is sent.
-  assert.deepEqual(saves.map((s) => [s.running.phase, s.running.done, s.running.total]),
-                   [["creating", undefined, undefined], ["writing", 0, list.length],
-                    ["writing", DS_PIECE, list.length], ["writing", 2 * DS_PIECE, list.length]]);
+  // The card's progress: creating, the made sheet kept before any further call, then each
+  // piece before it is sent.
+  assert.deepEqual(saves.map((s) => [s.running.phase, s.running.done, s.running.total, s.id]),
+                   [["creating", undefined, undefined, undefined],
+                    ["creating", undefined, undefined, record.id],
+                    ["writing", 0, list.length, record.id],
+                    ["writing", DS_PIECE, list.length, record.id],
+                    ["writing", 2 * DS_PIECE, list.length, record.id]]);
   // Each piece is one request of at most DS_PIECE rows.
   assert.equal(google.log.filter((c) => c.startsWith("PUT")).length, 1 + 3);
 });
@@ -594,6 +598,54 @@ test("after every write the saved link is checked again", async () => {
   google.publish(LINK, id);
   await dieselUpdate(worker(google, sheetOf(rows(5)), {storage}));
   assert.equal(storage.held[DS_CHECK_KEY].result, "pass");
+});
+
+test("a failure right after Create keeps the made sheet, and the next press writes into it", async () => {
+  const google = new FakeGoogle();
+  const storage = memoryStorage();
+  // The tab's size is read right after the create: a 500 there is the first call that fails.
+  google.fail = (method, path) => (method === "GET" && /^\/v4\/spreadsheets\/[^/:]+$/.test(path)
+    ? reply(500, {error: {message: "Backend Error"}}) : null);
+  assert.equal(await dieselUpdate(worker(google, sheetOf(rows(3)), {storage})), "failed");
+  const kept = storage.held[DS_STORE_KEY];
+  assert.ok(kept.id && google.files.has(kept.id), "the made sheet's id is kept");
+  assert.equal(kept.running, undefined);
+  assert.equal(kept.outcome.ok, false);
+  google.fail = null;
+  assert.equal(await dieselUpdate(worker(google, sheetOf(rows(3)), {storage})), "written");
+  assert.deepEqual([...google.files.keys()], [kept.id], "no second sheet in Drive");
+  assert.equal(google.file(kept.id).tab.length, 4);
+});
+
+test("Create after Google lost the sheet keeps the new one, even when its first piece fails", async () => {
+  const google = new FakeGoogle();
+  const storage = memoryStorage();
+  await dieselUpdate(worker(google, sheetOf(rows(3)), {storage}));
+  const old = storage.held[DS_STORE_KEY].id;
+  google.files.delete(old);
+  assert.equal(await dieselUpdate(worker(google, sheetOf(rows(3)), {storage})), "failed");
+  google.fail = (method) => (method === "PUT" ? reply(503, {error: {message: "unavailable"}}) : null);
+  assert.equal((await dieselMessage("create", worker(google, sheetOf(rows(3)), {storage}))).done,
+               "failed");
+  const made = [...google.files.keys()];
+  assert.equal(made.length, 1);
+  assert.equal(storage.held[DS_STORE_KEY].id, made[0], "the stored id is the sheet Drive holds");
+  assert.equal(storage.held[DS_STORE_KEY].digest, "", "so the next run writes the whole tab");
+});
+
+test("a daily check that finds the rows unchanged clears an earlier automatic failure", async () => {
+  const google = new FakeGoogle();
+  const storage = memoryStorage({[DS_AUTO_KEY]: true});
+  await dieselUpdate(worker(google, sheetOf(rows(3)), {storage}));
+  assert.equal(await dieselAutomatic(worker(google, sheetOf(rows(3)), {storage, engineDown: true})),
+               "failed");
+  assert.equal(storage.held[DS_STORE_KEY].outcome.ok, false);
+  assert.equal(await dieselAutomatic(worker(google, sheetOf(rows(3)), {storage})), "unchanged");
+  const stored = await readDieselStored(storage);
+  assert.deepEqual(stored.outcome, {at: stored.checkedAt, ok: true, automatic: true});
+  const status = dieselStatus({account: "owner@example.com", stored, clock: (x) => x,
+                               when: (x) => x});
+  assert.equal(status.tone, "positive", `${status.title} / ${status.detail}`);
 });
 
 test("the daily check: off, unchanged after a peek, written when the rows changed", async () => {

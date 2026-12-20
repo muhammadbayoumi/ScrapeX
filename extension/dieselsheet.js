@@ -128,6 +128,9 @@ export async function writeDieselSheet(token, {
     record = {...record, id: made.id, url: made.url, account, gid: made.gids[sheet.tab],
               recreated: Boolean(stored.id), digest: "", rows: 0, countries: 0,
               writtenAt: ""};
+    // Kept before any further call: a failure next must not orphan the made file in Drive,
+    // and the empty digest makes the next run write the whole tab into it.
+    await save({...record, running: {phase: "creating", at: now()}});
   }
   const grid = await tabRowCount(token, record.id, {gid: record.gid, fetchImpl});
   if (grid < total + 1) {

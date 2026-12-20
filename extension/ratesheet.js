@@ -16,6 +16,7 @@
 // writes STORE_KEY back after every piece from the copy it read when it started, so a
 // link kept in that record and saved meanwhile was undone by the run's next save.
 
+import { accountFor, getToken } from "./identity.js";
 import {
   appendRows, createSpreadsheet, fileState, putRows, readColumn, SheetsError, updateRows,
   writeTab,
@@ -106,6 +107,25 @@ export async function writeLink(link, storage = chrome.storage.local) {
 /** Keep a later check of the saved link, under its own key; `withLink` decides if it shows. */
 export async function writeCheck(link, storage = chrome.storage.local) {
   await storage.set({[CHECK_KEY]: link});
+}
+
+/**
+ * Chrome's silent token for a sheet's own account, for a write with no window (both sheets'
+ * workers). No token, or a token for another account than the one that made the sheet, is a
+ * SheetsError the card can say; nothing here opens a sign-in.
+ */
+export async function silentSheetToken(stored, {identity, runtime, fetchImpl}) {
+  const held = await getToken({interactive: false, identity, runtime});
+  if (held.state !== "ok") {
+    throw new SheetsError("Chrome is not signed in to Google.", 401, "no-token");
+  }
+  const who = await accountFor(held.token, fetchImpl);
+  const email = who.state === "ok" ? who.account.email : "";
+  if (stored.account && email !== stored.account) {
+    throw new SheetsError(`Chrome is signed in as ${email || "another account"}, and the ` +
+                          `sheet belongs to ${stored.account}.`, null, "other-account");
+  }
+  return {token: held.token, email};
 }
 
 /** Whether another write holds the lock, at `now`. */
