@@ -188,6 +188,52 @@ def test_a_price_not_per_litre_is_refused(conn):
         ds.sheet_rows(conn)
 
 
+def test_a_price_per_two_litres_is_refused_not_written_as_litre(conn):
+    offer = _offer(conn, "EG")
+    conn.execute("UPDATE source_offer SET basis_quantity = 2 WHERE offer_id = ?", (offer,))
+    _price(conn, offer, "2026-03-09", 41.0)
+    with pytest.raises(ds.DieselSheetError, match="priced per 2 'liter', not per litre"):
+        ds.sheet_rows(conn)
+
+
+def _second_offer(conn, first, *, segment="retail", basis=1, unit_id=3):
+    """Another offer on the first one's variant and country, as ingest mints on a re-read."""
+    variant = conn.execute("SELECT source_variant_id FROM source_offer WHERE offer_id = ?",
+                           (first,)).fetchone()[0]
+    return conn.execute(
+        "INSERT INTO source_offer (source_variant_id, country_code_alpha2, customer_segment, "
+        " basis_quantity, currency, tax_included, selling_unit_id, unit_basis_provenance, "
+        " unit_basis_witness) VALUES (?,'EG',?,?,'EGP',1,?,'stated','w')",
+        (variant, segment, basis, unit_id)).lastrowid
+
+
+def test_a_superseded_offer_is_history_and_never_interleaves_with_the_live_one(conn):
+    old = _offer(conn, "EG")
+    _price(conn, old, "2026-01-01", 1.0)
+    _price(conn, old, "2026-01-15", 1.0)
+    # The old offer read the basis wrong; ingest superseded it with the corrected one.
+    conn.execute("UPDATE source_offer SET status = 'superseded', basis_quantity = 2 "
+                 "WHERE offer_id = ?", (old,))
+    new = _second_offer(conn, old)
+    _price(conn, new, "2026-01-08", 1.2)
+    _price(conn, new, "2026-01-22", 1.2)
+    assert [(r[5], r[4], r[6]) for r in ds.sheet_rows(conn)] == [("2026-01-08", 1.2, "")]
+
+
+def test_a_superseded_variant_is_not_written(conn):
+    _price(conn, _offer(conn, "EG"), "2026-01-01", 1.0)
+    conn.execute("UPDATE source_variant SET status = 'superseded'")
+    assert ds.sheet_rows(conn) == []
+
+
+def test_two_live_offers_for_one_country_are_refused(conn):
+    first = _offer(conn, "EG")
+    _price(conn, first, "2026-01-01", 1.0)
+    _price(conn, _second_offer(conn, first, segment="wholesale"), "2026-01-08", 1.2)
+    with pytest.raises(ds.DieselSheetError, match="EG has two live diesel offers"):
+        ds.sheet_rows(conn)
+
+
 def test_a_date_that_is_not_a_day_is_refused(conn):
     _price(conn, _offer(conn, "EG"), "2026-03", 20.5)
     with pytest.raises(ds.DieselSheetError, match="not yyyy-mm-dd"):

@@ -72,7 +72,8 @@ def _readings(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         """
         SELECT so.country_code_alpha2 AS region, po.business_date AS day, po.price,
                po.currency, po.observed_at, po.price_observation_id AS id,
-               su.unit_code AS unit, ss.source_name
+               su.unit_code AS unit, ss.source_name, so.offer_id AS offer,
+               so.basis_quantity AS basis
           FROM price_observation po
           JOIN source_offer so ON so.offer_id = po.offer_id
           JOIN source_variant sv ON sv.source_variant_id = so.source_variant_id
@@ -80,6 +81,9 @@ def _readings(conn: sqlite3.Connection) -> list[sqlite3.Row]:
           JOIN source_site ss ON ss.source_id = sp.source_id
           LEFT JOIN selling_unit su ON su.selling_unit_id = so.selling_unit_id
          WHERE ss.source_key = ? AND sp.external_product_id = ?
+           -- A superseded variant or offer is an older reading of the live one, never a
+           -- second price beside it: the same rule as reports.py's current-prices join.
+           AND sv.status = 'active' AND so.status = 'active'
          ORDER BY so.country_code_alpha2, po.business_date, po.price_observation_id
         """, (SOURCE_KEY, MATERIAL)).fetchall()
 
@@ -91,18 +95,23 @@ def _change(previous: float, current: float) -> float:
 def sheet_rows(conn: sqlite3.Connection) -> list[list]:
     """Every country's change points, by country key and then date, oldest first."""
     by_region: dict[str, dict[str, tuple]] = {}
+    offers: dict[str, int] = {}
     for r in _readings(conn):
         if not _DAY.fullmatch(r[1] or ""):
             raise DieselSheetError(f"reading {r[5]} has the date {r[1]!r}, not yyyy-mm-dd")
-        if r[6] not in UNITS:
-            raise DieselSheetError(f"reading {r[5]} is priced per {r[6]!r}, not per litre")
+        if r[6] not in UNITS or r[9] != 1:
+            raise DieselSheetError(f"reading {r[5]} is priced per {r[9]:g} {r[6]!r}, "
+                                   "not per litre")
+        if offers.setdefault(r[0], r[8]) != r[8]:
+            raise DieselSheetError(f"{r[0]} has two live diesel offers ({offers[r[0]]} and "
+                                   f"{r[8]}); one country has one price series")
         # Ids ascend within a date. A later reading replaces the earlier only when it
         # differs in price or currency, so a re-crawl that finds the same price keeps the
         # first reading's time and leaves the digest, and the sheet, as they were.
         days = by_region.setdefault(r[0], {})
         held = days.get(r[1])
         if held is None or (held[2], held[3]) != (r[2], r[3]):
-            days[r[1]] = tuple(r)
+            days[r[1]] = tuple(r)[:8]
 
     rows: list[list] = []
     for region, days in by_region.items():
