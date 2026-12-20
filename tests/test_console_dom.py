@@ -49,10 +49,10 @@ import tabpage_harness as harness  # noqa: E402
 WORKBOOK = {
     "1.TableDefinition": [
         {"ENTITY_KEY": "T_BITUMEN", "DISPLAY_NAME": "Bitumen",
-         "ENTITY_TYPE": "COST", "STORAGE_STRATEGY": "MergeUpsert",
+         "ENTITY_TYPE": "PRICE_LIST", "STORAGE_STRATEGY": "MergeUpsert",
          "LICENSE_TIER": "Standard", "IS_ACTIVE": "TRUE"},
         {"ENTITY_KEY": "T_UNMAPPED", "DISPLAY_NAME": "Nothing maps here",
-         "ENTITY_TYPE": "REF", "STORAGE_STRATEGY": "ReplaceAll",
+         "ENTITY_TYPE": "REFERENCE", "STORAGE_STRATEGY": "ReplaceAll",
          "LICENSE_TIER": "Free", "IS_ACTIVE": "TRUE"},
     ],
     "2.SchemaRule": [
