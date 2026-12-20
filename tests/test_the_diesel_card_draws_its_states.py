@@ -78,7 +78,7 @@ CASES = {
         {STORE: WRITTEN, AUTO: True, LINK: SAVED,
          ENGINE: {**UP, "digest": "d2", "summary": {**SUMMARY, "rows": 26325}}}, AN_OWNER,
         ("neutral", "The sheet's rows changed",
-         "26,318 written, 26,325 now. The next hourly check writes them")),
+         "26,318 written, 26,325 now. The next daily check writes them")),
     "12b-changes-auto-off": (
         {STORE: WRITTEN, LINK: SAVED,
          ENGINE: {**UP, "digest": "d2", "summary": {**SUMMARY, "rows": 26325}}}, AN_OWNER,
@@ -252,12 +252,17 @@ def test_a_worker_refusal_is_said_on_the_card(open_panel):
 def test_the_switch_writes_its_own_key(open_panel):
     page = _open(open_panel, {STORE: WRITTEN, LINK: SAVED, ENGINE: UP})
     page.evaluate("""() => {
-      window.chrome.alarms = {create: async () => {}, clear: async () => true,
-                              get: async () => undefined};
+      window.__alarms = [];
+      window.chrome.alarms = {create: async (name, info) => { window.__alarms.push([name, info]); },
+                              clear: async () => true, get: async () => undefined};
     }""")
     page.click("#ds-sheet .fx-sheet-auto-row")
     page.wait_for_function("async () => (await chrome.storage.local.get('dieselSheetAuto'))"
                            ".dieselSheetAuto === true")
+    # Once a day, the owner's word on #2198 (2026-12-20), not the rate sheet's hourly.
+    assert page.evaluate("() => window.__alarms") == [
+        ["diesel-sheet", {"delayInMinutes": 1440, "periodInMinutes": 1440}]]
+    assert "once a day" in page.text_content("#ds-sheet-auto-hint")
     stored = page.evaluate("async () => (await chrome.storage.local.get('dieselSheet'))"
                            ".dieselSheet")
     assert "auto" not in stored  # the switch never writes the worker's record

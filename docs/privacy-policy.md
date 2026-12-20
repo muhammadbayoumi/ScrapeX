@@ -60,9 +60,10 @@ the link stop answering, and deleting the sheet in Drive removes it.
 The diesel sheet works the same way from the Console, for the add-in's Diesel
 button. It holds each country's published diesel prices and nothing about you.
 You publish its T_DIESEL tab and paste the link into the Console, and ScrapeX
-reads that link without your cookies, as above. Its own switch, **Keep the diesel
-sheet up to date**, wakes ScrapeX once an hour to rewrite the tab when the
-prices in your engine changed.
+reads that link without your cookies, when you press Save, after every write,
+and once a day while its switch is on. That switch, **Keep the diesel sheet up
+to date**, wakes ScrapeX once a day to rewrite the tab when the prices in your
+engine changed.
 
 **The accounts list is a list, not a keyring.** It holds no password and no
 sign-in token: those are Chrome's, and a token is obtained fresh each time one

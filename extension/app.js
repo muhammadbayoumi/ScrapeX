@@ -42,7 +42,7 @@ import {
   writeCheck, writeLink, writeStored,
 } from "./ratesheet.js";
 import {
-  DS_ALARM, DS_AUTO_KEY, DS_CHECK_KEY, DS_ENGINE_KEY, DS_LINK_KEY, DS_MESSAGE, DS_PUBLISH_STEPS,
+  DS_ALARM, DS_PERIOD_MINUTES, DS_AUTO_KEY, DS_CHECK_KEY, DS_ENGINE_KEY, DS_LINK_KEY, DS_MESSAGE, DS_PUBLISH_STEPS,
   DS_RECREATED, DS_SAVED_HINT, DS_STORE_KEY, dieselLinkNeedsAttention, dieselLinkText,
   dieselRefusalText, dieselStatus, readDieselStored, saveDieselLink, writeDieselAuto,
   writeDieselLink,
@@ -2056,12 +2056,12 @@ function editDieselSheetLink(event) {
 async function switchDieselSheet() {
   const on = $("ds-sheet-auto").checked;
   try {
-    await armAlarm(on, chrome.alarms, DS_ALARM);
+    await armAlarm(on, chrome.alarms, DS_ALARM, DS_PERIOD_MINUTES);
     await writeDieselAuto(on);
     dsSheet.stored = {...dsSheet.stored, auto: on};
   } catch (err) {
     $("ds-sheet-auto").checked = Boolean(dsSheet.stored.auto);
-    dsSheet.error = `The hourly check could not be ${on ? "armed" : "stopped"}: ` +
+    dsSheet.error = `The daily check could not be ${on ? "armed" : "stopped"}: ` +
       `${(err && err.message) || err}`;
   }
   renderDieselSheet();

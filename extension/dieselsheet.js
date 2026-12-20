@@ -30,6 +30,9 @@ export const DS_AUTO_KEY = "dieselSheetAuto";
 export const DS_LINK_KEY = "dieselSheetLink";
 export const DS_CHECK_KEY = "dieselSheetLinkCheck";
 export const DS_ALARM = "diesel-sheet";
+//: The background check runs once a day, not hourly: the owner's word on #2198,
+//: 2026-12-20 («بدل كل ساعة يبقى كل يوم»). The interval he sets on the card is #2216.
+export const DS_PERIOD_MINUTES = 24 * 60;
 //: The message the card sends the worker: {type: DS_MESSAGE, action}.
 export const DS_MESSAGE = "diesel-sheet";
 export const DS_ROUTE = "/api/diesel/sheet";
@@ -240,7 +243,7 @@ export function dieselRefusalText(refused) {
 /** The saved link's last check, as the line under the field says it. */
 export function dieselLinkText(stored, {when}) {
   const link = stored.link;
-  const again = stored.auto ? "The card checks again in an hour." : "Update now checks it again.";
+  const again = stored.auto ? "The card checks again in a day." : "Update now checks it again.";
   const head = `Link checked ${when(link.checkedAt)}: `;
   switch (link.result) {
     case "pass":
@@ -268,12 +271,16 @@ export function dieselLinkText(stored, {when}) {
   }
 }
 
-/** "2026-10-05" as the card says a date, "5 Oct 2026". */
+const DAY_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "2026-10-05" as the card says a date, "5 Oct 2026": a calendar day, never an instant, so
+ *  no zone moves it (ScrapeXTime formats instants only). The same rule as app.js's fmtDay,
+ *  which this module, loaded by the worker too, cannot import. */
 export function dieselDay(iso) {
-  const day = new Date(`${iso}T00:00:00Z`);
-  if (Number.isNaN(day.getTime())) return String(iso || "");
-  return day.toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric",
-                                          timeZone: "UTC"});
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+  const month = m ? DAY_MONTHS[Number(m[2]) - 1] : undefined;
+  return month ? `${Number(m[3])} ${month} ${m[1]}` : String(iso || "");
 }
 
 /**
@@ -325,7 +332,7 @@ export function dieselStatus({account, stored = {}, waiting = false, clock, when
       return {tone: "error", title: outcome.message,
               detail: "Nothing was written; the sheet keeps its last rows"};
     }
-    return failedStatus(outcome, {auto: stored.auto, clock});
+    return failedStatus(outcome, {auto: stored.auto, clock, check: "daily"});
   }
   if (engine.refused) {
     return {tone: "error", title: engine.refused,
@@ -344,7 +351,7 @@ export function dieselStatus({account, stored = {}, waiting = false, clock, when
             detail: `Newest change ${dieselDay(summary.newest_date)}`};
   }
   if (engine.digest !== stored.digest) {
-    const next = stored.auto ? "The next hourly check writes them" : "Press Update now";
+    const next = stored.auto ? "The next daily check writes them" : "Press Update now";
     const counts = summary.rows === stored.rows
       ? `${dieselCount(summary.rows, "row")}, some of them changed`
       : `${Number(stored.rows || 0).toLocaleString("en-US")} written, ` +

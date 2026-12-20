@@ -567,7 +567,7 @@ def test_an_engine_release_does_not_raise_the_floor_under_the_published_extensio
         "the floor moved without a capability being added; if that was "
         "deliberate, the published extension must be republished first")
     # MOVED FROM 0.3.17 with `diesel_sheet` (#2198, design #2204): the Console's diesel
-    # sheet card and its hourly alarm. The Chrome Web Store build must be republished at
+    # sheet card and its daily alarm. The Chrome Web Store build must be republished at
     # 0.3.19 first.
     # MOVED FROM 0.3.16 with `exchange_rate_sheet` (#2185, design #2186): the Finance page's
     # exchange-rate sheet card and its hourly alarm, which add the `alarms` permission. The

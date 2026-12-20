@@ -68,7 +68,7 @@
         },
         "diesel_sheet": {
           "since": "0.3.19",
-          "summary": "Create and write the diesel price sheet the add-in's Diesel button reads from the Console, keep it current every hour, and check the link the owner published for the add-in."
+          "summary": "Create and write the diesel price sheet the add-in's Diesel button reads from the Console, keep it current once a day, and check the link the owner published for the add-in."
         }
       },
       "update_instructions": "Update the engine first (it carries the new extension with it), then open chrome://extensions, turn on Developer mode and press Reload on ScrapeX. Close and reopen the side panel afterwards.",
@@ -138,7 +138,7 @@
         },
         "diesel_sheet": {
           "since": "0.3.19",
-          "summary": "Create and write the diesel price sheet the add-in's Diesel button reads from the Console, keep it current every hour, and check the link the owner published for the add-in."
+          "summary": "Create and write the diesel price sheet the add-in's Diesel button reads from the Console, keep it current once a day, and check the link the owner published for the add-in."
         }
       },
       "update_instructions": "Update the engine first (it carries the new extension with it), then open chrome://extensions, turn on Developer mode and press Reload on ScrapeX. Close and reopen the side panel afterwards.",
@@ -204,7 +204,7 @@
         },
         "diesel_sheet": {
           "since": "0.3.19",
-          "summary": "Create and write the diesel price sheet the add-in's Diesel button reads from the Console, keep it current every hour, and check the link the owner published for the add-in."
+          "summary": "Create and write the diesel price sheet the add-in's Diesel button reads from the Console, keep it current once a day, and check the link the owner published for the add-in."
         }
       },
       "update_instructions": "Update the engine first (it carries the new extension with it), then open chrome://extensions, turn on Developer mode and press Reload on ScrapeX. Close and reopen the side panel afterwards.",
@@ -283,7 +283,7 @@
         },
         "diesel_sheet": {
           "since": "0.3.19",
-          "summary": "Create and write the diesel price sheet the add-in's Diesel button reads from the Console, keep it current every hour, and check the link the owner published for the add-in."
+          "summary": "Create and write the diesel price sheet the add-in's Diesel button reads from the Console, keep it current once a day, and check the link the owner published for the add-in."
         }
       },
       "update_instructions": "Update the engine first (it carries the new extension with it), then open chrome://extensions, turn on Developer mode and press Reload on ScrapeX. Close and reopen the side panel afterwards.",

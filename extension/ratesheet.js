@@ -471,12 +471,12 @@ function googleTitle(outcome) {
   return `Google returned ${outcome.status}: ${outcome.reason || outcome.message}`;
 }
 
-function nextStep(outcome, auto) {
+function nextStep(outcome, auto, check) {
   if (outcome.status === 401 || SIGN_IN_AGAIN.has(outcome.reason)) {
     return "Sign in again from the Account button";
   }
   if (outcome.status === 429) {
-    return auto ? "The next hourly check tries again" : "Press Update now in a few minutes";
+    return auto ? `The next ${check} check tries again` : "Press Update now in a few minutes";
   }
   if (RATE_LIMITED.has(outcome.reason)) return "Press Update now in a few minutes";
   return "Press Update now";
@@ -492,13 +492,13 @@ function cause(outcome) {
  * A failed write's status line, for both sheets' cards (#2186, #2204): the automatic
  * check's names its time and cause; a press's names Google's refusal and the next step.
  */
-export function failedStatus(outcome, {auto, clock}) {
+export function failedStatus(outcome, {auto, clock, check = "hourly"}) {
   if (outcome.automatic) {
     return {tone: "error", title: `The ${clock(outcome.at)} automatic update failed`,
             detail: `${cause(outcome)}. Press Update now`};
   }
   return {tone: "error", title: outcome.status ? googleTitle(outcome) : outcome.message,
-          detail: nextStep(outcome, auto)};
+          detail: nextStep(outcome, auto, check)};
 }
 
 const count = (n, word) => `${Number(n).toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
@@ -582,11 +582,12 @@ export function sheetNote({account, stored = {}}) {
   return "";
 }
 
-/** Arm or disarm an hourly check: this sheet's by default, the diesel sheet's by name. */
-export async function armAlarm(on, alarms = chrome.alarms, name = ALARM) {
+/** Arm or disarm a sheet's check: this sheet's hourly one by default, the diesel sheet's
+ *  by its name and its own period. */
+export async function armAlarm(on, alarms = chrome.alarms, name = ALARM,
+                               minutes = PERIOD_MINUTES) {
   if (on) {
-    await alarms.create(name, {delayInMinutes: PERIOD_MINUTES,
-                               periodInMinutes: PERIOD_MINUTES});
+    await alarms.create(name, {delayInMinutes: minutes, periodInMinutes: minutes});
   } else {
     await alarms.clear(name);
   }

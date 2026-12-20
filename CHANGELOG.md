@@ -21,7 +21,7 @@ No new capabilities. Fixes and internal change only — an extension and an engi
 
 Minimum supported extension: `0.3.19`.
 
-- **diesel_sheet** (5410fe0d) — Create and write the diesel price sheet the add-in's Diesel button reads from the Console, keep it current every hour, and check the link the owner published for the add-in. _Runs in: panel, engine._
+- **diesel_sheet** (d0f4e822) — Create and write the diesel price sheet the add-in's Diesel button reads from the Console, keep it current once a day, and check the link the owner published for the add-in. _Runs in: panel, engine._
 
 ## 0.3.17
 

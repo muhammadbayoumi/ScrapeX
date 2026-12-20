@@ -2,7 +2,7 @@
 //
 // The Console's card never calls the engine (console.js:4); it sends this worker a message
 // and draws what lands in storage. The worker asks the engine, writes Google, and records
-// each outcome under dieselsheet.js's keys. The hourly check runs only while the card's
+// each outcome under dieselsheet.js's keys. The daily check runs only while the card's
 // switch is on and the sheet exists: it peeks first (no rows), and writes only when the
 // engine's digest differs from the last one written. The token is Chrome's silent one, so
 // nothing here opens a sign-in; a refusal is recorded, never retried in a loop.
@@ -120,7 +120,7 @@ async function dieselWriteOnce(stored, {automatic, recreate, restore, storage, i
   }
 }
 
-/** The hourly check: a peek, and a write only when the rows changed. */
+/** The daily check: a peek, and a write only when the rows changed. */
 export async function dieselAutomatic(deps = {}) {
   const all = {...dieselDefaults(), ...deps};
   const stored = await readDieselStored(all.storage);

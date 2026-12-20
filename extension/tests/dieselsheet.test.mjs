@@ -6,12 +6,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  DS_AUTO_KEY, DS_CHECK_KEY, DS_ENGINE_KEY, DS_LINK_GRACE_MINUTES, DS_LINK_KEY, DS_MESSAGE,
-  DS_PIECE, DS_STORE_KEY, checkDieselLink, dieselDay, dieselLinkNeedsAttention, dieselLinkText,
+  DS_ALARM, DS_AUTO_KEY, DS_CHECK_KEY, DS_ENGINE_KEY, DS_LINK_GRACE_MINUTES, DS_LINK_KEY, DS_MESSAGE,
+  DS_PERIOD_MINUTES, DS_PIECE, DS_STORE_KEY, checkDieselLink, dieselDay, dieselLinkNeedsAttention, dieselLinkText,
   dieselRefusalText, dieselStatus, judgeDieselLink, readDieselEngine, readDieselStored,
   saveDieselLink, writeDieselRecord, writeDieselSheet,
 } from "../dieselsheet.js";
-import { LOCK_MINUTES } from "../ratesheet.js";
+import { ALARM, LOCK_MINUTES, PERIOD_MINUTES, armAlarm } from "../ratesheet.js";
 import {
   dieselAutomatic, dieselMessage, dieselPeek, dieselUpdate, listenDiesel,
 } from "../dieselalarm.js";
@@ -346,7 +346,7 @@ test("every link result and refusal has its words, and an unknown one throws", (
   assert.equal(dieselLinkText(link("pass"), {when}), "Link checked @c: it shows every row.");
   assert.match(dieselLinkText(link("basic"), {when}), /answers with the diesel header/);
   assert.equal(dieselLinkText(link("behind"), {when}),
-               "Link checked @c: Google has not republished the rows written @w yet. The card checks again in an hour.");
+               "Link checked @c: Google has not republished the rows written @w yet. The card checks again in a day.");
   assert.match(dieselLinkText({...link("behind"), auto: false}, {when}), /Update now checks it again\.$/);
   assert.match(dieselLinkText(link("late"), {when}), /rows written @w are still missing/);
   assert.match(dieselLinkText(link("status", {status: 403}), {when}), /Google answered 403/);
@@ -392,7 +392,7 @@ test("the status follows the study's precedence and words", () => {
     [{...SHEET, file: {trashed: true}}, {}, "error | The sheet is in your Drive's trash | Restore it to keep its link"],
     [{...SHEET, file: {missing: true}}, {}, "error | Google cannot find the sheet | It was deleted, or ScrapeX's access to it was removed"],
     [{...SHEET, auto: true, outcome: {ok: false, status: 429, reason: "rateLimitExceeded", message: "x"}}, {},
-     "error | Google returned 429: rateLimitExceeded | The next hourly check tries again"],
+     "error | Google returned 429: rateLimitExceeded | The next daily check tries again"],
     [{...SHEET, outcome: {ok: false, status: 403, reason: "insufficientPermissions", message: "x"}}, {},
      "error | Google returned 403: insufficientPermissions | Sign in again from the Account button"],
     [{...SHEET, outcome: {ok: false, automatic: true, kind: "engine-down", at: "2026-12-19T03:00:00Z", message: "x"}}, {},
@@ -407,7 +407,7 @@ test("the status follows the study's precedence and words", () => {
     [{engine: {...ENGINE, summary: {countries: 1, rows: 1, newest_date: "2026-01-31"}}}, {},
      "neutral | 1 row from 1 country is ready | Newest change 31 Jan 2026"],
     [{...SHEET, auto: true, engine: {...ENGINE, digest: "new", summary: {...SUMMARY, rows: 26_325}}}, {},
-     "neutral | The sheet's rows changed | 26,318 written, 26,325 now. The next hourly check writes them"],
+     "neutral | The sheet's rows changed | 26,318 written, 26,325 now. The next daily check writes them"],
     [{...SHEET, engine: {...ENGINE, digest: "new", summary: {...SUMMARY, rows: 26_325}}}, {},
      "neutral | The sheet's rows changed | 26,318 written, 26,325 now. Press Update now"],
     [{...SHEET, engine: {...ENGINE, digest: "new"}}, {},
@@ -427,6 +427,25 @@ test("a date is said as the card says it, and a date it cannot read as it came",
   assert.equal(dieselDay("2026-10-05"), "5 Oct 2026");
   assert.equal(dieselDay(null), "");
   assert.equal(dieselDay("soon"), "soon");
+  assert.equal(dieselDay("2026-01-31"), "31 Jan 2026");
+  assert.equal(dieselDay("2026-12-01"), "1 Dec 2026");
+  assert.equal(dieselDay("2026-13-01"), "2026-13-01");  // no month 13: said as it came
+  assert.equal(dieselDay("2026-10-05T23:30:00Z"), "2026-10-05T23:30:00Z");  // an instant is not a day
+});
+
+test("the diesel sheet's check runs once a day, and the rate sheet's stays hourly", async () => {
+  const made = [];
+  const alarms = {create: async (name, info) => { made.push([name, info]); },
+                  clear: async (name) => { made.push([name, "cleared"]); }};
+  assert.equal(DS_PERIOD_MINUTES, 24 * 60);
+  await armAlarm(true, alarms, DS_ALARM, DS_PERIOD_MINUTES);
+  await armAlarm(true, alarms);
+  await armAlarm(false, alarms, DS_ALARM);
+  assert.deepEqual(made, [
+    [DS_ALARM, {delayInMinutes: 1440, periodInMinutes: 1440}],
+    [ALARM, {delayInMinutes: PERIOD_MINUTES, periodInMinutes: PERIOD_MINUTES}],
+    [DS_ALARM, "cleared"]]);
+  assert.equal(PERIOD_MINUTES, 60);
 });
 
 // ---- the service worker ---------------------------------------------------------------
@@ -577,7 +596,7 @@ test("after every write the saved link is checked again", async () => {
   assert.equal(storage.held[DS_CHECK_KEY].result, "pass");
 });
 
-test("the hourly check: off, unchanged after a peek, written when the rows changed", async () => {
+test("the daily check: off, unchanged after a peek, written when the rows changed", async () => {
   const google = new FakeGoogle();
   for (const held of [{}, {[DS_AUTO_KEY]: true}, {[DS_STORE_KEY]: {id: "s1"}}]) {
     const w = worker(google, sheetOf(rows(2)), {storage: memoryStorage(held)});
@@ -600,7 +619,7 @@ test("the hourly check: off, unchanged after a peek, written when the rows chang
   assert.equal(outcome.kind, "engine-down");
 });
 
-test("the hourly check leaves a write another worker holds alone: no peek, no link check", async () => {
+test("the daily check leaves a write another worker holds alone: no peek, no link check", async () => {
   const google = new FakeGoogle();
   const storage = memoryStorage({
     [DS_AUTO_KEY]: true,
