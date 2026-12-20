@@ -3004,6 +3004,24 @@
   }
   .m3-switch input:disabled { cursor: default; }
   .m3-switch input:disabled + .m3-switch-track { opacity: .38; }
+  /* Forced colours discard the track's background and its inset shadow, and the handle's
+     background: the switch drew nothing (#2205). An outline survives and takes no room,
+     and the handle and the on track keep system colours: off is an outlined track with a
+     CanvasText handle, on is a Highlight track with a HighlightText handle. */
+  @media (forced-colors: active) {
+    .m3-switch-track { outline: 2px solid CanvasText; outline-offset: -2px; }
+    .m3-switch-handle { forced-color-adjust: none; background: CanvasText; }
+    /* Hover is as specific as the hover rules above, which paint tokens: on the on track,
+       which opts out of forced colours, a token would show through. */
+    .m3-switch input:checked + .m3-switch-track,
+    .m3-switch input:hover:checked + .m3-switch-track {
+      forced-color-adjust: none;
+      background: Highlight;
+      box-shadow: none;
+      outline-color: Highlight;
+    }
+    .m3-switch input:checked + .m3-switch-track .m3-switch-handle { background: HighlightText; }
+  }
   .finance-number-field { position: relative; flex: none; width: 10rem; }
   .finance-number-field input {
     width: 100%;
@@ -3056,9 +3074,11 @@
   }
   .finance-rate-state-copy strong { font-size: var(--fs-xs); }
   /* A detail longer than its line wraps on its own side, and never pushes the title
-     into a column one word wide (#2186 stage 4, Google's refusals). */
+     into a column one word wide (#2186 stage 4, Google's refusals). Nor is it squeezed
+     into one itself beside a title of two lines (#2204 stage 5, S1): it keeps 8rem. */
   .finance-rate-state > span:last-child {
     flex: 0 1 auto;
+    min-width: 8rem;
     max-width: 50%;
     text-align: end;
     color: var(--muted);
@@ -3448,6 +3468,16 @@
   .fx-sheet-hint.err { color: var(--red); }
   .fx-sheet-note { margin: 0; }
   .fx-sheet-auto-row { border-top: 1px solid var(--line); }
+  /* Forced colours drop the tone's background (#2204 stage 5): the box keeps a border,
+     the dot is drawn in the text's system colour (as specific as the tone rules, and
+     after them), and the words carry the tone. */
+  @media (forced-colors: active) {
+    .finance-rate-state { border: 1px solid CanvasText; }
+    .finance-rate-state[data-tone] .finance-rate-state-dot {
+      forced-color-adjust: none;
+      background: CanvasText;
+    }
+  }
 
   @media (max-width: 430px) {
     .finance-rate-state { align-items: flex-start; flex-direction: column; }

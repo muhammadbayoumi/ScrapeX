@@ -38,6 +38,7 @@ from .. import (
     catalog,
     compaction,
     datasetjob,
+    dieselsheet,
     directories,
     directoryjob,
     exchangerates,
@@ -4321,6 +4322,34 @@ def create_app(
             "more": remaining > exchangerates.HISTORY_PAGE_ROWS,
             "pending": remaining,
             "summary": held,
+        }
+
+    @app.get("/api/diesel/sheet")
+    def api_diesel_sheet(peek: bool = False):
+        """The diesel sheet the service worker writes for the add-in (#2198).
+
+        `rows` is the whole tab, one row per country per price change; the worker
+        rewrites the tab only when `digest` differs from the one it last wrote. `peek`
+        answers all of it but the rows, which the hourly check asks first, so an unchanged
+        sheet costs no 3 MB answer. 409 when a
+        stored row cannot be stated truthfully (no alpha-3 key, not per litre, two rows
+        for one country and date): nothing is written rather than a wrong row.
+        """
+        conn = read_conn()
+        try:
+            try:
+                rows = dieselsheet.sheet_rows(conn)
+            except dieselsheet.DieselSheetError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+        finally:
+            conn.close()
+        return {
+            "title": dieselsheet.SHEET_TITLE,
+            "tab": dieselsheet.TAB,
+            "header": dieselsheet.SHEET_HEADER,
+            "rows": [] if peek else rows,
+            "digest": dieselsheet.digest(rows),
+            "summary": dieselsheet.summary(rows),
         }
 
     @app.get("/api/export/{source_key}")
