@@ -136,10 +136,11 @@ connection that is a button that appears to do nothing.
 ### `alarms`
 
 > Used only by two switches the user turns on: the Finance page's "Keep the
-> sheet up to date" and the Console's "Keep the diesel sheet up to date". Once an
-> hour while Chrome is open each wakes ScrapeX to write any new central-bank
-> exchange rates, or any changed diesel prices, from the user's own local engine
-> into the Google Sheet ScrapeX created for them. Off by default; turning a
+> sheet up to date" and the Console's "Keep the diesel sheet up to date". While
+> Chrome is open, the first wakes ScrapeX once an hour to write any new
+> central-bank exchange rates, and the second once a day to write any changed
+> diesel prices, from the user's own local engine into the Google Sheet ScrapeX
+> created for them. Off by default; turning a
 > switch off removes its alarm.
 
 ### `sidePanel`
