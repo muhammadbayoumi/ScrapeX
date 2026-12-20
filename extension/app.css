@@ -4484,3 +4484,12 @@
 .schedule-facts dt { color: var(--muted); }
 .schedule-facts dd { margin: 0; min-width: 0; }
 .schedule-facts-sub { display: block; }
+
+/* PRICES ENTERED BY HAND (#2219, mock-up only). Layout only: the shared 1px divider of the
+   card's switch row above it, and the panel's spacing tokens. */
+.hand-prices { border-top: 1px solid var(--line); padding-top: var(--sp-3); }
+.hand-prices h3 { margin: 0; }
+.hp-taxes { border: 0; margin: 0; padding: 0; display: flex; gap: var(--sp-4); flex-wrap: wrap; }
+.hp-taxes legend { padding: 0; }
+.hp-withdrawn .job-identity, .hp-withdrawn .job-line { color: var(--muted); }
+.hp-withdrawn .hp-price { text-decoration: line-through; }

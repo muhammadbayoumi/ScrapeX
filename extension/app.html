@@ -2276,6 +2276,28 @@
               </span>
             </span>
           </label>
+
+          <!-- PRICES ENTERED BY HAND (#2219, mock-up only). The rows are the Jobs row
+               (.job-row), the add button the card's own Update now, the menu the Jobs ⋮. -->
+          <div id="hp" class="hand-prices" aria-labelledby="hp-heading">
+            <div class="finance-section-heading">
+              <div>
+                <h3 id="hp-heading">Prices entered by hand</h3>
+                <p id="hp-count">No prices entered by hand</p>
+              </div>
+              <button id="hp-add" type="button"
+                      class="ghost compact finance-inline-action finance-action-button"
+                      aria-describedby="hp-reason">
+                <svg class="sx-icon sm" aria-hidden="true"><use href="#material-add"></use></svg>
+                <span>Add a price</span>
+              </button>
+            </div>
+            <p id="hp-reason" class="fx-sheet-hint hidden" role="status"></p>
+            <p id="hp-note" class="text-sm job-tone-warning fx-sheet-note hidden"
+               role="note"><svg class="sx-icon inline-icon" aria-hidden="true"><use href="#material-warning"></use></svg>
+              <span id="hp-note-text"></span></p>
+            <div id="hp-list" class="jobs-list"></div>
+          </div>
         </section>
 
         <section class="card" aria-labelledby="console-datasets-title">
@@ -2960,6 +2982,83 @@
        is inert while it is open, and Escape, the veil, × and Cancel all close it through
        the discard question when something was entered (WAI-ARIA APG dialog).
        `openScheduleSheet` in app.js fills and opens it. -->
+  <!-- ADD A PRICE ENTERED BY HAND (#2219, mock-up only): the same Sheet as #sched-sheet
+       (sheet.tsx@86c813ec, laid out as RowEditor.tsx@86c813ec:176-302). -->
+  <div id="hp-sheet-veil" class="sheet-veil hidden">
+    <div class="sheet" id="hp-sheet" role="dialog" aria-modal="true"
+         aria-labelledby="hp-sheet-title">
+      <div class="sheet-header">
+        <h2 class="sheet-title" id="hp-sheet-title">Add a price</h2>
+        <p class="hint" id="hp-sheet-sub">Diesel, for the add-in's diesel sheet.</p>
+      </div>
+      <form class="sheet-body" id="hp-sheet-form" novalidate>
+        <div class="sheet-section stack">
+          <div class="fieldset">
+            <label for="hp-country">Country</label>
+            <select id="hp-country" required></select>
+          </div>
+          <div class="fieldset">
+            <label for="hp-category">Category</label>
+            <select id="hp-category" required>
+              <option value="DIESEL">Stations (the public price)</option>
+              <option value="DIESEL_GOVERNMENT">Government bodies and designated sectors</option>
+            </select>
+            <p class="hint" id="hp-category-hint">The station price is the one the add-in recommends.</p>
+          </div>
+        </div>
+        <div class="sheet-section stack">
+          <div class="two">
+            <div class="fieldset">
+              <label for="hp-price">Price per litre</label>
+              <input id="hp-price" inputmode="decimal" autocomplete="off" spellcheck="false"
+                     required aria-describedby="hp-price-error">
+              <p class="hint err hidden" id="hp-price-error"></p>
+            </div>
+            <div class="fieldset">
+              <label for="hp-currency">Currency</label>
+              <select id="hp-currency" required></select>
+            </div>
+          </div>
+          <fieldset class="fieldset hp-taxes">
+            <legend>Includes taxes</legend>
+            <label class="check"><input type="radio" name="hp-taxes" id="hp-taxes-yes" value="1"><span>Yes</span></label>
+            <label class="check"><input type="radio" name="hp-taxes" id="hp-taxes-no" value="0"><span>No</span></label>
+          </fieldset>
+          <div class="fieldset">
+            <label for="hp-date">Applies from</label>
+            <input type="date" id="hp-date" required aria-describedby="hp-date-hint">
+            <p class="hint" id="hp-date-hint">The date your evidence says this price applies from.</p>
+          </div>
+        </div>
+        <div class="sheet-section stack">
+          <div class="fieldset">
+            <label for="hp-link">Evidence link</label>
+            <input type="url" id="hp-link" dir="ltr" spellcheck="false" autocomplete="off"
+                   required aria-describedby="hp-link-hint hp-link-error">
+            <p class="hint" id="hp-link-hint">A page that states this price. Must start with https://.</p>
+            <p class="hint err hidden" id="hp-link-error"></p>
+          </div>
+          <div class="fieldset">
+            <label for="hp-name">Who states it</label>
+            <input id="hp-name" dir="auto" autocomplete="off" required aria-describedby="hp-name-hint">
+            <p class="hint" id="hp-name-hint">Shown as the price's source in the add-in.</p>
+          </div>
+        </div>
+      </form>
+      <div class="sheet-footer">
+        <p class="sheet-reason err" id="hp-sheet-reason" role="status" hidden></p>
+        <div class="sheet-actions">
+          <button class="ghost" type="button" id="hp-sheet-cancel">Cancel</button>
+          <button type="submit" form="hp-sheet-form" id="hp-sheet-save">Add price</button>
+        </div>
+      </div>
+      <button class="ghost icon-button sheet-close" type="button" id="hp-sheet-close"
+              aria-label="Close">
+        <svg class="sx-icon sm" aria-hidden="true"><use href="#material-close"></use></svg>
+      </button>
+    </div>
+  </div>
+
   <div id="sched-sheet-veil" class="sheet-veil hidden">
     <div class="sheet" id="sched-sheet" role="dialog" aria-modal="true"
          aria-labelledby="sched-sheet-title">
