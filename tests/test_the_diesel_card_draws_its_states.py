@@ -258,10 +258,18 @@ def test_the_switch_writes_its_own_key(open_panel):
       window.__alarms = [];
       window.chrome.alarms = {create: async (name, info) => { window.__alarms.push([name, info]); },
                               clear: async () => true, get: async () => undefined};
+      // Every value the card writes under the switch's key, read by a plain predicate: a
+      // promise predicate in wait_for_function returns once it settles, even to false.
+      window.__autoWrites = [];
+      const told = window.__sx_storage_changed;
+      window.__sx_storage_changed = (changes, area) => {
+        if ("dieselSheetAuto" in changes) window.__autoWrites.push(changes.dieselSheetAuto.newValue);
+        return told(changes, area);
+      };
     }""")
     page.click("#ds-sheet .fx-sheet-auto-row")
-    page.wait_for_function("async () => (await chrome.storage.local.get('dieselSheetAuto'))"
-                           ".dieselSheetAuto === true")
+    page.wait_for_function("() => window.__autoWrites.includes(true)", timeout=5_000)
+    page.wait_for_function("() => window.__alarms.length > 0", timeout=5_000)
     # Once a day, the owner's word on #2198 (2026-12-20), not the rate sheet's hourly.
     assert page.evaluate("() => window.__alarms") == [
         ["diesel-sheet", {"delayInMinutes": 1440, "periodInMinutes": 1440}]]
