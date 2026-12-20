@@ -648,6 +648,34 @@ test("a daily check that finds the rows unchanged clears an earlier automatic fa
   assert.equal(status.tone, "positive", `${status.title} / ${status.detail}`);
 });
 
+test("a press that fails while the daily check peeks keeps its failure", async () => {
+  const google = new FakeGoogle();
+  const storage = memoryStorage({[DS_AUTO_KEY]: true});
+  await dieselUpdate(worker(google, sheetOf(rows(3)), {storage}));
+  // The daily check's peek is held, as a slow engine holds it.
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const daily = worker(google, sheetOf(rows(3)), {storage});
+  const inner = daily.fetchImpl;
+  daily.fetchImpl = async (url, init) => {
+    if (url.endsWith("?peek=true")) await held;
+    return inner(url, init);
+  };
+  const auto = dieselAutomatic(daily);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  // Meanwhile he presses Update, and Google refuses the file read.
+  google.fail = (method, path) => (path.startsWith("/drive/")
+    ? reply(429, {error: {message: "Quota", errors: [{reason: "rateLimitExceeded"}]}}) : null);
+  const pressed = await dieselMessage("update", worker(google, sheetOf(rows(3)), {storage}));
+  assert.equal(pressed.done, "failed");
+  const failed = storage.held[DS_STORE_KEY].outcome;
+  assert.equal(failed.ok, false);
+  google.fail = null;
+  release();
+  assert.equal(await auto, "unchanged");
+  assert.deepEqual(storage.held[DS_STORE_KEY].outcome, failed, "his press's failure stands");
+});
+
 test("the daily check: off, unchanged after a peek, written when the rows changed", async () => {
   const google = new FakeGoogle();
   for (const held of [{}, {[DS_AUTO_KEY]: true}, {[DS_STORE_KEY]: {id: "s1"}}]) {

@@ -117,10 +117,16 @@ export async function dieselAutomatic(deps = {}) {
   }
   // The rows are already the sheet's: the check went well, and an earlier automatic
   // failure stops being the card's news, as dieselUpdate's own unchanged path records it.
+  // A press that ran or is running while the peek waited has said its own outcome, and it
+  // stands: the check records its ok only over the outcome it read before the peek.
   const latest = await readDieselStored(all.storage);
   const at = all.now();
-  await writeDieselRecord({...latest, checkedAt: at, outcome: {at, ok: true, automatic: true}},
-                          all.storage);
+  const untouched = !dieselRunning && !isLocked(latest, Date.parse(at))
+    && JSON.stringify(latest.outcome) === JSON.stringify(stored.outcome);
+  if (untouched) {
+    await writeDieselRecord({...latest, checkedAt: at, outcome: {at, ok: true, automatic: true}},
+                            all.storage);
+  }
   const check = await checkDieselLink(stored, {fetchImpl: all.fetchImpl, now: all.now,
                                                runStartedAt: all.now()});
   if (check) await writeDieselCheck(check, all.storage);
