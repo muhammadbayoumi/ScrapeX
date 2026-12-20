@@ -464,3 +464,42 @@ export async function updateRows(token, spreadsheetId, {tab, rows, fetchImpl = f
     },
     `rewriting rows in the tab ${tab}`);
 }
+
+// ---- the diesel sheet's calls (#2198, design #2204) --------------------------
+//
+// The diesel tab is rewritten whole, a piece at a time from row 1 down, so its grid must
+// hold every row before the first piece (Sheets refuses a range past the grid), and the
+// rows past the new end are taken away last, so the published copy is never empty.
+
+/** How many rows a tab's grid has. */
+export async function tabRowCount(token, spreadsheetId, {gid, fetchImpl = fetch}) {
+  const found = await (await ask(
+    fetchImpl,
+    `${SHEETS}/${encodeURIComponent(spreadsheetId)}?${new URLSearchParams({
+      fields: "sheets(properties(sheetId,gridProperties(rowCount)))",
+    })}`,
+    {headers: sheetsHeaders(token)}, "reading the sheet's size")).json();
+  const sheet = (found.sheets || []).find((s) => s.properties && s.properties.sheetId === gid);
+  const rows = sheet && sheet.properties.gridProperties && sheet.properties.gridProperties.rowCount;
+  if (!Number.isInteger(rows)) {
+    throw new SheetsError(`Google did not say how many rows the tab ${gid} has.`, null,
+                          "shape");
+  }
+  return rows;
+}
+
+/** Give a tab's grid exactly `rows` rows: more to make room, fewer to drop the rest. */
+export async function setTabRowCount(token, spreadsheetId, {gid, rows, fetchImpl = fetch}) {
+  await ask(
+    fetchImpl,
+    `${SHEETS}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    {
+      method: "POST",
+      headers: jsonHeaders(token),
+      body: JSON.stringify({requests: [{updateSheetProperties: {
+        properties: {sheetId: gid, gridProperties: {rowCount: rows}},
+        fields: "gridProperties.rowCount",
+      }}]}),
+    },
+    "resizing the sheet");
+}

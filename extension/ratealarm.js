@@ -9,12 +9,10 @@
 // read needs neither the engine nor a Google sign-in.
 
 import { getBackend } from "./engine.js";
-import { accountFor, getToken } from "./identity.js";
 import {
-  ALARM, checkSavedLink, isLocked, outcomeOf, readEnginePage, readStored, updateSheet,
-  writeCheck, writeStored,
+  ALARM, checkSavedLink, isLocked, outcomeOf, readEnginePage, readStored, silentSheetToken,
+  updateSheet, writeCheck, writeStored,
 } from "./ratesheet.js";
-import { SheetsError } from "./sheets.js";
 
 /**
  * The hourly write, then the link check. Answers what the write did, for the tests: "off",
@@ -42,19 +40,9 @@ export async function runAutomatic({
 async function writeOnce(stored, {storage, identity, runtime, fetchImpl, backend, now,
                                   startedAt}) {
   try {
-    const held = await getToken({interactive: false, identity, runtime});
-    if (held.state !== "ok") {
-      throw new SheetsError("Chrome is not signed in to Google.", 401, "no-token");
-    }
-    const who = await accountFor(held.token, fetchImpl);
-    const email = who.state === "ok" ? who.account.email : "";
-    if (stored.account && email !== stored.account) {
-      throw new SheetsError(
-        `Chrome is signed in as ${email || "another account"}, and the sheet belongs to ` +
-        `${stored.account}.`, null, "other-account");
-    }
+    const {token, email} = await silentSheetToken(stored, {identity, runtime, fetchImpl});
     const base = await backend();
-    const {record} = await updateSheet(held.token, {
+    const {record} = await updateSheet(token, {
       stored, account: email,
       readPage: (afterId) => readEnginePage(afterId, {base, fetchImpl}),
       save: (record) => writeStored(record, storage),

@@ -41,6 +41,12 @@ import {
   readStored, refusalText, saveLink, sheetNote, sheetStatus, updateSheet, withLink,
   writeCheck, writeLink, writeStored,
 } from "./ratesheet.js";
+import {
+  DS_ALARM, DS_PERIOD_MINUTES, DS_AUTO_KEY, DS_CHECK_KEY, DS_ENGINE_KEY, DS_LINK_KEY, DS_MESSAGE, DS_PUBLISH_STEPS,
+  DS_RECREATED, DS_SAVED_HINT, DS_STORE_KEY, dieselLinkNeedsAttention, dieselLinkText,
+  dieselRefusalText, dieselStatus, readDieselStored, saveDieselLink, writeDieselAuto,
+  writeDieselLink,
+} from "./dieselsheet.js";
 // `deadlineForLocalRequest` and `fetchWithDeadline` left with the request path
 // they belonged to; backend.js is their only caller now.
 import { afterIdle, afterNextPaint, isTimeoutError, markStartup, STARTUP_DEADLINES }
@@ -412,6 +418,7 @@ function showView(name, animate = true) {
   if (name === "schedules") schedulesPage.loading = loadSchedulesPage({ sourcesToo: true });
   if (name === "data") loadDatasets();
   if (name === "sources") loadSources();
+  if (name === "console") loadDieselSheet();
   if (name === "finance") {
     loadGoogleFinance();
     loadExchangeRateSheet();
@@ -1874,6 +1881,190 @@ async function switchExchangeRateSheet() {
         ": " + esc(err.message), "err");
   }
   renderExchangeRateSheet();
+}
+
+// ---- the diesel sheet (#2198, design #2204) -----------------------------------
+//
+// In the Console, which never calls the engine (console.js:4): this card reads
+// chrome.storage only and asks the service worker (dieselalarm.js) by message, and the
+// worker reads the engine and writes Google. The words and their order are
+// dieselsheet.js's. `waiting` is a press the worker has not answered yet; `draft`,
+// `linkSeq`, `checking` and `refusal` are the link field's, as the exchange-rate card's.
+
+const dsSheet = {stored: {}, waiting: "", error: "", draft: null, linkSeq: 0, checking: false,
+                 refusal: null};
+
+function renderDieselSheet() {
+  const stored = dsSheet.stored || {};
+  const account = fxSheetAccount();
+  const trashed = Boolean(stored.id && stored.file && stored.file.trashed);
+  const missing = Boolean(stored.id && stored.file && stored.file.missing);
+  const otherAccount = Boolean(stored.id && stored.account && account
+                               && stored.account !== account);
+  const status = dsSheet.error && !isLocked(stored)
+    ? {tone: "error", title: dsSheet.error, detail: "Press Update now"}
+    : dieselStatus({account, stored, waiting: Boolean(dsSheet.waiting),
+                    clock: fxSheetClock, when: fxSheetWhen});
+  $("ds-sheet-state").dataset.tone = status.tone;
+  $("ds-sheet-state-title").textContent = status.title;
+  $("ds-sheet-state-detail").textContent = status.detail;
+
+  // The facts state the sheet as written; before the first write ends, what it will hold.
+  const engine = stored.engine || {};
+  const summary = engine.summary || {};
+  const shown = Boolean(stored.id) && !trashed && !missing && !otherAccount;
+  $("ds-sheet-facts").classList.toggle("hidden", !shown);
+  $("ds-sheet-countries").textContent =
+    Number(stored.writtenAt ? stored.countries : summary.countries || 0).toLocaleString("en-US");
+  $("ds-sheet-rows").textContent =
+    Number(stored.writtenAt ? stored.rows : summary.rows || 0).toLocaleString("en-US");
+  $("ds-sheet-written").textContent = stored.writtenAt ? fxSheetWhen(stored.writtenAt) : "Not yet";
+
+  const locked = isLocked(stored) || Boolean(dsSheet.waiting);
+  const ready = Boolean(engine.up) && Boolean(account);
+  const showCreate = !stored.id || missing;
+  $("ds-sheet-create").classList.toggle("hidden", !showCreate);
+  $("ds-sheet-create").disabled = !ready || !summary.rows;
+  setFxSheetBusyLabel("ds-sheet-create", showCreate && locked && dsSheet.waiting !== "restore",
+                      "Creating…");
+  $("ds-sheet-restore").classList.toggle("hidden", !trashed);
+  $("ds-sheet-restore").disabled = !ready;
+  setFxSheetBusyLabel("ds-sheet-restore", trashed && locked, "Restoring…");
+  const showUpdate = Boolean(stored.id) && !trashed && !missing && !otherAccount;
+  $("ds-sheet-update").classList.toggle("hidden", !showUpdate);
+  $("ds-sheet-update").disabled = !ready;
+  setFxSheetBusyLabel("ds-sheet-update", showUpdate && locked, "Updating…");
+
+  const open = $("ds-sheet-open");
+  open.classList.toggle("hidden", !shown || !stored.url);
+  if (stored.url) open.href = stored.url;
+  // No link to give before the first write has made the rows a link would show.
+  $("ds-sheet-link").classList.toggle("hidden", !shown || (!stored.writtenAt && locked));
+  renderDieselSheetLink(stored);
+
+  const note = trashed || missing ? "" : sheetNote({account, stored});
+  $("ds-sheet-note").classList.toggle("hidden", !note);
+  $("ds-sheet-note-text").textContent = note;
+  $("ds-sheet-auto").closest(".fx-sheet-auto-row").classList.toggle("hidden", !shown);
+  $("ds-sheet-auto").checked = Boolean(stored.auto);
+}
+
+function renderDieselSheetLink(stored) {
+  const saved = (stored.link && stored.link.url) || "";
+  const input = $("ds-sheet-tsv");
+  // What he typed survives every redraw, the storage listener's included (state 25).
+  const shown = dsSheet.draft !== null ? dsSheet.draft : saved;
+  if (input.value !== shown) input.value = shown;
+  const editing = dsSheet.draft !== null && dsSheet.draft.trim() !== saved;
+  const button = $("ds-sheet-save");
+  button.querySelector("span").textContent = dsSheet.checking ? "Checking…" : "Save";
+  if (dsSheet.checking) button.setAttribute("aria-disabled", "true");
+  else button.removeAttribute("aria-disabled");
+  button.disabled = !dsSheet.checking && (!input.value.trim() || !editing);
+  $("ds-sheet-link-hint").textContent = !saved || editing
+    ? (stored.recreated && !saved ? DS_RECREATED : DS_PUBLISH_STEPS) : DS_SAVED_HINT;
+
+  let text = "\u00a0";
+  let problem = false;
+  if (dsSheet.checking) {
+    text = "Checking the link…";
+  } else if (dsSheet.refusal) {
+    text = dieselRefusalText(dsSheet.refusal);
+    problem = true;
+  } else if (editing && saved) {
+    text = NOT_CHECKED;
+  } else if (saved) {
+    text = dieselLinkText(stored, {when: fxSheetWhen});
+    problem = dieselLinkNeedsAttention(stored);
+  } else if (!editing) {
+    text = NO_LINK;
+  }
+  const result = $("ds-sheet-save-result");
+  if (result.textContent !== text) result.textContent = text;
+  result.classList.toggle("err", problem);
+  if (dsSheet.refusal) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+}
+
+async function loadDieselSheet({peek = true} = {}) {
+  try {
+    dsSheet.stored = await readDieselStored();
+  } catch (err) {
+    dsSheet.error = String((err && err.message) || err);
+  }
+  renderDieselSheet();
+  if (peek) askDieselWorker("peek");
+}
+
+/** A message to the worker; its outcome lands in storage, and the listener redraws. */
+async function askDieselWorker(action) {
+  if (action !== "peek") {
+    if (dsSheet.waiting || isLocked(dsSheet.stored)) return;
+    dsSheet.waiting = action;
+    dsSheet.error = "";
+    renderDieselSheet();
+  }
+  try {
+    const answer = await chrome.runtime.sendMessage({type: DS_MESSAGE, action});
+    if (answer && answer.ok === false) dsSheet.error = answer.error;
+  } catch (err) {
+    dsSheet.error = `The background worker did not answer: ${(err && err.message) || err}`;
+  } finally {
+    if (action !== "peek") dsSheet.waiting = "";
+  }
+  await loadDieselSheet({peek: false});
+}
+
+async function saveDieselSheetLink() {
+  if (dsSheet.checking) return;
+  const seq = ++dsSheet.linkSeq;
+  dsSheet.checking = true;
+  dsSheet.refusal = null;
+  renderDieselSheet();
+  try {
+    const answer = await saveDieselLink($("ds-sheet-tsv").value, await readDieselStored());
+    if (seq !== dsSheet.linkSeq) return;  // he edited the field while Google answered
+    if (answer.link) {
+      await writeDieselLink(answer.link);
+      dsSheet.stored = {...dsSheet.stored, link: answer.link};
+      dsSheet.draft = null;
+    } else {
+      dsSheet.refusal = answer.refused;
+    }
+  } catch (err) {
+    if (seq === dsSheet.linkSeq) {
+      dsSheet.refusal = {result: "failed", message: String((err && err.message) || err)};
+    }
+  } finally {
+    if (seq === dsSheet.linkSeq) {
+      dsSheet.checking = false;
+      renderDieselSheet();
+    }
+  }
+}
+
+function editDieselSheetLink(event) {
+  dsSheet.draft = event.target.value;
+  dsSheet.refusal = null;
+  if (dsSheet.checking) {
+    dsSheet.linkSeq += 1;
+    dsSheet.checking = false;
+  }
+  renderDieselSheet();
+}
+
+async function switchDieselSheet() {
+  const on = $("ds-sheet-auto").checked;
+  try {
+    await armAlarm(on, chrome.alarms, DS_ALARM, DS_PERIOD_MINUTES);
+    await writeDieselAuto(on);
+    dsSheet.stored = {...dsSheet.stored, auto: on};
+  } catch (err) {
+    $("ds-sheet-auto").checked = Boolean(dsSheet.stored.auto);
+    dsSheet.error = `The daily check could not be ${on ? "armed" : "stopped"}: ` +
+      `${(err && err.message) || err}`;
+  }
+  renderDieselSheet();
 }
 
 // ---- display time zone (spec 33) -------------------------------------------
@@ -13243,6 +13434,25 @@ function wireDeferredControls() {
     }
   });
   $("fx-sheet-auto").addEventListener("change", switchExchangeRateSheet);
+  $("ds-sheet-create").addEventListener("click", () => askDieselWorker("create"));
+  $("ds-sheet-update").addEventListener("click", () => askDieselWorker("update"));
+  $("ds-sheet-restore").addEventListener("click", () => askDieselWorker("restore"));
+  $("ds-sheet-save").addEventListener("click", saveDieselSheetLink);
+  $("ds-sheet-tsv").addEventListener("input", editDieselSheetLink);
+  $("ds-sheet-tsv").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if (!$("ds-sheet-save").disabled) saveDieselSheetLink();
+  });
+  $("ds-sheet-auto").addEventListener("change", switchDieselSheet);
+  // The worker writes while the card is open, and the card follows it (#2204).
+  if (chrome.storage.onChanged) {
+    const dieselKeys = [DS_STORE_KEY, DS_ENGINE_KEY, DS_AUTO_KEY, DS_LINK_KEY, DS_CHECK_KEY];
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || !dieselKeys.some((key) => key in changes)) return;
+      loadDieselSheet({peek: false});
+    });
+  }
   // The hourly check writes from the service worker; an open card follows it.
   if (chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, area) => {

@@ -1,6 +1,6 @@
 {
-  "version": "0.4.108",
-  "minimum_extension_version": "0.3.17",
+  "version": "0.4.109",
+  "minimum_extension_version": "0.3.19",
   "capabilities": {
     "crawl_pace": "0.2.0",
     "robots_per_source": "0.2.2",
@@ -15,6 +15,7 @@
     "scheduled_skips": "0.3.8",
     "schedule_active_switch": "0.3.9",
     "tender_control": "0.3.16",
-    "exchange_rate_sheet": "0.3.17"
+    "exchange_rate_sheet": "0.3.17",
+    "diesel_sheet": "0.3.19"
   }
 }

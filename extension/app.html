@@ -2189,6 +2189,95 @@
           </div>
         </section>
 
+        <!-- THE DIESEL SHEET (#2198). The Console coordinates what the add-in reads (the
+             owner, 2026-12-19), and still never calls the engine (console.js:4): this card
+             reads only chrome.storage, and the service worker reads the engine and writes
+             Google (dieselalarm.js). The parts are the exchange-rate card's (#2186). -->
+        <section id="ds-sheet" class="finance-card" aria-labelledby="ds-sheet-heading">
+          <div class="finance-section-heading">
+            <div>
+              <h2 id="ds-sheet-heading">Diesel price sheet</h2>
+              <p>Every country's diesel price changes, in a Google Sheet that the add-in's
+                Diesel button reads.</p>
+            </div>
+            <button id="ds-sheet-update" type="button"
+                    class="ghost compact finance-inline-action finance-action-button">
+              <svg class="sx-icon sm" aria-hidden="true"><use href="#material-sync"></use></svg>
+              <span>Update now</span>
+            </button>
+          </div>
+
+          <div id="ds-sheet-state" class="finance-rate-state" data-tone="neutral"
+               role="status" aria-live="polite">
+            <span class="finance-rate-state-copy">
+              <span class="finance-rate-state-dot" aria-hidden="true"></span>
+              <strong id="ds-sheet-state-title">Reading the diesel prices</strong>
+            </span>
+            <span id="ds-sheet-state-detail"></span>
+          </div>
+
+          <div id="ds-sheet-facts" class="finance-rate-facts" aria-label="In the sheet">
+            <article class="finance-rate-fact">
+              <span>Countries</span>
+              <strong id="ds-sheet-countries">0</strong>
+            </article>
+            <article class="finance-rate-fact">
+              <span>Rows</span>
+              <strong id="ds-sheet-rows">0</strong>
+            </article>
+            <article class="finance-rate-fact">
+              <span>Written</span>
+              <strong id="ds-sheet-written">Not yet</strong>
+            </article>
+          </div>
+
+          <div class="fx-sheet-body">
+            <button id="ds-sheet-create" type="button" class="hidden">Create the sheet</button>
+            <button id="ds-sheet-restore" type="button" class="hidden">Restore the sheet</button>
+            <a id="ds-sheet-open" class="finance-source-link hidden" href="#"
+               target="_blank" rel="noopener noreferrer">
+              <span>mbi-lab Diesel Prices</span>
+              <svg class="sx-icon sm" aria-hidden="true"><use href="#material-open-in-new"></use></svg>
+            </a>
+            <div id="ds-sheet-link" class="fx-sheet-link hidden">
+              <label for="ds-sheet-tsv">Link for the add-in</label>
+              <div class="engine-url-field">
+                <svg class="sx-icon sm" aria-hidden="true"><use href="#material-link"></use></svg>
+                <input id="ds-sheet-tsv" class="tech" type="url" spellcheck="false"
+                       autocomplete="off"
+                       placeholder="https://docs.google.com/spreadsheets/d/e/…/pub?output=tsv"
+                       aria-describedby="ds-sheet-link-hint ds-sheet-save-result">
+                <button id="ds-sheet-save" class="ghost fx-sheet-copy" type="button">
+                  <svg class="sx-icon sm" aria-hidden="true"><use href="#material-check"></use></svg>
+                  <span>Save</span>
+                </button>
+              </div>
+              <p id="ds-sheet-link-hint" class="fx-sheet-hint">Paste it in the add-in's config sheet, in the SRC_Diesel row.</p>
+              <p id="ds-sheet-save-result" class="fx-sheet-hint" role="status">&nbsp;</p>
+            </div>
+            <p id="ds-sheet-note" class="text-sm job-tone-warning fx-sheet-note hidden"
+               role="note"><svg class="sx-icon inline-icon" aria-hidden="true"><use href="#material-warning"></use></svg>
+              <span id="ds-sheet-note-text"></span></p>
+          </div>
+
+          <label class="finance-setting-row finance-toggle-row fx-sheet-auto-row"
+                 for="ds-sheet-auto">
+            <span class="finance-setting-copy">
+              <strong id="ds-sheet-auto-name">Keep the diesel sheet up to date</strong>
+              <small id="ds-sheet-auto-hint">Checks for new diesel prices once a day while Chrome is open.</small>
+            </span>
+            <span class="m3-switch">
+              <input id="ds-sheet-auto" type="checkbox" role="switch"
+                     aria-labelledby="ds-sheet-auto-name" aria-describedby="ds-sheet-auto-hint">
+              <span class="m3-switch-track" aria-hidden="true">
+                <span class="m3-switch-handle-container">
+                  <span class="m3-switch-handle"></span>
+                </span>
+              </span>
+            </span>
+          </label>
+        </section>
+
         <section class="card" aria-labelledby="console-datasets-title">
           <h2 id="console-datasets-title">Datasets</h2>
           <!-- INSIDE the card it governs, not floating beside three of them.

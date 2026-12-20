@@ -16,6 +16,7 @@
 // writes STORE_KEY back after every piece from the copy it read when it started, so a
 // link kept in that record and saved meanwhile was undone by the run's next save.
 
+import { accountFor, getToken } from "./identity.js";
 import {
   appendRows, createSpreadsheet, fileState, putRows, readColumn, SheetsError, updateRows,
   writeTab,
@@ -108,6 +109,25 @@ export async function writeCheck(link, storage = chrome.storage.local) {
   await storage.set({[CHECK_KEY]: link});
 }
 
+/**
+ * Chrome's silent token for a sheet's own account, for a write with no window (both sheets'
+ * workers). No token, or a token for another account than the one that made the sheet, is a
+ * SheetsError the card can say; nothing here opens a sign-in.
+ */
+export async function silentSheetToken(stored, {identity, runtime, fetchImpl}) {
+  const held = await getToken({interactive: false, identity, runtime});
+  if (held.state !== "ok") {
+    throw new SheetsError("Chrome is not signed in to Google.", 401, "no-token");
+  }
+  const who = await accountFor(held.token, fetchImpl);
+  const email = who.state === "ok" ? who.account.email : "";
+  if (stored.account && email !== stored.account) {
+    throw new SheetsError(`Chrome is signed in as ${email || "another account"}, and the ` +
+                          `sheet belongs to ${stored.account}.`, null, "other-account");
+  }
+  return {token: held.token, email};
+}
+
 /** Whether another write holds the lock, at `now`. */
 export function isLocked(stored, now = Date.now()) {
   const at = Date.parse((stored.running && stored.running.at) || "");
@@ -175,7 +195,7 @@ export async function readPublished(url, {fetchImpl = fetch} = {}) {
   return {status: 200, header, keys, rows: keys.length};
 }
 
-const sameHeader = (a, b) => Array.isArray(b) && a.length === b.length
+export const sameHeader = (a, b) => Array.isArray(b) && a.length === b.length
   && a.every((cell, index) => cell === b[index]);
 
 /**
@@ -471,12 +491,12 @@ function googleTitle(outcome) {
   return `Google returned ${outcome.status}: ${outcome.reason || outcome.message}`;
 }
 
-function nextStep(outcome, auto) {
+function nextStep(outcome, auto, check) {
   if (outcome.status === 401 || SIGN_IN_AGAIN.has(outcome.reason)) {
     return "Sign in again from the Account button";
   }
   if (outcome.status === 429) {
-    return auto ? "The next hourly check tries again" : "Press Update now in a few minutes";
+    return auto ? `The next ${check} check tries again` : "Press Update now in a few minutes";
   }
   if (RATE_LIMITED.has(outcome.reason)) return "Press Update now in a few minutes";
   return "Press Update now";
@@ -486,6 +506,19 @@ function cause(outcome) {
   if (outcome.kind === "engine-down") return "The engine was not running";
   if (outcome.status) return googleTitle(outcome);
   return outcome.message.replace(/[.\s]+$/, "");
+}
+
+/**
+ * A failed write's status line, for both sheets' cards (#2186, #2204): the automatic
+ * check's names its time and cause; a press's names Google's refusal and the next step.
+ */
+export function failedStatus(outcome, {auto, clock, check = "hourly"}) {
+  if (outcome.automatic) {
+    return {tone: "error", title: `The ${clock(outcome.at)} automatic update failed`,
+            detail: `${cause(outcome)}. Press Update now`};
+  }
+  return {tone: "error", title: outcome.status ? googleTitle(outcome) : outcome.message,
+          detail: nextStep(outcome, auto, check)};
 }
 
 const count = (n, word) => `${Number(n).toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
@@ -533,14 +566,7 @@ export function sheetStatus(view) {
             detail: "It was deleted, or ScrapeX's access to it was removed"};
   }
   const outcome = stored.outcome;
-  if (outcome && !outcome.ok) {
-    if (outcome.automatic) {
-      return {tone: "error", title: `The ${clock(outcome.at)} automatic update failed`,
-              detail: `${cause(outcome)}. Press Update now`};
-    }
-    return {tone: "error", title: outcome.status ? googleTitle(outcome) : outcome.message,
-            detail: nextStep(outcome, Boolean(stored.auto))};
-  }
+  if (outcome && !outcome.ok) return failedStatus(outcome, {auto: Boolean(stored.auto), clock});
   if (!summary || !summary.keys) {
     return {tone: "neutral", title: "No central-bank rates collected yet",
             detail: "Run the central-bank sources from Run"};
@@ -576,12 +602,13 @@ export function sheetNote({account, stored = {}}) {
   return "";
 }
 
-/** Arm or disarm the hourly check. */
-export async function armAlarm(on, alarms = chrome.alarms) {
+/** Arm or disarm a sheet's check: this sheet's hourly one by default, the diesel sheet's
+ *  by its name and its own period. */
+export async function armAlarm(on, alarms = chrome.alarms, name = ALARM,
+                               minutes = PERIOD_MINUTES) {
   if (on) {
-    await alarms.create(ALARM, {delayInMinutes: PERIOD_MINUTES,
-                                periodInMinutes: PERIOD_MINUTES});
+    await alarms.create(name, {delayInMinutes: minutes, periodInMinutes: minutes});
   } else {
-    await alarms.clear(ALARM);
+    await alarms.clear(name);
   }
 }

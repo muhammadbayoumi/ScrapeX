@@ -7,5 +7,7 @@
 import "./startup-trace.js";
 import "./background.js";
 import { listen } from "./ratealarm.js";
+import { listenDiesel } from "./dieselalarm.js";
 
 listen();
+listenDiesel();

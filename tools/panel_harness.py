@@ -461,6 +461,13 @@ window.chrome = {{
   // getManifest is the extension's only honest answer to "which version of ME
   // is running", so the panel reads it and the harness has to provide it.
   runtime: {{ getURL: p => p, lastError: null,
+              // The diesel card's messages to the service worker (#2204), kept for a test
+              // to read; no worker runs here, so none is answered unless a test answers it.
+              sendMessage: (message) => {{
+                (window.__runtimeMessages = window.__runtimeMessages || []).push(message);
+                return window.__answerRuntime ? window.__answerRuntime(message)
+                                              : new Promise(() => {{}});
+              }},
               getManifest: () => ({{version: {extension_version!r}}}),
               sendNativeMessage: (_host, message, callback) => {{
                 window.__nativeCalls.push(message.command);
@@ -508,7 +515,17 @@ window.chrome = {{
         if (typeof keys === "string") return keys in held ? {{[keys]: held[keys]}} : {{}};
         return {{...held}};
       }},
-      set: async (patch) => {{ Object.assign(held, patch); }},
+      // A SET IS TOLD TO chrome.storage.onChanged, as Chrome tells it: the old and
+      // new value of each key, in a later task. The diesel card follows the worker
+      // this way (#2207); without it that listener never ran in any rendered test.
+      set: async (patch) => {{
+        const changes = {{}};
+        for (const [key, value] of Object.entries(patch)) {{
+          changes[key] = {{oldValue: held[key], newValue: value}};
+        }}
+        Object.assign(held, patch);
+        window.__sx_storage_changed(changes, "local");
+      }},
       // A store you cannot delete from is not the one the panel talks to.
       // "Create a spreadsheet" clears the chosen export target through here, so
       // a stub without `remove` turns a working button into a TypeError that
@@ -532,6 +549,12 @@ window.chrome = {{
         for (const key of (typeof keys === "string" ? [keys] : keys)) delete kept[key];
       }},
     }};
+  }})(),
+  onChanged: (() => {{
+    const listeners = [];
+    window.__sx_storage_changed = (changes, area) => setTimeout(
+      () => {{ for (const listener of listeners) listener(changes, area); }}, 0);
+    return {{addListener: (listener) => {{ listeners.push(listener); }}}};
   }})() }},
   // chrome.identity reports failure by leaving the token undefined and setting
   // runtime.lastError, so the shim must be able to do BOTH — a stub that only
@@ -1125,6 +1148,8 @@ def build_page(tmp: Path, stub_js: str, name: str = "panel.html") -> Path:
     sheets_js = flatten((EXT / "sheets.js").read_text(encoding="utf-8"))
     # The exchange-rate sheet card's writer and status (#2185), after sheets.js it calls.
     ratesheet_js = flatten((EXT / "ratesheet.js").read_text(encoding="utf-8"))
+    # The diesel sheet card's words and link checks (#2198), after ratesheet.js it calls.
+    dieselsheet_js = flatten((EXT / "dieselsheet.js").read_text(encoding="utf-8"))
     bundleview_js = flatten((EXT / "bundleview.js").read_text(encoding="utf-8"))
     # jobsview.js arrived on 2026-09-09 with the Jobs page, and its absence cost a
     # debugging round exactly as the comment above predicts: `rowsFrom is not defined`,
@@ -1168,7 +1193,7 @@ def build_page(tmp: Path, stub_js: str, name: str = "panel.html") -> Path:
         # would run init() twice and double-bind every listener — a click would
         # then toggle twice and appear to do nothing at all.
         f"<script>{startup_js}\n{transport_js}\n{version_js}\n{releases_js}\n{identity_js}\n"
-        f"{accounts_js}\n{drive_js}\n{sheets_js}\n{ratesheet_js}\n{bundleview_js}\n"
+        f"{accounts_js}\n{drive_js}\n{sheets_js}\n{ratesheet_js}\n{dieselsheet_js}\n{bundleview_js}\n"
         f"{engine_js}\n{backend_js}\n{jobsview_js}\n{app_js}</script></body></html>",
         encoding="utf-8")
     return page
