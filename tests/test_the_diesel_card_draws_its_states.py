@@ -12,7 +12,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 pytest.importorskip("playwright")
-from tests.test_panel_dom import AN_OWNER, browser, open_panel, text_of  # noqa: F401  the fixtures
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+from tests.test_panel_dom import (  # noqa: F401  the fixtures
+    AN_OWNER, _google_publishes, browser, open_panel, text_of)
 
 # Guards the extension's panel; see tests/test_the_extension_gate_is_complete.py.
 pytestmark = pytest.mark.extension
@@ -266,3 +269,102 @@ def test_the_switch_writes_its_own_key(open_panel):
     stored = page.evaluate("async () => (await chrome.storage.local.get('dieselSheet'))"
                            ".dieselSheet")
     assert "auto" not in stored  # the switch never writes the worker's record
+
+
+def _title_becomes(page, title, timeout=5_000):
+    page.wait_for_function(
+        "(t) => document.getElementById('ds-sheet-state-title').textContent === t",
+        arg=title, timeout=timeout)
+
+
+def _actions(page):
+    return [m["action"] for m in page.evaluate("() => window.__runtimeMessages || []")]
+
+
+def test_the_card_follows_what_the_worker_writes_while_it_is_open(open_panel):
+    page = _open(open_panel, {STORE: WRITTEN, LINK: SAVED, ENGINE: UP})
+    _title_becomes(page, "Sheet up to date")
+    page.evaluate("(s) => chrome.storage.local.set({dieselSheet: s})",
+                  {**WRITTEN, "file": {"trashed": True}})
+    _title_becomes(page, "The sheet is in your Drive's trash")
+    assert page.js_errors == []
+
+
+def test_the_peeks_own_write_does_not_make_the_card_peek_again(open_panel):
+    """The worker's peek writes the engine's answer; the card redraws it and asks nothing more.
+
+    In Chrome a listener that peeked on every change would peek, be told of its own write,
+    and peek again without end."""
+    page = open_panel(signed_in=AN_OWNER, local={STORE: WRITTEN, LINK: SAVED, ENGINE: UP})
+    page.evaluate("""(engine) => {
+      window.__answerRuntime = async (message) => {
+        if (message.action === "peek") {
+          await chrome.storage.local.set({dieselSheetEngine: engine});
+        }
+        return {ok: true, up: true};
+      };
+    }""", {**UP, "refused": "The engine answered 409: no."})
+    page.click(CONSOLE)
+    _title_becomes(page, "The engine answered 409: no.")
+    with pytest.raises(PlaywrightTimeoutError):
+        page.wait_for_function(
+            "() => (window.__runtimeMessages || []).filter((m) => m.action === 'peek').length > 1",
+            timeout=1_000)
+    assert _actions(page) == ["peek"]
+
+
+def test_save_keeps_a_link_google_publishes_under_its_own_key(open_panel):
+    page = _open(open_panel, {STORE: WRITTEN, ENGINE: UP})
+    _google_publishes(page, {"status": 200,
+                             "body": "\t".join(HEADER) + "\nEGY\t2026-10-05\t10"})
+    page.fill("#ds-sheet-tsv", PUBLISHED)
+    page.click("#ds-sheet-save")
+    page.wait_for_function(
+        "async (url) => ((await chrome.storage.local.get('dieselSheetLink'))"
+        ".dieselSheetLink || {}).url === url", arg=PUBLISHED, timeout=5_000)
+    kept = page.evaluate(
+        "async () => (await chrome.storage.local.get('dieselSheetLink')).dieselSheetLink")
+    assert kept["sheetId"] == WRITTEN["id"]
+    assert page.js_errors == []
+
+
+def test_an_answer_for_a_link_he_has_since_edited_is_not_kept(open_panel):
+    newer = ("https://docs.google.com/spreadsheets/d/e/2PACX-1vQnewNEW-456/pub"
+             "?gid=0&single=true&output=tsv")
+    page = _open(open_panel, {STORE: WRITTEN, ENGINE: UP})
+    _google_publishes(page, {"hold": True})
+    page.evaluate("""() => {
+      window.__dsLinks = [];
+      const store = chrome.storage.local, set = store.set;
+      store.set = (patch) => {
+        if ("dieselSheetLink" in patch) window.__dsLinks.push(patch.dieselSheetLink.url);
+        return set(patch);
+      };
+    }""")
+    page.fill("#ds-sheet-tsv", PUBLISHED)
+    page.click("#ds-sheet-save")
+    page.wait_for_function("() => (window.__sx_google_read || []).length === 1", timeout=5_000)
+    page.evaluate("() => { window.__stale = window.__sx_release; }")
+    page.fill("#ds-sheet-tsv", newer)  # he edits the field while Google answers
+    page.click("#ds-sheet-save")
+    page.wait_for_function("() => window.__sx_google_read.length === 2", timeout=5_000)
+    body = "\t".join(HEADER) + "\nEGY\t2026-10-05\t10"
+    page.evaluate("(b) => { window.__stale({status: 200, body: b});"
+                  " window.__sx_release({status: 200, body: b}); }", body)
+    page.wait_for_function("(u) => window.__dsLinks.includes(u)", arg=newer, timeout=5_000)
+    assert page.evaluate("() => window.__dsLinks") == [newer]
+    assert page.input_value("#ds-sheet-tsv") == newer
+
+
+def test_restore_asks_the_worker_to_restore(open_panel):
+    page = _open(open_panel, {STORE: {**WRITTEN, "file": {"trashed": True}}, ENGINE: UP})
+    page.click("#ds-sheet-restore")
+    page.wait_for_function("() => (window.__runtimeMessages || []).length >= 2", timeout=5_000)
+    assert _actions(page) == ["peek", "restore"]
+
+
+def test_create_asks_the_worker_to_create(open_panel):
+    page = _open(open_panel, {ENGINE: UP})
+    page.click("#ds-sheet-create")
+    page.wait_for_function("() => (window.__runtimeMessages || []).length >= 2", timeout=5_000)
+    assert _actions(page) == ["peek", "create"]

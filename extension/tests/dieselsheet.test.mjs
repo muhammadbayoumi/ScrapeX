@@ -694,3 +694,138 @@ test("the worker answers only its own messages, and says an unknown action", asy
   assert.deepEqual(await dieselMessage("dance", {}), {ok: false, error: "No diesel sheet action dance."});
   assert.equal(DS_MESSAGE, "diesel-sheet");
 });
+
+// ---- guards from #2207's tests review ---------------------------------------------------
+
+test("an answer whose summary lacks a field is refused at the parse", async () => {
+  for (const field of ["countries", "rows", "newest_date"]) {
+    const body = sheetOf(rows(2));
+    delete body.summary[field];
+    await assert.rejects(readDieselEngine({base: "http://e", fetchImpl: async () => reply(200, body)}),
+                         new RegExp(`summary has no ${field}`));
+  }
+});
+
+test("rows that fill the grid exactly grow it by one, for the header", async () => {
+  const google = new FakeGoogle();
+  // A new sheet's grid is 1000 rows: 1000 rows and the header need 1001.
+  const {record} = await write(google, rows(1000));
+  assert.equal(google.file(record.id).grid, 1001);
+  assert.equal(google.file(record.id).tab.length, 1001);
+  // And a daily write of one row more after a shrink to fit.
+  const fitted = await write(google, rows(5));
+  assert.equal(google.file(fitted.record.id).grid, 6);
+  const {record: grown} = await write(google, rows(6), fitted.record);
+  assert.deepEqual(google.file(grown.id).tab, [HEADER, ...rows(6)]);
+});
+
+test("the writer records the header a later link check is judged by", async () => {
+  const google = new FakeGoogle();
+  const {record} = await write(google, rows(3));
+  assert.deepEqual(record.header, HEADER);
+  const stale = read(HEADER.slice(0, 5), 3);
+  assert.deepEqual(judgeDieselLink(stale, record, {at: record.writtenAt}), {result: "header"},
+                   "a published tab with an older column set is the wrong header");
+});
+
+test("a first sheet is not marked recreated, so the card asks for no old link to be replaced", async () => {
+  const google = new FakeGoogle();
+  const {record} = await write(google, rows(2));
+  assert.equal(record.recreated, false);
+});
+
+test("Save refuses a link it could not reach", async () => {
+  const offline = async () => { throw new TypeError("network down"); };
+  assert.deepEqual(await saveDieselLink(LINK, WRITTEN, {fetchImpl: offline}),
+                   {refused: {result: "unreachable"}});
+});
+
+test("a link that answers another status or the wrong header needs attention", () => {
+  for (const result of ["status", "header", "late"]) {
+    assert.equal(dieselLinkNeedsAttention({id: "s1", link: {result}}), true, result);
+  }
+  for (const result of ["pass", "basic", "behind", "unreachable"]) {
+    assert.equal(dieselLinkNeedsAttention({id: "s1", link: {result}}), false, result);
+  }
+});
+
+test("a write that fails partway through leaves no lock, and the next press writes", async () => {
+  const google = new FakeGoogle();
+  const storage = memoryStorage();
+  await dieselUpdate(worker(google, sheetOf(rows(3)), {storage}));
+  const saved = [];
+  const spied = {...storage, set: async (patch) => {
+    if (patch[DS_STORE_KEY]) saved.push(structuredClone(patch[DS_STORE_KEY]));
+    await storage.set(patch);
+  }};
+  // The first piece's PUT is refused, after the writer stored its progress.
+  google.fail = (method, path) => (method === "PUT" && path.includes("!A2")
+    ? reply(429, {error: {message: "Quota", errors: [{reason: "rateLimitExceeded"}]}}) : null);
+  assert.equal(await dieselUpdate(worker(google, sheetOf(rows(5)), {storage: spied})), "failed");
+  assert.ok(saved.some((r) => r.running && r.running.phase === "writing"),
+            "the failure came after the lock was stored");
+  assert.equal(storage.held[DS_STORE_KEY].running, undefined);
+  assert.equal(storage.held[DS_STORE_KEY].outcome.status, 429);
+  google.fail = null;
+  assert.equal(await dieselUpdate(worker(google, sheetOf(rows(5)), {storage})), "written");
+});
+
+test("an update that finds the engine down records the engine as down, for the card", async () => {
+  const google = new FakeGoogle();
+  const storage = memoryStorage();
+  await dieselUpdate(worker(google, sheetOf(rows(3)), {storage}));
+  assert.equal(storage.held[DS_ENGINE_KEY].up, true);
+  assert.equal(await dieselUpdate(worker(google, sheetOf(rows(3)), {storage, engineDown: true})),
+               "failed");
+  assert.equal(storage.held[DS_ENGINE_KEY].up, false);
+  const status = dieselStatus({account: "owner@example.com", stored: await readDieselStored(storage),
+                               clock: (x) => x, when: (x) => x});
+  assert.equal(status.title, "The engine is not running");
+});
+
+test("a daily check that finds the rows unchanged checks the link, and can find it late", async () => {
+  const google = new FakeGoogle();
+  const storage = memoryStorage({[DS_AUTO_KEY]: true});
+  await dieselUpdate(worker(google, sheetOf(rows(3)), {storage}));
+  const {id, writtenAt} = storage.held[DS_STORE_KEY];
+  // Google still serves two of the three rows written.
+  google.published.set(LINK, [HEADER, ...rows(2)].map((r) => r.join("\t")).join("\n"));
+  storage.held[DS_LINK_KEY] = {url: LINK, sheetId: id, savedAt: "x", checkedAt: "x", result: "basic"};
+  const later = new Date(Date.parse(writtenAt) + 60 * 60_000).toISOString();
+  const w = {...worker(google, sheetOf(rows(3)), {storage}), now: clock(later)};
+  assert.equal(await dieselAutomatic(w), "unchanged");
+  assert.deepEqual(w.asked, ["/api/diesel/sheet?peek=true"]);
+  const check = storage.held[DS_CHECK_KEY];
+  assert.ok(check, "the unchanged daily check checked the link");
+  assert.equal(check.result, "late", "a run an hour after the write, past the grace");
+  assert.equal(check.writtenAt, writtenAt);
+});
+
+test("the worker's daily alarm runs the daily check, and a card's message gets its answer", async () => {
+  const listeners = {alarm: null, message: null};
+  listenDiesel({onAlarm: {addListener: (f) => { listeners.alarm = f; }}},
+               {onMessage: {addListener: (f) => { listeners.message = f; }}});
+  // The listener runs the check with the worker's own chrome: a stored lock answers "busy"
+  // before any request, so the answer proves the check read this storage.
+  const before = globalThis.chrome;
+  globalThis.chrome = {storage: {local: memoryStorage({
+    [DS_AUTO_KEY]: true,
+    [DS_STORE_KEY]: {id: "s1", running: {phase: "writing", at: new Date().toISOString()}},
+  })}};
+  try {
+    assert.equal(await listeners.alarm({name: DS_ALARM}), "busy");
+  } finally {
+    globalThis.chrome = before;
+  }
+  let timer;
+  const answered = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("the card was never answered")), 2000);
+    assert.equal(listeners.message({type: DS_MESSAGE, action: "dance"}, {}, resolve), true,
+                 "true keeps MV3's response channel open for the later answer");
+  });
+  try {
+    assert.deepEqual(await answered, {ok: false, error: "No diesel sheet action dance."});
+  } finally {
+    clearTimeout(timer);
+  }
+});

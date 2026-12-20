@@ -515,7 +515,17 @@ window.chrome = {{
         if (typeof keys === "string") return keys in held ? {{[keys]: held[keys]}} : {{}};
         return {{...held}};
       }},
-      set: async (patch) => {{ Object.assign(held, patch); }},
+      // A SET IS TOLD TO chrome.storage.onChanged, as Chrome tells it: the old and
+      // new value of each key, in a later task. The diesel card follows the worker
+      // this way (#2207); without it that listener never ran in any rendered test.
+      set: async (patch) => {{
+        const changes = {{}};
+        for (const [key, value] of Object.entries(patch)) {{
+          changes[key] = {{oldValue: held[key], newValue: value}};
+        }}
+        Object.assign(held, patch);
+        window.__sx_storage_changed(changes, "local");
+      }},
       // A store you cannot delete from is not the one the panel talks to.
       // "Create a spreadsheet" clears the chosen export target through here, so
       // a stub without `remove` turns a working button into a TypeError that
@@ -539,6 +549,12 @@ window.chrome = {{
         for (const key of (typeof keys === "string" ? [keys] : keys)) delete kept[key];
       }},
     }};
+  }})(),
+  onChanged: (() => {{
+    const listeners = [];
+    window.__sx_storage_changed = (changes, area) => setTimeout(
+      () => {{ for (const listener of listeners) listener(changes, area); }}, 0);
+    return {{addListener: (listener) => {{ listeners.push(listener); }}}};
   }})() }},
   // chrome.identity reports failure by leaving the token undefined and setting
   // runtime.lastError, so the shim must be able to do BOTH — a stub that only
