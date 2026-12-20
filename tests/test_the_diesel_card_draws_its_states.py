@@ -281,6 +281,19 @@ def _actions(page):
     return [m["action"] for m in page.evaluate("() => window.__runtimeMessages || []")]
 
 
+def _record_link_writes(page):
+    """Every link the card writes, in order: a promise predicate in wait_for_function returns
+    as soon as it settles, even to false, so a test waits on this list instead."""
+    page.evaluate("""() => {
+      window.__dsLinks = [];
+      const store = chrome.storage.local, set = store.set;
+      store.set = (patch) => {
+        if ("dieselSheetLink" in patch) window.__dsLinks.push(patch.dieselSheetLink.url);
+        return set(patch);
+      };
+    }""")
+
+
 def test_the_card_follows_what_the_worker_writes_while_it_is_open(open_panel):
     page = _open(open_panel, {STORE: WRITTEN, LINK: SAVED, ENGINE: UP})
     _title_becomes(page, "Sheet up to date")
@@ -317,14 +330,13 @@ def test_save_keeps_a_link_google_publishes_under_its_own_key(open_panel):
     page = _open(open_panel, {STORE: WRITTEN, ENGINE: UP})
     _google_publishes(page, {"status": 200,
                              "body": "\t".join(HEADER) + "\nEGY\t2026-10-05\t10"})
+    _record_link_writes(page)
     page.fill("#ds-sheet-tsv", PUBLISHED)
     page.click("#ds-sheet-save")
-    page.wait_for_function(
-        "async (url) => ((await chrome.storage.local.get('dieselSheetLink'))"
-        ".dieselSheetLink || {}).url === url", arg=PUBLISHED, timeout=5_000)
+    page.wait_for_function("(u) => window.__dsLinks.includes(u)", arg=PUBLISHED, timeout=5_000)
     kept = page.evaluate(
         "async () => (await chrome.storage.local.get('dieselSheetLink')).dieselSheetLink")
-    assert kept["sheetId"] == WRITTEN["id"]
+    assert (kept["url"], kept["sheetId"]) == (PUBLISHED, WRITTEN["id"])
     assert page.js_errors == []
 
 
@@ -333,14 +345,7 @@ def test_an_answer_for_a_link_he_has_since_edited_is_not_kept(open_panel):
              "?gid=0&single=true&output=tsv")
     page = _open(open_panel, {STORE: WRITTEN, ENGINE: UP})
     _google_publishes(page, {"hold": True})
-    page.evaluate("""() => {
-      window.__dsLinks = [];
-      const store = chrome.storage.local, set = store.set;
-      store.set = (patch) => {
-        if ("dieselSheetLink" in patch) window.__dsLinks.push(patch.dieselSheetLink.url);
-        return set(patch);
-      };
-    }""")
+    _record_link_writes(page)
     page.fill("#ds-sheet-tsv", PUBLISHED)
     page.click("#ds-sheet-save")
     page.wait_for_function("() => (window.__sx_google_read || []).length === 1", timeout=5_000)
