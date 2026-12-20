@@ -368,7 +368,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         settings=(),
         # The commit that built it. A squash merge does not keep it: if this lands that way,
         # cite the merge commit instead.
-        commit="d04b95e4",
+        commit="5410fe0d",
     ),
 )
 

@@ -4266,7 +4266,7 @@ def test_google_finance_is_a_standalone_responsive_page(open_panel):
         "elements => elements.map(element => Math.round(element.getBoundingClientRect().left))")
     assert len(set(setting_copy_lefts)) == 1
     # Each card's facts sit in one row; the exchange-rate sheet card has its own (#2185).
-    for facts in (".finance-rate-facts:not(#fx-sheet-facts)", "#fx-sheet-facts"):
+    for facts in ("#view-finance .finance-rate-facts:not(#fx-sheet-facts)", "#fx-sheet-facts"):
         stat_tops = page.locator(f"{facts} .finance-rate-fact").evaluate_all(
             "elements => elements.map(element => Math.round(element.getBoundingClientRect().top))")
         assert len(stat_tops) == 3 and len(set(stat_tops)) == 1, facts
