@@ -67,8 +67,11 @@ def test_a_long_title_never_squeezes_the_detail_below_8rem(open_panel, selector)
       box.querySelector('strong').textContent =
         'A status title long enough to wrap onto a second line in this card';
       const detail = box.querySelector(':scope > span:last-child');
-      detail.textContent = 'A detail that is long enough to want the whole line';
+      // Short, as the box's details are: unguarded, it shrank to ~60px over two lines.
+      detail.textContent = 'Checked 5 Oct';
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-      return {detail: detail.getBoundingClientRect().width, rem};
+      const r = detail.getBoundingClientRect();
+      return {detail: r.width, lines: Math.round(r.height / parseFloat(getComputedStyle(detail).lineHeight)), rem};
     }""", selector)
     assert widths["detail"] >= 8 * widths["rem"] - 0.5, widths
+    assert widths["lines"] == 1, widths
