@@ -141,6 +141,21 @@ def test_a_currency_change_starts_a_series_with_no_previous_price(conn):
     assert [(r[2], r[6], r[7]) for r in rows] == [("LBP", "", ""), ("USD", "", "")]
 
 
+def test_the_same_number_in_a_new_currency_is_a_new_series(conn):
+    offer = _offer(conn, "EG")
+    _price(conn, offer, "2026-03-09", 20.5)
+    _price(conn, offer, "2026-04-09", 20.5, currency="USD")
+    assert [(r[5], r[2], r[4], r[6], r[7]) for r in ds.sheet_rows(conn)] == [
+        ("2026-03-09", "EGP", 20.5, "", ""), ("2026-04-09", "USD", 20.5, "", "")]
+
+
+def test_two_stored_codes_that_share_a_key_are_refused_by_sheet_rows(conn):
+    _price(conn, _offer(conn, "EG"), "2026-03-09", 20.5)
+    _price(conn, _offer(conn, "eg"), "2026-03-09", 20.5)
+    with pytest.raises(ds.DieselSheetError, match="EGY has two rows for 2026-03-09"):
+        ds.sheet_rows(conn)
+
+
 def test_a_previous_price_of_zero_gives_no_percentage(conn):
     ly = _offer(conn, "LY", currency="LYD")
     _price(conn, ly, "2025-01-01", 0.0, "LYD")
