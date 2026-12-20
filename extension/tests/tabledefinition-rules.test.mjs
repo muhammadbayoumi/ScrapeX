@@ -11,12 +11,13 @@ import assert from "node:assert/strict";
 
 import { checkTableDefinitionRow, hasPrimaryKey, tableSwitchedOff }
   from "../tabledefinition-rules.js";
+import { ENTITY_TYPES } from "../addin-vocabulary.js";
 
 /** A row with nothing wrong with it — the control for every test below. */
 const sound = (over = {}) => ({
   ENTITY_KEY: "T_BITUMEN",
   DISPLAY_NAME: "Bitumen",
-  ENTITY_TYPE: "COST",
+  ENTITY_TYPE: "PRICE_LIST",
   LICENSE_TIER: "Free",
   IS_ACTIVE: "TRUE",
   IS_VISIBLE: "TRUE",
@@ -283,7 +284,7 @@ test("a table with no kind and nothing to inherit one from is warned", () => {
   // A child of a typed parent inherits one, and the add-in stays silent.
   const inherited = checkTableDefinitionRow(
     sound({ENTITY_TYPE: "", PARENT_KEY: "T_BASE"}),
-    [sound({ENTITY_KEY: "T_BASE", ENTITY_TYPE: "COST"})], withKey);
+    [sound({ENTITY_KEY: "T_BASE", ENTITY_TYPE: "PRICE_LIST"})], withKey);
   assert.deepEqual(inherited.filter((f) => f.field === "ENTITY_TYPE"), [],
     "a child that inherits a kind was made to declare one");
 
@@ -292,4 +293,40 @@ test("a table with no kind and nothing to inherit one from is warned", () => {
     sound({ENTITY_TYPE: "", PARENT_KEY: "T_BASE"}),
     [sound({ENTITY_KEY: "T_BASE", ENTITY_TYPE: ""})], withKey);
   assert.equal(neither.filter((f) => f.field === "ENTITY_TYPE").length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// The kind of table — the four names, and the nine they replaced.
+// ---------------------------------------------------------------------------
+
+test("each of the four kinds is accepted", () => {
+  // TYPED ON PURPOSE. Iterating the contract's own list would pass whatever it
+  // held; these four are what the add-in accepts, so the list losing one must
+  // fail here.
+  for (const kind of ["PRICE_LIST", "CONVERSION", "DOCUMENT_LIBRARY", "REFERENCE"]) {
+    const said = checkTableDefinitionRow(sound({ENTITY_TYPE: kind}), [], withKey)
+      .filter((f) => f.field === "ENTITY_TYPE");
+    assert.deepEqual(said, [], `${kind} is one of the four kinds and was refused`);
+  }
+
+  // The closed list compares without case.
+  const lower = checkTableDefinitionRow(sound({ENTITY_TYPE: "price_list"}), [], withKey)
+    .filter((f) => f.field === "ENTITY_TYPE");
+  assert.deepEqual(lower, [], "a lower-case kind was refused");
+});
+
+test("an old name is refused", () => {
+  // Nine of the names the add-in replaced with the four above. The Console
+  // offers no alias for any of them: the cell is refused, and the hint offers
+  // the four kinds rather than naming whichever one an old name became.
+  for (const old of ["COST", "COST_ENG", "LIBRARY", "REF", "SYSTEM", "ASSEMBLY",
+                     "PERF", "COMP", "AUDIT"]) {
+    const said = checkTableDefinitionRow(sound({ENTITY_TYPE: old}), [], withKey)
+      .filter((f) => f.field === "ENTITY_TYPE");
+    assert.equal(said.length, 1, `${old}: ${said.length} findings about its kind, not one`);
+    assert.equal(said[0].severity, "Error",
+      `${old} is not one of the four kinds and was not refused`);
+    // Built from the contract's list, never typed: the hint follows it.
+    assert.equal(said[0].fix, `Accepted: ${ENTITY_TYPES.join(", ")}.`);
+  }
 });
