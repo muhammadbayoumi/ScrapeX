@@ -706,6 +706,7 @@ def test_the_publishers_implied_rate_is_recorded_and_feeds_the_usd_column(conn):
     ("2,446.00", "1.700", 2446 / 1.7),          # Argentina, the notice #2049 quotes
     ("26,600.000", "1.010", 26600 / 1.01),      # Vietnam
     ("1,234,567.5", "0.090", 1234567.5 / 0.09),
+    ("3,925,000.000", "1,320.500", 3925000 / 1320.5),  # both sides grouped
     ("20.50", "0.40", 51.25),                   # unchanged below 1,000
 ])
 def test_a_grouped_pair_implies_the_publishers_rate(conn, local, usd, per_usd):
