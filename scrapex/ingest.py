@@ -1432,8 +1432,11 @@ def _record_implied_rate(conn, entry, c: dict, result: IngestResult) -> None:
     """
     try:
         currency = (c.get("currency") or "").upper()
-        local = float(c.get("original_price") or 0)
-        usd = float(c.get("converted_usd_price") or 0)
+        # Read by normalize, as the row's own price is: GPP prints 1,000 and more with
+        # comma groups, which float() refused for the same 18 currencies every run
+        # (#2049). The division stays in float, so a rate below 1,000 is unchanged.
+        local = float(parse_money(c.get("original_price") or None) or 0)
+        usd = float(parse_money(c.get("converted_usd_price") or None) or 0)
         if not currency or currency == "USD" or local <= 0 or usd <= 0:
             return
         from datetime import date as _date

@@ -702,6 +702,37 @@ def test_the_publishers_implied_rate_is_recorded_and_feeds_the_usd_column(conn):
     assert row["price_usd"] == "0.40", row["price_usd"]
 
 
+@pytest.mark.parametrize("local, usd, per_usd", [
+    ("2,446.00", "1.700", 2446 / 1.7),          # Argentina, the notice #2049 quotes
+    ("26,600.000", "1.010", 26600 / 1.01),      # Vietnam
+    ("1,234,567.5", "0.090", 1234567.5 / 0.09),
+    ("20.50", "0.40", 51.25),                   # unchanged below 1,000
+])
+def test_a_grouped_pair_implies_the_publishers_rate(conn, local, usd, per_usd):
+    """193 notices a run, the same 18 currencies every week: a local price of 1,000
+    or more is printed with comma groups and float() refused it (#2049)."""
+    result = ingest_payloads(conn, _entry(), [_payload([
+        dict(price=local, original_price=local, converted_usd_price=usd,
+             source_date="2026-11-23"),
+    ])])
+
+    rate = conn.execute("SELECT currency, per_usd, as_of FROM currency_rate").fetchone()
+    assert rate is not None, result.notices
+    assert abs(rate["per_usd"] - per_usd) < 1e-9 * per_usd
+    assert not [n for n in result.notices if "implied rate" in n]
+
+
+@pytest.mark.parametrize("local, usd", [("N/A", "1.70"), ("2446.00", "-")])
+def test_a_pair_that_does_not_parse_is_still_a_notice_and_the_price_lands(conn, local, usd):
+    result = ingest_payloads(conn, _entry(), [_payload([
+        dict(price="2446.00", original_price=local, converted_usd_price=usd),
+    ])])
+
+    assert conn.execute("SELECT COUNT(*) FROM currency_rate").fetchone()[0] == 0
+    assert [n for n in result.notices if "implied rate" in n and "does not parse" in n]
+    assert len(_observations(conn)) == 1
+
+
 def test_previous_and_change_read_the_move_before_the_current_price(conn):
     """The Data page's Previous/Change columns and the Changes page's table
     answer the same question: what did the price move FROM, and by how much —
