@@ -52,8 +52,8 @@ Record the user-agent you used and whether it mattered.
 
 ## Pass 1 · Identity
 
-`scrapex/probe.py:70` answers one question — which of the ten families in
-`scrapex/connectors/factory.py:34` this is, or `TBD-probe` (`scrapex/vocab.py:449`) when it
+`scrapex/probe.py:70` answers one question — which of the families in
+`scrapex/connectors/factory.py:35` this is, or `TBD-probe` (`scrapex/vocab.py:449`) when it
 is none of them. **Run it, then distrust it**: it reads a homepage for markers and stops.
 Say in the report what it would answer and where it would be wrong.
 
@@ -202,7 +202,7 @@ each build item its own size.
 
 ## The output: one issue per source
 
-**Never a markdown file in the repository** — `record-it`. `gh issue create`, titled with
+**Never a markdown file in the repository** — `mbi-record`. `gh issue create`, titled with
 the host and what the study settled, and containing, in this order:
 
 1. The host, the date, the request count, and the politeness gap used.
