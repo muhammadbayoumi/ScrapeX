@@ -41,7 +41,7 @@ const header = (tab) => SHEETS.find((s) => s.tab === tab).columns;
 function sound() {
   return batch({
     "1.TableDefinition": [header("1.TableDefinition"),
-      ["T_DIESEL", "Diesel", "COST", "Free", "True", "", "ReplaceAll"]],
+      ["T_DIESEL", "Diesel", "PRICE_LIST", "Free", "True", "", "ReplaceAll"]],
     "2.SchemaRule": [header("2.SchemaRule"),
       ["T_DIESEL", "Price", "Price", "1", "", "PRICE", "DECIMAL", "True"],
       ["T_DIESEL", "Name", "Name", "2", "", "NAME", "TEXT"]],
@@ -146,7 +146,7 @@ test("a mapping is judged against ITS OWN entity's attributes, not every attribu
   // every attribute in the workbook into one set would pass this and let the
   // owner ship a mapping that drops its column.
   const ranges = sound();
-  ranges[0].values.push(["T_OTHER", "Other", "COST", "Free", "True", "", "ReplaceAll"]);
+  ranges[0].values.push(["T_OTHER", "Other", "PRICE_LIST", "Free", "True", "", "ReplaceAll"]);
   ranges[1].values.push(["T_OTHER", "Tonnage", "Tonnage", "1", "", "QTY", "DECIMAL"]);
   ranges[2].values.push(["SRC_OTHER", "T_OTHER", "P_OTHER", "EG",
                          "https://docs.google.com/spreadsheets/d/e/2PACX-1vB/pub?gid=2&single=true&output=tsv"]);
@@ -270,7 +270,7 @@ test("a list derived from use alone says so", () => {
 
 test("attributes are offered per entity, because a mapping targets its own", () => {
   const ranges = sound();
-  ranges[0].values.push(["T_OTHER", "Other", "COST", "Free", "True", "", "ReplaceAll"]);
+  ranges[0].values.push(["T_OTHER", "Other", "PRICE_LIST", "Free", "True", "", "ReplaceAll"]);
   ranges[1].values.push(["T_OTHER", "Tonnage", "Tonnage", "1", "", "QTY", "DECIMAL"]);
 
   const {attributesByEntity} = vocabularies(parseWorkbook(ranges));

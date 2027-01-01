@@ -27,7 +27,7 @@ export const UX_CONFIG_KEYS = ["Width", "Format", "Align", "HeaderColor", "WrapT
 export const LOGIC_CONFIG_KEYS = ["Min", "Max", "Formula", "LookupRef", "DefaultVal", "ListSource", "ListItems", "ListStrict"];
 
 // ---- 1.TableDefinition and 3.DataSource ----------------------------------
-export const ENTITY_TYPES = ["COST", "PERF", "REF", "COMP", "CONVERSION", "COST_ENG", "AUDIT", "ASSEMBLY", "LIBRARY", "SYSTEM"];
+export const ENTITY_TYPES = ["PRICE_LIST", "CONVERSION", "DOCUMENT_LIBRARY", "REFERENCE"];
 export const STORAGE_STRATEGIES = ["ReplaceAll", "MergeUpsert", "Append"];
 export const STORAGE_STRATEGY_ALIASES = ["REPLACE", "UPSERT", "MERGE", "INSERT"];
 export const LICENSE_TIERS = ["Free", "Standard", "Premium", "Admin"];
