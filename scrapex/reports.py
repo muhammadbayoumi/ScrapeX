@@ -2865,6 +2865,9 @@ TABLE_GROUPS: list[tuple[str, str, list[tuple[str, str]]]] = [
          ("selling_unit", "The units prices are quoted in — litre, kg, metre, piece."),
          ("currency_rate", "Rates the sources themselves imply, used only to RANK many "
                            "currencies in one column, never to convert a stored price."),
+         ("exchange_rate", "Exchange rates a central bank published, as it published "
+                           "them: buy, sell, mid, official or a peg, one row per reading, "
+                           "never changed; a revised rate is a new row."),
          ("tax_rule", "What each source says about tax: the rate, the sentence it was read "
                       "from, and the link to it."),
      ]),
