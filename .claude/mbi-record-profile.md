@@ -1,6 +1,6 @@
 # Record profile — ScrapeX
 
-The project's half of the `record-it` skill. The skill is the same file in every project
+The project's half of the `mbi-record` skill. The skill is the same file in every project
 and carries the commands for each kind of record and question. This carries what it
 cannot know, and nothing else.
 
