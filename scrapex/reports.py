@@ -2305,12 +2305,13 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                               .for_row(tax_included).as_dict())
         return tax_index[key]
 
-    shaped = [{# Indexed from the END, so appending another column later cannot
-               # silently shift these four onto the wrong values.
-               "display_method": r[-4] or "",
-               "minimum_quantity": "" if r[-3] is None else _plain(r[-3]),
-               "quantity_increment": "" if r[-2] is None else _plain(r[-2]),
-               "stock_quantity": "" if r[-1] is None else _plain(r[-1]),
+    shaped = [{# Explicit index, not r[-1]: a column appended after
+               # po.stock_quantity would silently steal the position, which
+               # #1904 demonstrated (the step printed as Minimum quantity).
+               "display_method": r[41] or "",
+               "minimum_quantity": "" if r[42] is None else _plain(r[42]),
+               "quantity_increment": "" if r[43] is None else _plain(r[43]),
+               "stock_quantity": "" if r[44] is None else _plain(r[44]),
                "product_name_ar": r[0], "variant_ar": r[1] or "", "variant": r[30] or "",
                # The variation's own page where there is one; the row's arrow
                # and the record panel both open the most specific address.
@@ -2327,7 +2328,7 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                # is NOT a unit and must never fill that column: it is the
                # weight the shop publishes for the thing it is pricing, shown
                # because the shop also sells fractions of it.
-               "price_basis": price_basis(r[13], r[39], r[40], r[38], r[-3], r[-2]),
+               "price_basis": price_basis(r[13], r[39], r[40], r[38], r[42], r[43]),
                "official_source": r[16] or "",
                "official_source_link": r[17] or "",
                "brand": r[18] or "",
