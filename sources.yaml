@@ -289,12 +289,17 @@ sources:
         - Tools & Hardware > Hardware & Fasteners > Nails Screws & Fasteners
         - Tools & Hardware > Power Tool Accessories > Lubricants & Maintenance
         - Tools & Hardware > Power Tool Accessories > Welding Accessories
-    min_expected_rows: 50
+    # Half of the smallest of his last 30 stored crawls (19535, 2026-08-01),
+    # rounded down to a hundred — never above half (#508). All-time smallest:
+    # 10334 (2026-07-25), so the floor refuses no crawl he has actually stored.
+    min_expected_rows: 9700
     max_drop_pct: 50
     notes: >
-      Stores en_SA + ar_SA (ar gives Arabic names free). 760 products in three
-      shapes, all three recorded, each at the figure the API states — see the
-      per-shape price semantics above for which of them is quoted before tax.
+      Stores en_SA + ar_SA (ar gives Arabic names free). The warehouse held
+      1,070 active products yielding 5,003 active offers on 2026-12-14, in
+      three shapes, all three recorded, each at the figure the API states —
+      see the per-shape price semantics above for which of them is quoted
+      before tax.
       A grouped product yields ONE ROW PER MEMBER, because its page has no
       product price: it lists the members and prices each. Business-segment
       prices and per-branch availability need a session (extension capture,
