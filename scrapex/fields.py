@@ -372,9 +372,27 @@ def apply_schema(conn: sqlite3.Connection, source_key: str, header: list[str],
 AXIS_PREFIX = "axis:"
 
 
+def count_products(conn: sqlite3.Connection, source_key: str) -> int:
+    """Every product row the source holds — the card's number, and Choose
+    Columns' `of_products`. ONE query for both (#1977): the card counted every
+    row while the chooser counted `status = 'active'` only, so one screen read
+    his MADAR as two sizes — 1,310 on the card, 1,070 in Choose Columns.
+
+    Every row, not the active ones: a product the site no longer lists keeps
+    its row, shown in the table marked «no longer listed» and kept in the Sheet
+    (his ruling of 2026-10-31, on #1841), so it is still a product of the Data
+    page both numbers sit on.
+    """
+    return conn.execute(
+        "SELECT COUNT(*) FROM source_product sp "
+        "JOIN source_site ss ON ss.source_id = sp.source_id "
+        "WHERE ss.source_key = ?", (source_key,)).fetchone()[0]
+
+
 def promotable_axes(conn: sqlite3.Connection, source_key: str) -> list[dict]:
     """Every variation axis a tick can make a column of the export, with how many
-    listed products carry it.
+    products carry it — every product the Data page shows, as `of_products`
+    divides (#1977).
 
     An axis is what the SHOP varies a product by — a 20mm blade against a 30mm
     one. Until now every axis became a main-table column the moment it was
@@ -400,22 +418,19 @@ def promotable_axes(conn: sqlite3.Connection, source_key: str) -> list[dict]:
 
     already = reports._filter_groups(conn, source_key)
     seen: dict[str, set] = {}
-    for product, status, axes_en, axes_ar in conn.execute(
-            "SELECT DISTINCT sp.source_product_id, sp.status, sv.variant_axes, "
+    for product, axes_en, axes_ar in conn.execute(
+            "SELECT DISTINCT sp.source_product_id, sv.variant_axes, "
             "       sv.variant_axes_ar " + reports._LATEST_PER_OFFER,
             (source_key,)):
         for name in reports.printed_axes(axes_en, axes_ar):
             if name in already:
                 continue
             products = seen.setdefault(name, set())
-            # Counted over the products the shop lists, as `of_products` is: one it
-            # no longer lists keeps its row in the export, not a place in the count.
-            if status == "active":
-                products.add(product)
-    total = conn.execute(
-        "SELECT COUNT(*) FROM source_product sp "
-        "JOIN source_site ss ON ss.source_id = sp.source_id "
-        "WHERE ss.source_key = ? AND sp.status = 'active'", (source_key,)).fetchone()[0] or 0
+            # Counted over every product the Data page shows, as `of_products`
+            # is: one the site no longer lists keeps its row, marked, and its
+            # tick still prints (#1841's ruling of 2026-10-31; #1977).
+            products.add(product)
+    total = count_products(conn, source_key)
     chosen = promoted_attributes(conn, source_key)
     return [{"attribute_code": AXIS_PREFIX + name, "label": name, "group": "",
              "lang": "", "products": len(products), "of_products": total,
@@ -451,15 +466,16 @@ def promotable_attributes(conn: sqlite3.Connection, source_key: str) -> list[dic
         "FROM source_product_attribute spa "
         "JOIN source_product sp ON sp.source_product_id = spa.source_product_id "
         "JOIN source_site ss ON ss.source_id = sp.source_id "
-        "WHERE ss.source_key = ? AND sp.status = 'active' "
+        # Every product that fills the detail, not only the listed ones — the
+        # same population `of_products` divides by (#1977): a product the site
+        # removed keeps its row on the Data page and in the export (#1841), so
+        # its fill is data the column would hold.
+        "WHERE ss.source_key = ? "
         "GROUP BY spa.attribute_code "
         "ORDER BY products DESC, label",
         (source_key,)).fetchall()
     chosen = promoted_attributes(conn, source_key)
-    total = conn.execute(
-        "SELECT COUNT(*) FROM source_product sp "
-        "JOIN source_site ss ON ss.source_id = sp.source_id "
-        "WHERE ss.source_key = ? AND sp.status = 'active'", (source_key,)).fetchone()[0] or 0
+    total = count_products(conn, source_key)
     offered = [{"attribute_code": r[0], "label": r[1], "group": r[2], "lang": r[3] or "",
                 "products": r[4], "of_products": total,
                 # Two different reasons a detail is a column, and the owner
