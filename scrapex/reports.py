@@ -86,7 +86,11 @@ def source_summary(conn: sqlite3.Connection, source_key: str, *,
     s = SourceSummary(source_key=source_key, source_name=row[2] or "",
                       source_name_ar=row[1] or "", base_url=row[3] or "")
 
-    s.products = _scalar(conn, "SELECT COUNT(*) FROM source_product WHERE source_id = ?", (source_id,))
+    # The card's number and Choose Columns' `of_products` are ONE fact (#1977):
+    # every product row, the removed ones kept and marked (#1841's ruling of
+    # 2026-10-31). One query, `fields.count_products`, so the two cannot
+    # disagree again.
+    s.products = fields.count_products(conn, source_key)
     # `totals` is `list_sources`'s count of every source, made once for the listing.
     if totals is None:
         totals = _source_totals(conn)
@@ -2305,12 +2309,13 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                               .for_row(tax_included).as_dict())
         return tax_index[key]
 
-    shaped = [{# Indexed from the END, so appending another column later cannot
-               # silently shift these four onto the wrong values.
-               "display_method": r[-4] or "",
-               "minimum_quantity": "" if r[-3] is None else _plain(r[-3]),
-               "quantity_increment": "" if r[-2] is None else _plain(r[-2]),
-               "stock_quantity": "" if r[-1] is None else _plain(r[-1]),
+    shaped = [{# Explicit index, not r[-1]: a column appended after
+               # po.stock_quantity would silently steal the position, which
+               # #1904 demonstrated (the step printed as Minimum quantity).
+               "display_method": r[41] or "",
+               "minimum_quantity": "" if r[42] is None else _plain(r[42]),
+               "quantity_increment": "" if r[43] is None else _plain(r[43]),
+               "stock_quantity": "" if r[44] is None else _plain(r[44]),
                "product_name_ar": r[0], "variant_ar": r[1] or "", "variant": r[30] or "",
                # The variation's own page where there is one; the row's arrow
                # and the record panel both open the most specific address.
@@ -2327,7 +2332,7 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                # is NOT a unit and must never fill that column: it is the
                # weight the shop publishes for the thing it is pricing, shown
                # because the shop also sells fractions of it.
-               "price_basis": price_basis(r[13], r[39], r[40], r[38], r[-3], r[-2]),
+               "price_basis": price_basis(r[13], r[39], r[40], r[38], r[42], r[43]),
                "official_source": r[16] or "",
                "official_source_link": r[17] or "",
                "brand": r[18] or "",
@@ -2865,6 +2870,9 @@ TABLE_GROUPS: list[tuple[str, str, list[tuple[str, str]]]] = [
          ("selling_unit", "The units prices are quoted in — litre, kg, metre, piece."),
          ("currency_rate", "Rates the sources themselves imply, used only to RANK many "
                            "currencies in one column, never to convert a stored price."),
+         ("exchange_rate", "Exchange rates a central bank published, as it published "
+                           "them: buy, sell, mid, official or a peg, one row per reading, "
+                           "never changed; a revised rate is a new row."),
          ("tax_rule", "What each source says about tax: the rate, the sentence it was read "
                       "from, and the link to it."),
      ]),

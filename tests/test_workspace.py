@@ -148,14 +148,21 @@ def test_dataset_context_survives_tab_switches(client):
 
 # ---- content, not just status codes -----------------------------------------
 
-def test_the_data_page_states_when_each_source_was_last_crawled(client):
+def test_the_data_page_states_when_each_source_was_last_crawled(client, db_path):
     """The freshness of the data is the first thing anyone asks, and the source
     cards were missing it. A READ-OUT on the web Data page — never a control."""
     body = client.get("/data").text
     assert "Last crawled" in body
     assert "rows seen" in body or "requests" in body
-    # The date is the run's, stated to the minute, not a bare "recently".
-    assert "2026-" in body
+    # Ingest stamps the run when it starts, independently of the payload's date.
+    conn = dbmod.connect(db_path)
+    try:
+        started_at = conn.execute(
+            "SELECT started_at FROM crawl_run WHERE status = 'success' "
+            "ORDER BY run_id DESC LIMIT 1").fetchone()[0]
+    finally:
+        conn.close()
+    assert f'Last crawled <time data-utc="{started_at}"' in body
 
 
 def test_the_data_freshness_readout_is_not_a_control(client):
