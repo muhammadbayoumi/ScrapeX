@@ -1200,7 +1200,9 @@ def test_freshness_belongs_to_its_own_dataset_and_not_to_the_warehouse(conn):
     lost the dataset from its WHERE clause would give both the later one and nothing
     on either card would look wrong.
     """
-    stored(conn)
+    # Give both datasets explicit capture times. A snapshot from stored(conn)
+    # would also feed the listing with the test runner's current time.
+    _fed(conn, "2026-08-21T17:56:31Z", "https://muqawil.org/en/contractors?page=1")
     listing = _dataset_id(conn)
     _fed(conn, "2027-01-01T00:00:00Z", "https://muqawil.org/en/contractors?page=9")
     _fed(conn, "2033-12-31T23:59:59Z", "https://muqawil.org/en/contractors/1/2",
