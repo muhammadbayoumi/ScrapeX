@@ -97,6 +97,22 @@ def test_one_allowed_entry_url_among_refused_ones_keeps_the_crawl_alive():
     assert report.obeying_would_block_everything is False
 
 
+@pytest.mark.parametrize("everyone, named, blocked", [
+    ("/graphql", "/cart", False),
+    ("/cart", "/graphql", True),
+])
+def test_the_entry_url_is_judged_for_our_own_crawler(everyone, named, blocked):
+    """A group that names the crawler replaces the `*` group, so the entry url is
+    judged by the rules for OUR agent and not by everyone's."""
+    file = (f"User-agent: *\nDisallow: {everyone}\n\n"
+            f"User-agent: Mozilla\nDisallow: {named}\n")
+    report = inspect(MADAR_BASE, file, user_agent="Mozilla/5.0",
+                     entry_urls=MADAR_ENTRY_URLS)
+
+    assert report.names_us == "Mozilla"
+    assert report.obeying_would_block_everything is blocked
+
+
 def test_no_robots_txt_claims_nothing_even_with_entry_urls():
     """A source with no file has not refused anything, whatever urls it would
     have asked for: found is false and nothing is claimed."""
@@ -170,6 +186,12 @@ def test_the_registry_answers_madars_entry_urls():
 
     assert factory.entry_urls(source) == MADAR_ENTRY_URLS
     assert factory.entry_urls(source) == magento.entry_urls(source)
+
+
+def test_a_base_url_that_ends_in_a_slash_names_the_same_endpoint():
+    entry = madar_entry().model_copy(update={"base_url": MADAR_BASE + "/"})
+
+    assert factory.entry_urls(entry) == MADAR_ENTRY_URLS
 
 
 def test_a_family_that_declares_no_entry_urls_answers_the_base_url():
@@ -257,13 +279,17 @@ def panel(tmp_path_factory):
     root = tmp_path_factory.mktemp("route-madar")
     real = load_manifest(Path(__file__).resolve().parents[1] / "sources.yaml")
     [madar] = [s for s in real.sources if s.source_key == "MADAR"]
+    [unbuilt] = [s for s in real.sources if s.source_key == "AHMEDELSALLAB"]
+    assert unbuilt.family not in factory._BUILDERS, unbuilt.family
     manifest = root / "sources.yaml"
     manifest.write_text(
         yaml.safe_dump({"sources": [
             madar.model_dump(mode="json"),
             # The same shop, collected through the browser transport.
             dict(madar.model_dump(mode="json"), source_key="MADAR_BROWSER",
-                 fetcher="browser")]}),
+                 fetcher="browser"),
+            # A source listed before its connector is built.
+            unbuilt.model_dump(mode="json")]}),
         encoding="utf-8")
     database = root / "engine.db"
     made = subprocess.run([sys.executable, "-m", "scrapex.cli", "init-db",
@@ -329,6 +355,19 @@ def test_the_route_judges_a_browser_source_on_the_base_url_alone(
 
     assert shown["crawl_reads_robots"] is False, shown
     assert shown["summary"].startswith("www.madar.com: allows this source"), shown
+
+
+def test_the_route_answers_for_a_source_whose_family_has_no_connector(
+        panel, monkeypatch):
+    """A source listed before its connector is built (`family: TBD-probe`) is
+    unknown to the registry. The look answers from the base url, and does not
+    fail."""
+    shown = _ask_the_route(panel, monkeypatch,
+                           httpx.Response(200, text=MADAR_FILE),
+                           key="AHMEDELSALLAB")
+
+    assert shown["found"] is True, shown
+    assert shown["would_block_everything"] is False, shown
 
 
 # ---- the two kinds the route meets that are not SourceEntry ---------------------

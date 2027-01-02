@@ -102,9 +102,8 @@ class RobotsReport:
     names_us: str = ""
     #: The site asks every crawler like us to wait this long, in seconds.
     crawl_delay_s: float | None = None
-    #: Whether the base url itself is off limits. If this is True, "obey" means
-    #: this source cannot be crawled at all, and the owner needs to know that
-    #: BEFORE choosing it rather than by watching an empty run.
+    #: Whether the base url itself is off limits. It decides whether "obey" is
+    #: usable only when no entry url was judged (`entry_urls_disallowed`).
     base_url_disallowed: bool = False
     #: The urls the crawl asks for before it has read a page and that THIS
     #: host's file governs (#1410): the crawl's own first requests, which
