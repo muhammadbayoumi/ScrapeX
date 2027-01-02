@@ -49,6 +49,7 @@ def parse_money(raw: str | None) -> Decimal | None:
       '١٢٣٤٫٥٦'    -> 1234.56   (Arabic-Indic digits + Arabic decimal)
       '129.38 SAR' -> 129.38    (currency token stripped)
       '1,234'      -> 1234      (comma as thousands when no other separator)
+      '0,750'      -> 0.750     (comma decimal: no grouped number starts with 0)
       ''  / None   -> None
     Raises ValueError on text that contains no parseable number — silent
     None-on-garbage would hide connector defects (Q3/Q4).
@@ -73,9 +74,10 @@ def parse_money(raw: str | None) -> Decimal | None:
             text = text.replace(".", "").replace(",", ".")
     elif has_comma:
         # Comma only: decimal if exactly one comma with 1-2 trailing digits
-        # (e.g. '12,5'); otherwise thousands ('1,234' / '1,234,567').
+        # (e.g. '12,5'), or if only a 0 stands before it ('0,750'), because no
+        # grouped number starts with 0; otherwise thousands ('1,234' / '1,234,567').
         head, _, tail = text.rpartition(",")
-        if text.count(",") == 1 and 1 <= len(tail) <= 2:
+        if text.count(",") == 1 and (1 <= len(tail) <= 2 or head in ("0", "-0")):
             text = head + "." + tail
         else:
             text = text.replace(",", "")
@@ -464,6 +466,17 @@ def strip_markup(html: str, *, separator: str = " ") -> str:
 # the same column as an English one, because the column marks the LANGUAGE THE
 # SITE PUBLISHED, and the unmarked name is the non-Arabic one (0039 / B10).
 _ARABIC_BLOCK = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+
+
+def is_arabic_script(text: str | None) -> bool:
+    """Whether the text holds any Arabic letter.
+
+    Display follows the language of the words a sentence is built from: the
+    unit cell's «علبة 1,000 حبة» takes no 'of' where "box of 1,000 pieces"
+    needs one (#1829). Reads the same block split_brand sorts by — one
+    definition of Arabic script, never a second one beside it.
+    """
+    return bool(_ARABIC_BLOCK.search(text or ""))
 
 
 def split_brand(text: str | None) -> tuple[str, str]:
