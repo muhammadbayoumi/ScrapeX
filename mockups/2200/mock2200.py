@@ -31,7 +31,8 @@ WRITTEN = dict(tone="positive", title="Sheet up to date",
                sheet=True, link=TSV, result="Link checked 19 Dec, 10:02: it shows every row.",
                auto=True)
 
-HAS_LINK = "The add-in's config sheet has this link."
+HAS_LINK = "Found in the add-in's config sheet 2 Jan, 13:04."
+HAD_LINK = "Found in the add-in's config sheet 1 Jan, 12:41."
 NOW = dict(WRITTEN, facts=("168", "30,135", "2 Jan, 12:59"),
            detail="Diesel prices checked 2 Jan, 12:59", hint=HAS_LINK,
            result="Link checked 2 Jan, 13:04: it shows every row.")
@@ -48,7 +49,7 @@ NO_ROW = ("The add-in's config sheet does not have this link. In its 3.DataSourc
           "in the {} row, under SOURCE_URI, then press Update now")
 FX = dict(card="fx", tone="positive", title="Sheet up to date", detail="Rates checked 2 Jan, 13:02",
           facts=("30,412 rows", "172 rows", "2 Jan, 13:02"), update=True, sheet=True, link=TSV,
-          hint=HAS_LINK, result="Link checked 2 Jan, 13:07: it shows every row.", auto=True)
+          hint=HAS_LINK, result="Link checked 2 Jan, 13:07: it shows the newest rows.", auto=True)
 STATES = {
     "01-done": dict(NOW, excel=DONE),
     "02-telling": dict(NOW, excel=("loading", "Telling Excel", "Writing the add-in's config sheet")),
@@ -58,12 +59,13 @@ STATES = {
     "04-waiting-config": dict(NOW, excel=(
         "loading", WAITS, f"Google has not republished the add-in's config sheet yet. {LOOKS}")),
     "05-sheet-not-republished": dict(
-        NOW, result="Link checked 2 Jan, 13:59: Google still shows the previous rows.", bad=True,
+        NOW, tone="error", title="The add-in's link needs attention",
+        detail="Sheet written 2 Jan, 12:59", result="Link checked 2 Jan, 13:59: Google still shows the previous rows.", bad=True,
         excel=("error", NOT_TOLD,
-               f"Google still shows the previous rows after an hour. In this sheet's {TICK}")),
+               f"Google still shows the previous rows after 12 checks. In this sheet's {TICK}")),
     "06-config-not-republished": dict(NOW, excel=(
         "error", NOT_TOLD,
-        f"Google still shows the old config sheet after an hour. In the config sheet's {TICK}")),
+        f"Google still shows the old config sheet after 12 checks. In the config sheet's {TICK}")),
     "07-no-config-sheet": dict(NOW, hint=ROW, excel=("neutral", NOT_YET, CHOOSE)),
     "08-no-link": dict(NOW, link="", result="No link saved for the add-in.", hint=PUBLISH, excel=(
         "neutral", NOT_YET, "Save the link for the add-in below")),
@@ -80,14 +82,14 @@ STATES = {
     "13-config-refused": dict(NOW, hint=ROW, excel=(
         "error", NOT_TOLD, "Google returned 404 for the add-in's config sheet as "
         "owner@example.com. Check the account, or choose the sheet again from Open the Console")),
-    "14-sign-in-again": dict(NOW, excel=(
+    "14-sign-in-again": dict(NOW, hint=HAD_LINK, excel=(
         "error", NOT_TOLD, "Google returned 401: authError. Sign in again from the Account "
         "button, then press Update now")),
-    "15-google-busy": dict(NOW, excel=(
+    "15-google-busy": dict(NOW, hint=HAD_LINK, excel=(
         "error", NOT_TOLD,
         "Google returned 429: rateLimitExceeded. Press Update now in a few minutes")),
-    "16-link-changed": dict(NOW, hint=ROW, excel=(
-        "neutral", NOT_YET, "The link changed. Press Update now")),
+    "16-no-answer": dict(NOW, hint=HAD_LINK, excel=(
+        "error", NOT_TOLD, "Could not reach Google. Press Update now")),
     "17-writing": dict(NOW, tone="loading", title="Writing the sheet",
                        detail="10,000 of 30,135 rows", update="busy", excel=(
                            "neutral", "Excel waits for the sheet",
@@ -95,8 +97,9 @@ STATES = {
     "18-write-failed-part-way": dict(
         NOW, tone="error", title="Google returned 429: rateLimitExceeded",
         detail="The next daily check tries again",
+        result="The last write did not finish, so the link was not checked.",
         excel=("neutral", "Excel is not told about this update",
-               "The sheet may hold part of it. Press Update now")),
+               "The sheet may hold part of it until the next write finishes")),
     "19-engine-down": dict(NOW, tone="error", title="The engine is not running",
                            detail="Start it from Engines", update=False, excel=DONE),
     "20-not-created": dict(tone="neutral", title="30,135 rows from 168 countries are ready",
@@ -111,8 +114,9 @@ STATES = {
     "24-rates-no-row": dict(FX, hint="Paste it in the add-in's config sheet.", excel=(
         "error", NOT_TOLD, NO_ROW.format("mbiLab_EXCHANGE_RATES"))),
     "25-without-the-second-check": dict(NOW, excel=(
-        "loading", "Update noted for Excel", "Google publishes it within minutes. Then start "
-        "Excel, or press Data in the add-in")),
+        "neutral", "Update noted for Excel", "Noted 2 Jan, 13:04. Google usually publishes it "
+        "within minutes, and this card cannot check. Then start Excel, or press Data in the "
+        "add-in")),
 }
 
 APPLY = """(s) => {
@@ -130,6 +134,7 @@ APPLY = """(s) => {
   if (s.facts) { $(K === 'ds' ? 'ds-sheet-countries' : 'fx-sheet-history').textContent = s.facts[0];
                  $(K === 'ds' ? 'ds-sheet-rows' : 'fx-sheet-latest').textContent = s.facts[1];
                  $(K + '-sheet-written').textContent = s.facts[2]; }
+  if (K === 'fx') { show('fx-sheet-create', false); show('fx-sheet-restore', false); }
   if (K === 'ds') for (const [key, id, busy] of [['create', 'ds-sheet-create', 'Creating…'],
                                  ['restore', 'ds-sheet-restore', 'Restoring…']]) {
     show(id, !!s[key]);
