@@ -190,7 +190,7 @@ def unreachable_brief(why: str) -> str:
     """
     if why.startswith("HTTP "):
         return f"its robots.txt could not be reached ({why})"
-    return "its robots.txt could not be reached: the site gave no answer"
+    return "its robots.txt could not be reached (no answer)"
 
 
 def _parse(text: str) -> tuple[RobotFileParser, list[tuple[str, str, str]]]:

@@ -592,7 +592,7 @@ def test_no_answer_at_all_is_not_told_as_the_sites_refusal(monkeypatch):
     brief, _ = _robots_that(httpx.ConnectError("[Errno 11001] getaddrinfo failed"),
                             monkeypatch)
 
-    assert brief == "its robots.txt could not be reached: the site gave no answer"
+    assert brief == "its robots.txt could not be reached (no answer)"
 
 
 def test_a_stopped_source_keeps_its_request_count(conn, journal, monkeypatch):
