@@ -239,9 +239,10 @@ def _database_report(*, integrity: bool = True) -> tuple[dict[str, dict] | None,
     """Read the current build's database readiness without opening the engine.
 
     Missing databases are not a blocker: the engine creates them on first
-    start. Existing databases with a failed health report are different and
-    must be named before the launcher starts a process that will immediately
-    disappear.
+    start -- except beside a switch that never finished, where it will not
+    (`storage.unfinished_switch`), so `startup_check` blocks that one. Existing
+    databases with a failed health report are different and must be named
+    before the launcher starts a process that will immediately disappear.
     """
     try:
         from .databases import DatabaseRegistry
@@ -274,11 +275,16 @@ def startup_check(port: int | None = DEFAULT_ENGINE_PORT) -> dict:
     # second spelling the whole time: the button offered here is the one
     # `upgrade_what_is_only_behind` decides to act on, and the two decided it by
     # comparing against strings that nothing held together.
+    from . import storage
     from .dbupgrade import BEHIND
 
+    # MISSING BLOCKS ONLY BESIDE A SWITCH THAT NEVER FINISHED (#2041): the engine
+    # refuses to create a warehouse there and exits, so its sentence -- which names
+    # the file to put back -- belongs here, not in engine.log.
     blocked = [
         (name, state) for name, state in (states or {}).items()
-        if not state["ok"] and state["status"] != "Missing"
+        if not state["ok"] and (state["status"] != "Missing" or storage.unfinished_switch(
+            Path(state["path"])) is not None)
     ]
     if not blocked:
         return {"ok": True, "databases": states or {}}

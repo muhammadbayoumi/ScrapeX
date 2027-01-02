@@ -215,7 +215,7 @@ A conflict exists only where Supabase **specifies** something different. Where i
 | `prefers-contrast` | Media Queries 5; WCAG 2.2 SC 1.4.6 and 1.4.11 | #724, #406 |
 | Reduced motion outside the animations Supabase guards itself (`packages/config/css/utilities.css@86c813ec:176-182` guards `.shimmer`) | WCAG 2.2 SC 2.3.3; Media Queries 5 | #701 |
 | Status messages, and progress past a declared total | WCAG 2.2 SC 4.1.3; WAI-ARIA 1.2 `status`, `alert` and `progressbar` | #1066, #1036 |
-| Keyboard models Supabase leaves to Radix: menu button, listbox, tabs | WAI-ARIA APG Menu Button, Listbox and Tabs. Radix itself is the implementation layer | #1058 |
+| Keyboard models Supabase leaves to Radix: menu button, listbox, tabs, and a dialog's first focus when reaching its first button would scroll its start out of view | WAI-ARIA APG Menu Button, Listbox, Tabs and Dialog (Modal), its note on initial focus. Radix itself is the implementation layer | #1058, #1701 (row 7) |
 | Touch-target size outside action cells | WCAG 2.2 SC 2.5.8 | #1051 |
 | Landmarks on surfaces without header and sidebar chrome | WCAG 2.2 SC 2.4.1 and 1.3.1 | #749 |
 | Order among overlays on one layer | CSS 2.2 Appendix E; the HTML `dialog` top layer | #410 |
@@ -224,8 +224,12 @@ A conflict exists only where Supabase **specifies** something different. Where i
 | Grid row count, reorder, pinning, sticky header | WAI-ARIA 1.2 `aria-rowcount`; APG Grid | #1075 |
 | Job-state words the copywriting page is silent on | The Carbon status indicator, for vocabulary only | #1074 |
 | A time read in a zone other than his display zone: a schedule's next slot in the schedule's own zone and 24-hour clock | ECMA-402 `Intl.DateTimeFormat` `timeZone`; the IANA time zone database. Drawn by `ScrapeXTime.wallClock`, the one formatter | #1631 |
-| Where focus goes when the row holding it leaves a list | WCAG 2.2 SC 2.4.3; WAI-ARIA APG (focus moves to a logical place) | #1631 |
+| Where focus goes when the row or the control holding it leaves the page | WCAG 2.2 SC 2.4.3; WAI-ARIA APG (focus moves to a logical place) | #1631, #1544 |
+| A focused control kept in view when content is drawn above it in a card that scrolls inside a short panel | WCAG 2.2 SC 2.4.11 (Focus Not Obscured, Minimum) | #1544 |
+| Telling *offline* from a refusal when Chrome reports only a string: read from Chrome's own words, never from `navigator.onLine` | Chromium `chrome/browser/extensions/api/identity/identity_constants.h` (`kAuthFailure`) and `google_apis/gaia/google_service_auth_error.cc` (`"Connection failed (%d)."`) | #1544 |
 | A modal sheet in a panel with a rail: it stops at the rail, its veil covers the rail, and everything behind it is inert | WAI-ARIA APG Dialog (Modal); the HTML `inert` attribute | #1631 |
+| The word for an engine that is on this computer and not running | Microsoft `ServiceControllerStatus`, for vocabulary only: `Stopped`, "The service is not running." Studio's `Paused` is a deliberate pause (`ProjectCardStatus.tsx@86c813ec:51-52`) | #1556 |
+| What a third-party app the panel points to calls its own controls, and what a second connection does to the warehouse | The app's own source and documentation at a named release (DB Browser for SQLite `src/MainWindow.ui@v3.13.1`, its wiki); SQLite's documentation (`wal.html`, `lang_transaction.html`) | #1556 |
 
 ## Mandates
 
@@ -238,6 +242,7 @@ Whatever the reason, he grants it only after seeing Supabase's version and the a
 
 | Request | Reason | Source | Scope | Issue |
 | --- | --- | --- | --- | --- |
+| A job's or a schedule's domain and keys wrap after each dot | his preference: the shared identity ellipsizes them, and at 320 px `etendering.tenderboard.gov.om` lost `.om` with nothing to reveal it. He chose from the 320, 400 and 480 px picture on 2026-10-25 | WCAG 2.2 SC 1.4.10 | The source identity on Jobs, the Schedules row and sheet, and Activity's ended job | #1542 (his choice D), #1631, #1074 |
 | Warning words readable at 12 px | gap: `warning-600` on white is ≈3.05:1 | WCAG 2.2 SC 1.4.3 (text, 4.5:1) and SC 1.4.11 (icons, 3:1) | A warning status keeps `warning-600` on its **icon**; its **words** take the foreground colour. Supabase's values only, composed differently | #1542 |
 | Schedules is a page of the rail, below Jobs | his preference: Studio nests Cron Jobs inside an integration; he moved schedules out of Settings | his ruling on #1631 (option C) | The rail button and the page | #1631 |
 | A schedule's facts stacked under its row: Schedule, Next run, Last success; no Command column, no run-status badge | gap: Studio's columns need 1,170 px, the panel is 320–480 px | WCAG 2.2 SC 1.4.10 | The Schedules row | #1631 |
@@ -251,6 +256,10 @@ Whatever the reason, he grants it only after seeing Supabase's version and the a
 | A sheet says why a save failed, or got no answer, in its footer above its buttons | gap: Studio says it in a toast, which leaves after 4 s and which a 320 px-high panel hides | WCAG 2.2 SC 4.1.3 | The sheet's footer | #1631 |
 | The sheet names its site in full, English and Arabic | study-backed proposal: the shared identity ellipsizes its names, as Jobs' rows do; the sheet that edits one shows every word | WCAG 2.2 SC 1.4.10 | The sheet's identity | #1631 |
 | Add source and Edit source have no "Schedule" select; Add source says where a schedule is made, and records `manual` | his preference: one feature in one place. The select wrote `cadence`, which nothing that schedules reads (#1415) | his ruling on #1631 (option (c)), the decision #1575 owns | Add source, Edit source | #1631 |
+| No hint under Start while the engine's refusal of the selection on screen stands | study-backed proposal: Supabase draws a field's description beside its error (`FormLayout.tsx@86c813ec:317-350, 425-426, 452-453`), where the description states a constraint that stays true; this hint predicts what a press will do, and the engine's answer has superseded it. He chose from 09 against 09a on 2026-10-19 | — | The Run page's hint under Start (`#run-blocked`) | #1701 (row 15) |
+| The Engine page's versions note is a row of the version list, not an Admonition box | study-backed proposal, drawn before the panel had an Admonition atom: the note stands where the versions would be, as Studio places its own (`ServiceVersionsSection.tsx@86c813ec:100-106`), with a title and a description (`admonition.mdx@86c813ec:20-22`). #2026 has since added the shared Admonition; whether the note becomes one is #2043 | — | The versions note on the ScrapeX Engine page | #1556, #2043 |
+| The panel's opening check draws LogoLoader's dash in `--accent-ink` | gap: LogoLoader's `--brand-default` measures 1.96:1 on the light page, below 3:1, while it is the only thing on screen; `--accent-ink`, Supabase's brand ink, measures 5.15:1 (9.25:1 dark for both). He chose it from the pictures on 2026-11-26 | WCAG 2.2 SC 1.4.11 | `.welcome-loader`, the opening check only | #1544 |
+| A price table does not draw a column that is blank on every row of its source: Display method, Category leaf (English and Arabic), Minimum quantity, Quantity step and Stock count | study-backed proposal (#1835's finding 1): Studio's grid draws every column of its table, whatever it holds (`apps/studio/components/grid/SupabaseGrid.utils.ts@86c813ec:84-90`), and on his warehouse each of these was blank on every row of up to 12 of the 13 price sources. He chose it from the SAMEHGABRIEL and GPP_ENERGY pictures on 2026-12-05, «لا تُرسم (موصى به)», departing from his ruling of 2026-10-26 that kept Display method and Category leaf in the table | his ruling of 2026-07-22 that every column gate asks the source's own rows (`scrapex/reports.py:994-998`) | `column_presence`, the price tables only. The export's columns do not change | #1828 (row 13), #1835 |
 
 **Barred:** Carbon, Material 3, Polaris, Atlassian, GOV.UK and Office cannot govern anything Supabase covers. Carbon's single row above is for vocabulary, in a gap.
 

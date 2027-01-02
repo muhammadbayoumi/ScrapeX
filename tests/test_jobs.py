@@ -883,9 +883,10 @@ def test_the_worker_can_still_report_when_stderr_is_gone(tmp_path, monkeypatch):
 # matched again because the path had already been committed), the failure
 # recorder's own rollback raised on it, and the loop spun at poll speed with no
 # crawls, no scheduler, no heartbeat and nothing written anywhere. A transient
-# fault — the instant during a restore's os.replace when the file is absent —
-# became permanent until the engine was restarted, and /api/health went on
-# saying the worker was fine.
+# fault — a move whose new file could not be opened yet — became permanent until
+# the engine was restarted, and /api/health went on saying the worker was fine.
+# (A restore no longer reopens through here: the worker stays away from the file
+# while it is switched, `JobRunner.database_held`.)
 
 @pytest.fixture()
 def warehouse(tmp_path):
@@ -902,21 +903,22 @@ def _runner(path) -> JobRunner:
     return JobRunner(str(path), lambda: {}, path_provider=lambda: str(path))
 
 
-def test_a_failed_reopen_does_not_commit_the_new_path_or_clear_the_request(warehouse, monkeypatch):
+def test_a_failed_reopen_does_not_commit_the_new_path_and_the_next_pass_retries(
+        warehouse, monkeypatch):
     runner = _runner(warehouse)
     runner._db_path = str(warehouse.parent / "old.db")   # a move is in progress
-    runner.release_database()
     conn = dbmod.connect(warehouse)
 
     monkeypatch.setattr(dbmod, "connect", _refuse)
     with pytest.raises(sqlite3.OperationalError):
         runner._follow_the_warehouse(conn)
 
-    assert runner._reopen.is_set(), \
-        "the reopen request was consumed by an attempt that failed — nothing will retry"
     assert str(runner._db_path) != str(warehouse), \
         "the worker committed to a database it never managed to open, so the guard " \
         "will short-circuit every later pass and hand back the closed handle"
+    # ...which is what makes the next pass try again rather than return the dead handle.
+    with pytest.raises(sqlite3.OperationalError):
+        runner._follow_the_warehouse(sqlite3.connect(warehouse))
 
 
 def _refuse(_path):
@@ -926,19 +928,17 @@ def _refuse(_path):
 def test_a_reopen_that_succeeds_after_a_failure_recovers_fully(warehouse, monkeypatch):
     runner = _runner(warehouse)
     runner._db_path = str(warehouse.parent / "old.db")
-    runner.release_database()
 
     real = dbmod.connect
     monkeypatch.setattr(dbmod, "connect", _refuse)
     with pytest.raises(sqlite3.OperationalError):
         runner._follow_the_warehouse(real(warehouse))
 
-    # The fault has passed (the restore finished). The next pass must go through.
+    # The fault has passed (the drive is back). The next pass must go through.
     monkeypatch.setattr(dbmod, "connect", real)
     fresh = runner._follow_the_warehouse(real(warehouse))
     try:
         assert fresh.execute("SELECT 1").fetchone()[0] == 1
-        assert not runner._reopen.is_set(), "a successful reopen must clear the request"
         assert str(runner._db_path) == str(warehouse)
     finally:
         fresh.close()

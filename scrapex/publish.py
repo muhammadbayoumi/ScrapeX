@@ -220,10 +220,11 @@ def workbook_tables(conn: sqlite3.Connection, source_key: str,
     if not rows:
         raise ValueError(f"nothing to publish for {source_key} — crawl + ingest it first")
     # A PUBLISH REGISTERS WHAT IT EXPORTS; A DOWNLOAD DOES NOT. Registering is
-    # what puts an export-only column (country, price_basis, a promoted detail,
-    # a site facet) in Choose-Columns, where he can hide or rename it — nothing
-    # else registers those. It is a write, so it happens only for a caller that
-    # commits it: `publish_source` and `apps_script_send`, which the engine runs
+    # what puts an export-only column (country, price_basis, a site facet, a
+    # promoted axis) in the panel's Columns list, where he can hide or rename it,
+    # and a promoted detail, a column of the table, in Choose-Columns as well —
+    # nothing else registers those. It is a write, so it happens only for a
+    # caller that commits it: `publish_source` and `apps_script_send`, which the engine runs
     # under `_integration`'s write lock. The CLI's `export` also reaches here
     # through `publish_source`, and commits without that lock — a second writer
     # older than this change (#1212). `GET /export/{key}.xlsx` passes False and

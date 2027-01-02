@@ -90,6 +90,51 @@ def parse_money(raw: str | None) -> Decimal | None:
         raise ValueError(f"unparseable price string {raw!r} -> {text!r}") from exc
 
 
+# A plain decimal in scientific notation, the only shape `parse_money` does not read: the
+# Central Bank of the UAE serves the Lebanese pound as "4.1E-05" (#2185).
+_SCIENTIFIC = re.compile(r"\d+(?:\.\d+)?[eE][+-]?\d+")
+_BROKEN_EXPONENT = re.compile(r"\d[eE]|[eE][+-]?\d")
+
+
+def parse_rate(raw: str | None) -> Decimal | None:
+    """An exchange rate as a bank prints it -> a Decimal, or None when absent.
+
+    Everything `parse_money` reads ('54.1440', '5,487,675.000', '١٢٫٥'), plus scientific
+    notation ('4.1E-05' -> 0.000041), which a price never uses and a rate table does.
+    Raises ValueError on text that is neither, like `parse_money`.
+    """
+    text = fold_digits(raw).strip() if raw is not None else ""
+    if _SCIENTIFIC.fullmatch(text):
+        return Decimal(text)
+    # 'E-05' or '4.1E' is a broken exponent, not a price with a stray letter: parse_money
+    # would read the digits around it and return a number nobody printed.
+    if _BROKEN_EXPONENT.search(text):
+        raise ValueError(f"unparseable rate {raw!r}: an exponent with no number on one side")
+    return parse_money(raw)
+
+
+_UNIT_COUNT = re.compile(r"(\d+)\s+\D+")
+# One unit, in words: a single name ('ليـرة') or a name and «واحد» ('دولار واحد'). A count
+# in words ('مائة ين') is not one, and is refused rather than read as one.
+_ONE_UNIT = re.compile(r"\S+(?: واحد)?")
+
+
+def parse_unit_count(raw: str) -> int:
+    """How many units a rate is printed per: 'دولار واحد' -> 1, '100 ين' -> 100.
+
+    One unit is a single name or a name and «واحد». A count is a whole number, a space,
+    then a name. Anything else ('1,000 روبل', '100ين', 'ين 100', 'مائة ين', '') raises,
+    because reading it as one would store the rate that many times too high.
+    """
+    text = " ".join(fold_digits(raw).split())
+    if _ONE_UNIT.fullmatch(text) and not any(ch.isdigit() for ch in text):
+        return 1
+    found = _UNIT_COUNT.fullmatch(text)
+    if found is None or int(found.group(1)) == 0:
+        raise ValueError(f"unparseable unit count {raw!r}: expected '<count> <name>' or a name")
+    return int(found.group(1))
+
+
 # 'EGP 292182.000': an ISO 4217-shaped code, then the amount. STEP's award texts
 # state a contract's own currency only this way (#1647 §5.2).
 _CODED_AMOUNT = re.compile(r"(?P<code>[A-Z]{3})\s+(?P<amount>[0-9][0-9.,]*)")
@@ -145,6 +190,19 @@ _DATE_LAYOUTS = {
     "YYYY-MM-DD 00:00:00.0": re.compile(r"(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2}) 00:00:00\.0"),
     # STEP's award texts, which print the layout beside the value themselves
     "YYYY/MM/DD": re.compile(r"(?P<y>\d{4})/(?P<m>\d{2})/(?P<d>\d{2})"),
+    # Central-bank rate pages (#2185). The Central Bank of Egypt: "16/12/2026".
+    "DD/MM/YYYY": re.compile(r"(?P<d>\d{2})/(?P<m>\d{2})/(?P<y>\d{4})"),
+    # The Central Bank of Kuwait: "17.12.2026".
+    "DD.MM.YYYY": re.compile(r"(?P<d>\d{2})\.(?P<m>\d{2})\.(?P<y>\d{4})"),
+    # The Central Bank of Libya and the ECB: "2026-12-17".
+    "YYYY-MM-DD": re.compile(r"(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})"),
+    # The Central Bank of Bahrain: "15 Dec 2026".
+    "D Mon YYYY": re.compile(r"(?P<d>\d{1,2}) (?P<mon>[A-Za-z]{3}) (?P<y>\d{4})"),
+    # The Central Bank of the UAE: "16 December 2026". Only the twelve real names, so a
+    # misspelt month is refused rather than read by its first three letters.
+    "D Month YYYY": re.compile(
+        r"(?P<d>\d{1,2}) (?P<mon>(?i:January|February|March|April|May|June|July|August"
+        r"|September|October|November|December)) (?P<y>\d{4})"),
 }
 
 
@@ -168,7 +226,9 @@ def parse_date(raw: str | None, layout: str) -> date | None:
     if not found:
         raise ValueError(f"date {raw!r} is not in the layout {layout!r}")
     parts = found.groupdict()
-    month = _MONTHS.get(parts["mon"].upper()) if "mon" in parts else int(parts["m"])
+    # A full month name is read by its first three letters; the layout's own pattern has
+    # already refused anything that is not one of the twelve.
+    month = _MONTHS.get(parts["mon"][:3].upper()) if "mon" in parts else int(parts["m"])
     if month is None:
         raise ValueError(f"date {raw!r} names no month")
     try:
@@ -377,6 +437,11 @@ def strip_markup(html: str, *, separator: str = " ") -> str:
     escaped (`&lt;article lang="ar"&gt;…`), so stripping before unescaping left
     the markup in the value as literal text.
 
+    The tag rule's class refuses `<` as well as `>` (#1904): a tag cannot hold
+    one, and without the refusal a lone `<` — `wet life <1 hr` in a stored
+    description — started a match that scanned the whole tail and gave up,
+    quadratic in the `<` a page held.
+
     Scraped content is untrusted (spec 34), which is the other half of why the
     text and not the markup is what gets stored.
     """
@@ -388,7 +453,7 @@ def strip_markup(html: str, *, separator: str = " ") -> str:
     # An unclosed opener would otherwise let the whole tail through.
     text = re.sub(r"<(style|script)\b[^>]*>.*", " ", text,
                   flags=re.IGNORECASE | re.DOTALL)
-    text = re.sub(r"<[^>]+>", separator, text)
+    text = re.sub(r"<[^<>]+>", separator, text)
     if separator == "\n":
         return re.sub(r"\n\s*", "\n", re.sub(r"[^\S\n]+", " ", text)).strip()
     return re.sub(r"\s+", " ", text).strip()
@@ -431,9 +496,10 @@ def joined_brand(arabic: str | None, latin: str | None) -> str:
 
     This is what reaches the price key, so that splitting a brand into two
     columns is a change of PRESENTATION and not of identity: every offer's
-    existing price hash stays byte-identical and no phantom price change is
-    reported. Rejoining latin-first would change every digest, which is the
-    whole reason the order is stated here once instead of at the call site.
+    existing price hash stays byte-identical, and no offer writes an observation
+    for a brand the shop did not change. Rejoining latin-first would change every
+    digest, which is the whole reason the order is stated here once instead of at
+    the call site.
     """
     return " ".join(part for part in ((arabic or "").strip(), (latin or "").strip()) if part)
 
@@ -458,3 +524,86 @@ def brand_pair(published: str | None) -> dict[str, str]:
     """
     arabic, latin = split_brand(published)
     return {"brand": latin, "brand_ar": arabic}
+
+
+# A workbook's words for "no value here". The Pink Sheet uses three spellings of one
+# thing: its change log says "..", its cells say "…" and "..." (#1912 §5).
+_ABSENT_CELLS = frozenset({"", "…", "...", ".."})
+# Excel's own error values: a formula failed, so the cell states nothing about a price.
+# Named before parse_money sees them, because its digit filter reads '#DIV/0!' as 0.
+EXCEL_ERRORS = frozenset({"#VALUE!", "#N/A", "#DIV/0!", "#REF!", "#NAME?", "#NUM!", "#NULL!"})
+
+
+def parse_sheet_amount(cell: object) -> Decimal | None:
+    """One workbook cell -> a Decimal, or None when the cell states no value.
+
+    Raises ValueError on text that is neither a number nor a known way of saying
+    "nothing": a word in a price column is the sheet changing, and it must not read
+    as a missing month.
+    """
+    if cell is None:
+        return None
+    if isinstance(cell, bool):
+        raise ValueError(f"{cell!r} in a price column is not an amount")
+    if isinstance(cell, int | float):
+        # str() first: Decimal(float) would store the binary expansion of 102.3.
+        return Decimal(str(cell))
+    if not isinstance(cell, str):
+        raise ValueError(f"{cell!r} in a price column is not an amount")
+    text = cell.strip()
+    if text in _ABSENT_CELLS or text in EXCEL_ERRORS:
+        return None
+    return parse_money(text)
+
+
+_MONTH_STAMP = re.compile(r"(?P<Y>\d{4})M(?P<M>0[1-9]|1[0-2])")
+
+
+def parse_month_stamp(raw: str) -> str:
+    """'2026M09' -> '2026-09-01', the month's first day, as the Pink Sheet dates a row.
+
+    The day is a place to file the month and nothing more: the value is that month's
+    average, which is his answer on #1912 Q3. Raises ValueError on any other shape.
+    """
+    found = _MONTH_STAMP.fullmatch(raw.strip()) if isinstance(raw, str) else None
+    if not found:
+        raise ValueError(f"{raw!r} is not a month written as YYYYMmm")
+    return f"{found.group('Y')}-{found.group('M')}-01"
+
+
+# How a price's unit is written in a commodity table: '($/mt)'. Each side is an explicit
+# list (P5), so a new spelling fails at the parse instead of inventing a unit.
+_QUOTED_MONEY = {
+    "$": ("USD", Decimal(1)),
+    "cents": ("USD", Decimal("0.01")),
+    "¢": ("USD", Decimal("0.01")),
+}
+_QUOTED_UNITS = {
+    "mt": "tonne",
+    "kg": "kg",
+    "bbl": "bbl",
+    "mmbtu": "mmbtu",
+    "cubic meter": "m3",
+    "troy oz": "troy oz",
+    "dmtu": "dmtu",
+    "dmt": "dmt",
+    "sheet": "sheet",
+}
+
+
+def parse_quoted_unit(raw: str) -> tuple[str, Decimal, str]:
+    """'($/mt)' -> ('USD', Decimal('1'), 'tonne'): currency, what one quoted unit of
+    money is in that currency, and the physical unit.
+
+    '(cents/sheet)' answers Decimal('0.01'), so the caller can state the price in
+    dollars. An index such as '(2010=100)' has no money and no unit, and raises.
+    """
+    text = raw.strip() if isinstance(raw, str) else ""
+    if text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    money, slash, unit = text.partition("/")
+    quoted = _QUOTED_MONEY.get(money.strip())
+    physical = _QUOTED_UNITS.get(unit.strip().lower())
+    if not slash or quoted is None or physical is None:
+        raise ValueError(f"{raw!r} is not a price unit this parser knows")
+    return quoted[0], quoted[1], physical

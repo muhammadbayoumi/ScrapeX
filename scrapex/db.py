@@ -65,8 +65,17 @@ class DbLockedError(RuntimeError):
     """Another scrapex command holds the write lock (A10)."""
 
 
-def connect(db_path: Path | str | None = DEFAULT_DB_PATH) -> sqlite3.Connection:
+def connect(db_path: Path | str | None = DEFAULT_DB_PATH, *,
+            create: bool = True) -> sqlite3.Connection:
     """Open the engine database with the mandated pragmas.
+
+    A MISSING FILE IS MADE ONLY WHEN THAT IS SAFE (#2041). `create=False` opens a file
+    that is there or refuses: the job worker coming back after a switch of the file, where
+    a missing one means his data is a name away. And nothing creates one beside a switch
+    that never finished (`storage.put_back_sentence`), whoever asks -- a panel request
+    reached this with the live name empty and made a 4 KB file the next start refused
+    without naming his. By the path, never a `file:` URI: SQLite refuses a URI with a
+    host, which is every network-share path.
 
     A compatibility facade for price-domain modules while they move behind
     repositories.
@@ -85,7 +94,13 @@ def connect(db_path: Path | str | None = DEFAULT_DB_PATH) -> sqlite3.Connection:
             "was not the warehouse (~/.scrapex/engine/scrapex-engine.db) and a "
             "forgotten path silently opened the wrong, empty file.")
     path = Path(db_path)
-    if str(path) != ":memory:":
+    if str(path) != ":memory:" and not path.is_file():
+        from .storage import put_back_sentence  # lazily: storage imports this module
+
+        said = put_back_sentence(path)
+        if said or not create:
+            raise sqlite3.OperationalError(
+                said or f"unable to open database file: there is no database at {path}")
         path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
@@ -474,6 +489,18 @@ def write_lock_holder(db_path: Path | str = DEFAULT_DB_PATH) -> int | None:
 # an HTTP route that must answer keeps answering (409) rather than hanging.
 _GATES: dict[str, threading.Lock] = {}
 _GATES_GUARD = threading.Lock()
+
+
+def another_app_holds_it(exc: BaseException) -> bool:
+    """Whether an error means another app has the warehouse (`CLAUDE.md`: wait for it).
+
+    The write lock's own refusal, or SQLite's `SQLITE_BUSY` family. BY ITS CODE, NEVER ITS
+    WORDS: `no such table: source_blocked` holds "locked", and `database table is locked`
+    (`SQLITE_LOCKED`) is this connection's own open statement. No wait ends either.
+    """
+    if isinstance(exc, DbLockedError):
+        return True
+    return getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY
 
 
 def _process_gate(lock_path: Path) -> threading.Lock:

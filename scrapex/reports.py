@@ -86,7 +86,11 @@ def source_summary(conn: sqlite3.Connection, source_key: str, *,
     s = SourceSummary(source_key=source_key, source_name=row[2] or "",
                       source_name_ar=row[1] or "", base_url=row[3] or "")
 
-    s.products = _scalar(conn, "SELECT COUNT(*) FROM source_product WHERE source_id = ?", (source_id,))
+    # The card's number and Choose Columns' `of_products` are ONE fact (#1977):
+    # every product row, the removed ones kept and marked (#1841's ruling of
+    # 2026-10-31). One query, `fields.count_products`, so the two cannot
+    # disagree again.
+    s.products = fields.count_products(conn, source_key)
     # `totals` is `list_sources`'s count of every source, made once for the listing.
     if totals is None:
         totals = _source_totals(conn)
@@ -212,6 +216,12 @@ def browse_google_finance_rates(conn: sqlite3.Connection, *,
     return BrowsePage(rows=rows, total=total, offset=offset, limit=limit)
 
 
+# What the Availability column says. An observation is what the shop stated on a
+# day, so a product gone from the listing is not a value of po.availability: it is
+# the product's own state, and it speaks for the row where the row is shown (#1841).
+_SHOWN_AVAILABILITY = ("CASE WHEN sp.status = 'vanished' THEN 'no_longer_listed' "
+                       "ELSE po.availability END")
+
 # One row per offer = its LATEST observation (current price), reused by browse+count.
 _LATEST_PER_OFFER = (
     "FROM price_observation po "
@@ -252,6 +262,60 @@ _LATEST_PER_OFFER = (
     "   ORDER BY p3.business_date DESC, p3.price_observation_id DESC LIMIT 1))"
 )
 
+# WHEN THE PRICE LAST MOVED, which is what «Price changed on» says it is (#1903;
+# his ruling of 2026-12-05, «(A) آخر تغيّر فعلي للسعر»). The face above is the
+# newest observation, and ingest writes a new one whenever anything in the record
+# changes: a stock count, the availability, a unit or a brand joining the price
+# key. The face's own date therefore moved on 1,175 of his offers with no price
+# move. This is the first day of the price the row shows instead: the first
+# observation after the newest one whose price or currency differs from the
+# face's. Where none ever differed, it is the first observation.
+# EVERY observation of the offer counts, the source's dated claims as well as
+# what we saw: both streams, as «Previous price» and the range read them
+# (though those two count no currency change). Counting only what we saw dated
+# a price from our first crawl of it though the source's own dated figures
+# already held it: the Pink Sheet's October figure read as changed on the day
+# we crawled it in November.
+# A FIGURE DATED AFTER THE FACE COUNTS TOO (his answer of 2026-12-06, on #2145).
+# The face is the newest observation WE made, and the source's dated figures can
+# run on past it. On his warehouse, GPP_ENERGY offer 5059 shows the 1.11 we saw
+# on 2026-08-30; the source's figures then went to 1.10, 1.12, 1.11 and 1.12, and
+# back to 1.11 on 2026-10-05. The price shown last began on that return, and
+# «Previous price» beside it already read the 1.12 before it.
+# Where the newest different figure has nothing after it, it contradicts the face
+# rather than dating it. The row then keeps the start of the face's own run, read
+# from the newest different observation BEFORE the face. No row of his was in
+# that case when he answered. The periods and observations stay as they are.
+# ONE expression, so the table, the browse page, its filter and sort, and the
+# export cannot print two dates for one row. Every query that uses it joins
+# _LATEST_PER_OFFER, which defines `po`.
+def _first_day_after_the_newest_different(*, before_the_face: bool) -> str:
+    """The first day among the offer's observations after the newest one whose price
+    or currency differs from the face's: of all of them, or only of those before the
+    face. One text for both, so the two cannot drift apart."""
+    bound = ("    AND (pd.business_date, pd.price_observation_id) "
+             "        < (po.business_date, po.price_observation_id) "
+             if before_the_face else "")
+    return (
+        "  (SELECT MIN(pc.business_date) FROM price_observation pc "
+        "   WHERE pc.offer_id = po.offer_id "
+        "   AND (pc.business_date, pc.price_observation_id) > ("
+        "    SELECT pd.business_date, pd.price_observation_id FROM price_observation pd "
+        "    WHERE pd.offer_id = po.offer_id "
+        + bound +
+        "    AND (pd.price != po.price OR pd.currency != po.currency) "
+        "    ORDER BY pd.business_date DESC, pd.price_observation_id DESC LIMIT 1))"
+    )
+
+
+_PRICE_CHANGED_ON = (
+    "COALESCE("
+    + _first_day_after_the_newest_different(before_the_face=False) + ", "
+    + _first_day_after_the_newest_different(before_the_face=True) + ", "
+    "  (SELECT MIN(pe.business_date) FROM price_observation pe "
+    "   WHERE pe.offer_id = po.offer_id))"
+)
+
 
 
 def price_unit(unit_code: str | None, basis_quantity: float | None = 1) -> str:
@@ -274,8 +338,18 @@ def price_unit(unit_code: str | None, basis_quantity: float | None = 1) -> str:
     return f"{quantity} {unit_code}"
 
 
+def _fractional(quantity) -> bool:
+    """True when the shop states a quantity that is not a whole number."""
+    try:
+        number = float(quantity)
+    except (TypeError, ValueError):
+        return False
+    return number > 0 and not number.is_integer()
+
+
 def price_basis(unit_code: str | None, weight, weight_unit: str | None,
-                quantity_is_decimal) -> str:
+                quantity_is_decimal, minimum_quantity,
+                quantity_increment) -> str:
     """'1,000 kg' — the WEIGHT a price is quoted against, when the source
     quotes it that way and names no unit. "" in every other case.
 
@@ -299,12 +373,14 @@ def price_basis(unit_code: str | None, weight, weight_unit: str | None,
     and promoting it would make the same 109 offers disagree with each other
     about a fact none of them states.
 
-    So the Unit column beside this one stays EMPTY, because empty is the honest
-    answer to "what unit did the shop state?", and what a reader sees here is
-    two facts the shop did publish, side by side: its weight and its own word
-    for the unit that weight is in. Nobody's inference is on screen.
+    So this function fills no Unit column, because empty is the honest answer
+    where the shop stated none, and what a reader sees here is two facts the
+    shop did publish, side by side: its weight and its own word for the unit
+    that weight is in. Nobody's inference is on screen. Where the shop later
+    states a unit in words, its charter puts that on the row (#1833), and rule 1
+    below means this function is never reached for it.
 
-    THREE CONDITIONS, and all three are the SOURCE's:
+    FOUR CONDITIONS, and all four are the SOURCE's:
 
     1. The source states no selling unit. If it does, that IS the answer and
        price_unit() already gives it — riyadh cement says «50كجم» in the name
@@ -319,6 +395,13 @@ def price_basis(unit_code: str | None, weight, weight_unit: str | None,
     3. The source publishes a weight AND the unit of its weights. Both or
        neither: a number whose unit we failed to read is not shown as a bare
        number (ingest._quantity_facts stores the pair or nothing).
+    4. The source sells a FRACTION of that weight: its minimum or its step is
+       not a whole number. The owner's ruling of 2026-10-26 (#1833, option B).
+       is_qty_decimal alone let madar's steel mesh through, whose 17 decimal
+       children weigh 5.9 to 61.7 kg each and are sold 1 at a time in steps of
+       1: that weight is one sheet's mass, and printing "/ 5.918 kg" beside a
+       sheet's price named a basis nobody quotes. The rebar's 0.25 / 0.05 is
+       a fraction OF the 1,000 kg, and is what makes that weight a basis.
 
     Kept apart from price_unit() rather than folded into it because the two
     answer different questions and one of them has to be allowed to answer
@@ -328,6 +411,8 @@ def price_basis(unit_code: str | None, weight, weight_unit: str | None,
     if unit_code:
         return ""
     if not quantity_is_decimal:
+        return ""
+    if not (_fractional(minimum_quantity) or _fractional(quantity_increment)):
         return ""
     if not weight_unit:
         return ""
@@ -477,7 +562,7 @@ def _browse_filters(search: str | None, availability: str | None,
             params.append(code)
         clause += ")"
     if availability:
-        clause += " AND po.availability = ?"
+        clause += f" AND {_SHOWN_AVAILABILITY} = ?"
         params.append(availability)
     # Per-column filters. Built by iterating FILTERABLE, never the caller's dict,
     # so an unknown key cannot reach SQL even if one slipped past parse_filters.
@@ -523,8 +608,8 @@ FILTERABLE: dict[str, tuple[str, str]] = {
     "variant": ("sv.variant", "text"),
     "sku": ("sv.external_sku", "text"),
     "price": ("po.price", "number"),
-    "availability": ("po.availability", "exact"),
-    "price_changed_on": ("po.business_date", "date"),
+    "availability": (_SHOWN_AVAILABILITY, "exact"),
+    "price_changed_on": (_PRICE_CHANGED_ON, "date"),
     "last_confirmed_on": ("ost.last_confirmed_at", "date"),
     "curation": ("sp.curation", "exact"),
     # Computed in Python — price_unit() and tax.resolve(), the latter with a
@@ -599,8 +684,8 @@ def browse_observations(conn: sqlite3.Connection, source_key: str, *, search: st
     total = int(conn.execute(f"SELECT COUNT(*) {_LATEST_PER_OFFER}{filt}", base_params).fetchone()[0])
     rows = conn.execute(
         "SELECT sp.product_name_ar, sv.variant_ar, sv.external_sku, po.price, "
-        "       po.price_before, po.price_sale, po.currency, po.availability, po.tax_included, "
-        "       po.business_date, sp.product_link, sp.curation, so.country_code_alpha2, "
+        f"       po.price_before, po.price_sale, po.currency, {_SHOWN_AVAILABILITY}, po.tax_included, "
+        f"       {_PRICE_CHANGED_ON}, sp.product_link, sp.curation, so.country_code_alpha2, "
         "       ost.last_confirmed_at, su.unit_code, so.basis_quantity, so.offer_id, "
         # Appended LAST: every index above is positional. The tax rules are
         # keyed on the name the SOURCE publishes, whichever language that is.
@@ -611,7 +696,10 @@ def browse_observations(conn: sqlite3.Connection, source_key: str, *, search: st
         # the shop's own word for its unit, plus the flag that says the shop
         # sells this by a divisible quantity — three facts that only mean
         # something together, so they travel together.
-        "       so.quantity_is_decimal, so.weight, so.weight_unit "
+        "       so.quantity_is_decimal, so.weight, so.weight_unit, "
+        # Appended LAST again: the minimum and the step say whether that weight
+        # is a basis sold in fractions or one piece's own mass (#1833).
+        "       so.minimum_quantity, so.quantity_increment "
         f"{_LATEST_PER_OFFER}{filt} {_order_by(sort, direction)} LIMIT ? OFFSET ?",
         [*base_params, limit, offset],
     ).fetchall()
@@ -630,7 +718,7 @@ def browse_observations(conn: sqlite3.Connection, source_key: str, *, search: st
          # ...and where the source states NO unit but does state a weight it
          # prices by, what that weight is. The two never both fill: a stated
          # unit is the answer, and this is what stands in when there is none.
-         "price_basis": price_basis(r[14], r[20], r[21], r[19]),
+         "price_basis": price_basis(r[14], r[20], r[21], r[19], r[22], r[23]),
          # Resolved per ROW because one source can hold a different tax position
          # per country. Rules are loaded once above, never queried per row.
          # for_row() then reads that evidence for THIS figure: the rule owns the
@@ -917,7 +1005,7 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
         # 'unknown' is a non-empty string that states nothing. Counting it as
         # present gave GPP a Status column reading "Unknown" on all 721 rows —
         # a column of noise. No information is not information.
-        "       COUNT(NULLIF(NULLIF(TRIM(COALESCE(po.availability,'')),''),'unknown')), "
+        f"       COUNT(NULLIF(NULLIF(TRIM(COALESCE({_SHOWN_AVAILABILITY},'')),''),'unknown')), "
         "       COUNT(NULLIF(TRIM(COALESCE(po.official_source_name,'')),'')), "
         "       COUNT(NULLIF(TRIM(COALESCE(sp.brand,'')),'')), "
         "       SUM(CASE WHEN po.price_before > po.price THEN 1 ELSE 0 END), "
@@ -932,7 +1020,15 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
         # Appended LAST, as every count before it: the Arabic brand is
         # empty on MASDAR and full on SAMEHGABRIEL, so the two halves are
         # gated apart or one source shows a column of nothing.
-        "       COUNT(NULLIF(TRIM(COALESCE(sp.brand_ar,'')),'')) "
+        "       COUNT(NULLIF(TRIM(COALESCE(sp.brand_ar,'')),'')), "
+        # Appended LAST again: 11 of 12 price tables drew an empty Display method.
+        "       COUNT(NULLIF(TRIM(COALESCE(sp.display_method,'')),'')), "
+        # Appended LAST again: the minimum and the increment are blank on every
+        # row of 12 of the 13 price sources, the stock count on 10. The card
+        # lists each moved column the source fills on some row, so one it never
+        # fills would be a line of "—" on every offer (#1828).
+        "       COUNT(so.minimum_quantity), COUNT(so.quantity_increment), "
+        "       COUNT(po.stock_quantity) "
         f"{_LATEST_PER_OFFER}", (source_key,)).fetchone()
     present = {key for key, _ in BROWSE_COLUMNS}
     for column, count in (("variant_ar", row[0]), ("sku", row[1]),
@@ -941,7 +1037,11 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
                           ("brand", row[6]), ("discount", row[7]),
                           ("discount_pct", row[7]),
                           ("product_name", row[9]), ("variant", row[10]),
-                          ("product_name_ar", row[11]), ("brand_ar", row[12])):
+                          ("product_name_ar", row[11]), ("brand_ar", row[12]),
+                          ("display_method", row[13]),
+                          ("minimum_quantity", row[14]),
+                          ("quantity_increment", row[15]),
+                          ("stock_quantity", row[16])):
         if not count:
             present.discard(column)
     # USD est. exists to make many currencies RANKABLE in one column. A source
@@ -991,6 +1091,7 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
     depth = _depth_of("category_path")
     if not depth:
         present.discard("category")
+        present.discard("category_leaf")
     for level in range(1, CATEGORY_LEVELS + 1):
         if depth < level or (level == 1 and depth < 2):
             # L1 alone would duplicate Category exactly; the split only earns
@@ -1003,6 +1104,12 @@ def column_presence(conn: sqlite3.Connection, source_key: str) -> set[str]:
     # side would cost SAMEHGABRIEL the only classification column it has.
     if not details[1] and not depth_ar:
         present.discard("category_ar")
+        # The row reads the Arabic leaf from the same path-or-labels value
+        # (table_payload: _category_leaf(r[26] or r[24])), so the two are drawn
+        # together. Gated on the path alone, SAMEHGABRIEL's filled leaf column,
+        # 108 of 108 rows, went undrawn (#1828). The export reads the path alone
+        # and leaves those cells blank: #2107.
+        present.discard("category_leaf_ar")
     for level in range(1, CATEGORY_LEVELS + 1):
         if depth_ar < level or (level == 1 and depth_ar < 2):
             present.discard(f"category_l{level}_ar")
@@ -1081,9 +1188,11 @@ _EXPORT_SELECT: dict[str, str] = {
     "price_sale": "po.price_sale",
     "price_trade": "po.price_trade",
     "currency": "po.currency",
-    "availability": "po.availability",
+    # The Sheet carries the same mark as the table, in the column it already has:
+    # his ruling on #1841.
+    "availability": _SHOWN_AVAILABILITY,
     "tax_included": "po.tax_included",
-    "business_date": "po.business_date",
+    "price_changed_on": _PRICE_CHANGED_ON,
     "product_link": "sp.product_link",
     "country_code_alpha2": "so.country_code_alpha2",
     "last_confirmed_at": "ost.last_confirmed_at",
@@ -1095,6 +1204,9 @@ _EXPORT_SELECT: dict[str, str] = {
     "quantity_is_decimal": "so.quantity_is_decimal",
     "weight": "so.weight",
     "weight_unit": "so.weight_unit",
+    # ...and whether the shop sells a FRACTION of that weight (#1833).
+    "minimum_quantity": "so.minimum_quantity",
+    "quantity_increment": "so.quantity_increment",
     "brand": "sp.brand",
     "brand_ar": "sp.brand_ar",
     "category_path": "sp.category_path_ar",
@@ -1191,7 +1303,9 @@ EXPORT_COLUMNS: list[tuple[str, Callable[[dict, object], object]]] = [
     # the export is the record leaving the building.
     ("price_basis", lambda r, s: price_basis(r["unit_code"], r["weight"],
                                              r["weight_unit"],
-                                             r["quantity_is_decimal"])),
+                                             r["quantity_is_decimal"],
+                                             r["minimum_quantity"],
+                                             r["quantity_increment"])),
     ("price_before", lambda r, s: _or_blank(r["price_before"])),
     ("price_sale", lambda r, s: _or_blank(r["price_sale"])),
     ("price_trade", lambda r, s: _or_blank(r.get("price_trade"))),
@@ -1213,7 +1327,7 @@ EXPORT_COLUMNS: list[tuple[str, Callable[[dict, object], object]]] = [
     # price_changed_on is when the price last MOVED; last_confirmed_on is when
     # a completed run last saw it still true. They are different questions, and
     # publishing only the first made a confirmed price look stale.
-    ("price_changed_on", lambda r, s: r["business_date"] or ""),
+    ("price_changed_on", lambda r, s: r["price_changed_on"] or ""),
     ("last_confirmed_on", lambda r, s: (r["last_confirmed_at"] or "")[:10]),
     # The official body the source names for its figure, when it names one.
     ("official_source", lambda r, s: r["official_source"] or ""),
@@ -1264,6 +1378,22 @@ def _or_blank(value):
     return value if value is not None else ""
 
 
+def printed_axes(axes_en: str | None, axes_ar: str | None) -> dict[str, str]:
+    """A variant's axes as the export prints them: its English ones whenever it has
+    any, and its Arabic ones only when it has none.
+
+    English is the primary display language, so the English axis NAMES head the
+    columns when the source publishes them. Choose Columns asks this too
+    (`fields.promotable_axes`), so it offers only an axis name a tick can print. On
+    his warehouse, 64 Arabic names never could (#1828). 63 sit beside an English name
+    on every variant that carries them, as «المقاس» sits beside «Size». The 64th is
+    HEIDELBERG_EG's quantity tier «الكمية», which no English axis carries (#2125).
+    Seven of the 63 are MADAR names that a site filter of the same name prints as its
+    own column.
+    """
+    return option_axes_from(axes_en) or option_axes_from(axes_ar)
+
+
 def export_source_table(conn: sqlite3.Connection, source_key: str,
                         limit: int = 40_000) -> tuple[list[str], list[list]]:
     """Flat current-price table for one source (header + rows), ready to write to
@@ -1302,18 +1432,15 @@ def export_source_table(conn: sqlite3.Connection, source_key: str,
         # attribute describes the family, and letting it win would print the
         # family's thickness on every one of its variants.
         merged = dict(filters.get(row["source_product_id"], {}))
-        # The axes in the language the export is written in — English is the
-        # primary display language, so the English axis NAMES head the columns
-        # when the source publishes them, and the Arabic ones when it does not.
-        merged.update(option_axes_from(row["option_axes_en"])
-                      or option_axes_from(row["option_axes"]))
+        merged.update(printed_axes(row["option_axes_en"], row["option_axes"]))
         parsed.append(merged)
     return _with_axis_columns(list(EXPORT_HEADER), table, parsed,
                               _filter_groups(conn, source_key),
                               fields.promoted_attributes(conn, source_key))
 
 
-def _filter_values(conn: sqlite3.Connection, source_key: str) -> dict[int, dict[str, str]]:
+def _filter_values(conn: sqlite3.Connection, source_key: str,
+                   site_filters: bool = True) -> dict[int, dict[str, str]]:
     """source_product_id -> {the site's filter label: this product's value}.
 
     The owner: the site offers filters on its listing pages and he wants columns
@@ -1332,13 +1459,14 @@ def _filter_values(conn: sqlite3.Connection, source_key: str) -> dict[int, dict[
     attributes gets no such columns, and a product missing one of them gets
     an empty cell rather than a guess.
     """
+    by_the_site = "spa.is_site_filter = 1 OR " if site_filters else ""
     rows = conn.execute(
         "SELECT spa.source_product_id, "
         "       COALESCE(NULLIF(spa.attribute_label,''), spa.attribute_code), spa.raw_value "
         "FROM source_product_attribute spa "
         "JOIN source_product sp ON sp.source_product_id = spa.source_product_id "
         "JOIN source_site ss ON ss.source_id = sp.source_id "
-        "WHERE ss.source_key = ? AND (spa.is_site_filter = 1 OR spa.attribute_code IN "
+        f"WHERE ss.source_key = ? AND ({by_the_site}spa.attribute_code IN "
         "     (SELECT attribute_code FROM source_attribute_promotion "
         "       WHERE source_key = ?)) "
         "ORDER BY spa.source_product_id",
@@ -1350,8 +1478,10 @@ def _filter_values(conn: sqlite3.Connection, source_key: str) -> dict[int, dict[
     return found
 
 
-def _filter_groups(conn: sqlite3.Connection, source_key: str) -> dict[str, str]:
+def _filter_groups(conn: sqlite3.Connection, source_key: str,
+                   site_filters: bool = True) -> dict[str, str]:
     """Map each site-named table column to its stored detail group."""
+    by_the_site = "spa.is_site_filter = 1 OR " if site_filters else ""
     rows = conn.execute(
         "SELECT DISTINCT "
         "       COALESCE(NULLIF(spa.attribute_label,''), spa.attribute_code), "
@@ -1359,7 +1489,7 @@ def _filter_groups(conn: sqlite3.Connection, source_key: str) -> dict[str, str]:
         "FROM source_product_attribute spa "
         "JOIN source_product sp ON sp.source_product_id = spa.source_product_id "
         "JOIN source_site ss ON ss.source_id = sp.source_id "
-        "WHERE ss.source_key = ? AND (spa.is_site_filter = 1 OR spa.attribute_code IN "
+        f"WHERE ss.source_key = ? AND ({by_the_site}spa.attribute_code IN "
         "     (SELECT attribute_code FROM source_attribute_promotion "
         "       WHERE source_key = ?))",
         (source_key, source_key)).fetchall()
@@ -1654,7 +1784,7 @@ def price_extremes(conn: sqlite3.Connection, source_key: str, limit: int = 50) -
         "JOIN source_variant sv ON sv.source_variant_id = so.source_variant_id "
         "JOIN source_product sp ON sp.source_product_id = sv.source_product_id "
         "JOIN source_site ss ON ss.source_id = sp.source_id "
-        "WHERE ss.source_key = ? AND sv.status = 'active' "
+        "WHERE ss.source_key = ? AND sv.status = 'active' AND so.status = 'active' "
         f"AND po.currency = {current_currency} "
         "GROUP BY so.offer_id "
         "ORDER BY sp.product_name_ar, so.country_code_alpha2 LIMIT ?",
@@ -1717,7 +1847,8 @@ def offer_identity(conn: sqlite3.Connection, source_key: str,
         "       ss.source_key, sp.product_name, sv.variant, "
         # Appended LAST: the inspector prints the price too, so it needs the
         # same basis the table cell shows or the panel and the row disagree.
-        "       so.quantity_is_decimal, so.weight, so.weight_unit "
+        "       so.quantity_is_decimal, so.weight, so.weight_unit, "
+        "       so.minimum_quantity, so.quantity_increment "
         "FROM source_offer so "
         "JOIN source_variant sv ON sv.source_variant_id = so.source_variant_id "
         "JOIN source_product sp ON sp.source_product_id = sv.source_product_id "
@@ -1732,7 +1863,8 @@ def offer_identity(conn: sqlite3.Connection, source_key: str,
             "sku": row[2] or "",
             "country_code_alpha2": row[3] or "", "country": region_name(row[3]),
             "currency": row[4], "unit": price_unit(row[5], row[6]),
-            "price_basis": price_basis(row[5], row[12], row[13], row[11]),
+            "price_basis": price_basis(row[5], row[12], row[13], row[11],
+                                       row[14], row[15]),
             "product_link": row[7] or "", "source_key": row[8],
             "offer_id": offer_id}
 
@@ -1808,6 +1940,9 @@ def offer_card(conn: sqlite3.Connection, source_key: str,
         "offer": offer,
         "periods": pricehistory.timeline(conn, offer_id),
         "observations": offer_observations(conn, offer_id),
+        # The list above is bounded; this is how many there are, so the card can say so.
+        "observations_total": int(conn.execute(
+            "SELECT COUNT(*) FROM price_observation WHERE offer_id = ?", (offer_id,)).fetchone()[0]),
         "changes": changes_for_offer(conn, offer_id),
         "details": product_attributes(conn, offer_id),
     }
@@ -2089,8 +2224,8 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
     total = int(conn.execute(f"SELECT COUNT(*) {_LATEST_PER_OFFER}", (source_key,)).fetchone()[0])
     rows = conn.execute(
         "SELECT sp.product_name_ar, sv.variant_ar, sv.external_sku, po.price, "
-        "       po.price_before, po.price_sale, po.currency, po.availability, "
-        "       po.business_date, sp.product_link, sp.curation, so.country_code_alpha2, "
+        f"       po.price_before, po.price_sale, po.currency, {_SHOWN_AVAILABILITY}, "
+        f"       {_PRICE_CHANGED_ON}, sp.product_link, sp.curation, so.country_code_alpha2, "
         "       ost.last_confirmed_at, su.unit_code, so.basis_quantity, so.offer_id, "
         "       po.official_source_name, po.official_source_link, sp.brand, "
         # Every history statistic is scoped to the CURRENT observation's
@@ -2174,12 +2309,13 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                               .for_row(tax_included).as_dict())
         return tax_index[key]
 
-    shaped = [{# Indexed from the END, so appending another column later cannot
-               # silently shift these four onto the wrong values.
-               "display_method": r[-4] or "",
-               "minimum_quantity": "" if r[-3] is None else _plain(r[-3]),
-               "quantity_increment": "" if r[-2] is None else _plain(r[-2]),
-               "stock_quantity": "" if r[-1] is None else _plain(r[-1]),
+    shaped = [{# Explicit index, not r[-1]: a column appended after
+               # po.stock_quantity would silently steal the position, which
+               # #1904 demonstrated (the step printed as Minimum quantity).
+               "display_method": r[41] or "",
+               "minimum_quantity": "" if r[42] is None else _plain(r[42]),
+               "quantity_increment": "" if r[43] is None else _plain(r[43]),
+               "stock_quantity": "" if r[44] is None else _plain(r[44]),
                "product_name_ar": r[0], "variant_ar": r[1] or "", "variant": r[30] or "",
                # The variation's own page where there is one; the row's arrow
                # and the record panel both open the most specific address.
@@ -2195,8 +2331,8 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                # The price cell renders this when the Unit column is empty. It
                # is NOT a unit and must never fill that column: it is the
                # weight the shop publishes for the thing it is pricing, shown
-               # because the shop also says the quantity is divisible.
-               "price_basis": price_basis(r[13], r[39], r[40], r[38]),
+               # because the shop also sells fractions of it.
+               "price_basis": price_basis(r[13], r[39], r[40], r[38], r[42], r[43]),
                "official_source": r[16] or "",
                "official_source_link": r[17] or "",
                "brand": r[18] or "",
@@ -2272,13 +2408,18 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
     # The owner asked for the main table to hold everything, and a column
     # that exists in the file and not on the screen is the same split he
     # keeps having to work around.
-    pivoted = _filter_values(conn, source_key)
+    #
+    # THE SITE'S FACETS ARE NO LONGER IN THIS LIST (#1835). They were columns because a
+    # shop publishes a facet list, which gave MADAR 23 columns no other table has, on as
+    # few as one row in 4,740. They stay in the card's Specifications and in the export,
+    # and Choose Columns promotes any of them back.
+    pivoted = _filter_values(conn, source_key, site_filters=False)
     extra: list[str] = []
     for row in shaped:
         for label in pivoted.get(row.get("source_product_id") or -1, {}):
             if label not in extra and label not in labels:
                 extra.append(label)
-    extra = _group_sorted(extra, _filter_groups(conn, source_key))
+    extra = _group_sorted(extra, _filter_groups(conn, source_key, site_filters=False))
     for row in shaped:
         values = pivoted.get(row.pop("source_product_id", None) or -1, {})
         for label in extra:
@@ -2347,13 +2488,20 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
         # are not lost: the record panel lists them under Details, so hiding a
         # column is "move it to the details" and showing it is "move it back"
         # — the owner's ask, using the mechanism that already exists.
-        "moved_to_details": [{"key": key, "label": label}
+        "moved_to_details": [{"key": key, "label": label,
+                              "section": fields.COLUMNS_ON_THE_CARD.get(key, "")}
                              for key, label in BROWSE_COLUMNS
                              # The link is an icon, not a fact that can live
                              # in the details panel, so "move it to details" was
                              # never a real offer for it.
                              if key in present and key in hidden
                              and key != "product_link"],
+        # A DETAIL HE PROMOTED AND THEN HID is still a column of this table, so Choose
+        # Columns lists it under «In the details», where showing it brings it back. It is
+        # not in `moved_to_details`: the record already shows it as a detail in its own
+        # group, and a line on the card would print the one fact twice (#1828).
+        "hidden_promoted": [{"key": label, "label": label}
+                            for label in extra if label in hidden],
     }
 
 
@@ -2457,13 +2605,14 @@ COLUMN_NOTES: dict[str, str] = {
     "unit": "What one price BUYS: a litre, a 50 kg bag, a 100 m roll. "
             "Empty when the source states no unit — never guessed.",
     "price_basis": "The WEIGHT a price is quoted against, where the source "
-                   "prices by weight and names no unit: madar's rebar is "
-                   "4,830 per 1,000 kg, and per bar it would be nonsense. "
-                   "Both numbers are the shop's — its published weight and "
-                   "its own word for the unit of that weight. Empty wherever "
-                   "the Unit column is filled, and wherever the source does "
-                   "not say its quantity is divisible.",
-    "availability": "In stock or out, as the source states it.",
+                   "names no unit and sells a fraction of that weight: 4,830 "
+                   "per 1,000 kg, which per bar would be nonsense. Both numbers "
+                   "are the shop's — its published weight and its own word for "
+                   "the unit of that weight. Empty wherever the Unit column is "
+                   "filled, and wherever the source's minimum and step are whole "
+                   "numbers, because then the weight is one piece's own mass.",
+    "availability": "In stock or out, as the source states it, or no longer listed where "
+                    "a complete crawl did not find the product.",
     "tax": "Whether THIS figure includes tax, and at what rate.",
     "tax_included": "The same fact as yes/no, for a spreadsheet.",
     "tax_evidence": "How well the tax position is known: stated, implied, unknown.",
@@ -2721,6 +2870,9 @@ TABLE_GROUPS: list[tuple[str, str, list[tuple[str, str]]]] = [
          ("selling_unit", "The units prices are quoted in — litre, kg, metre, piece."),
          ("currency_rate", "Rates the sources themselves imply, used only to RANK many "
                            "currencies in one column, never to convert a stored price."),
+         ("exchange_rate", "Exchange rates a central bank published, as it published "
+                           "them: buy, sell, mid, official or a peg, one row per reading, "
+                           "never changed; a revised rate is a new row."),
          ("tax_rule", "What each source says about tax: the rate, the sentence it was read "
                       "from, and the link to it."),
      ]),
@@ -2811,15 +2963,18 @@ _TABLE_BY_ALIAS = {
 }
 
 _COMPUTED_FROM: dict[str, str] = {
+    "availability": "price_observation.availability, or no_longer_listed by source_product.status",
     "category": "source_product.category_path",
     "category_ar": "source_product.category_path_ar",
     "variant": "source_variant.variant",
     "unit": "selling_unit + source_offer.basis_quantity",
     "price_basis": ("source_offer.weight + weight_unit, shown only where "
-                    "quantity_is_decimal and no selling_unit"),
+                    "quantity_is_decimal, a fractional minimum_quantity or "
+                    "quantity_increment, and no selling_unit"),
     "discount": "computed: price_observation.price_before − price",
     "discount_pct": "computed: the same two prices, as a percentage",
     "price_usd": "computed: price_observation × currency_rate",
+    "price_changed_on": "computed: price_observation, the first day of the price shown",
     "price_previous": "computed: price_observation, the last differing price",
     "price_change": "computed: this price against the previous one",
     "price_min": "computed: price_observation, lowest for this offer",

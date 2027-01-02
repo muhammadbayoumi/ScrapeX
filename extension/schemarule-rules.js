@@ -278,15 +278,15 @@ export function checkEntityRoles(entityKey, rows, definition) {
       }
     }
   }
-  if (type === "COST" && missing("PRICE")) {
+  if (type === "PRICE_LIST" && missing("PRICE")) {
     found.push(finding("Warning", "SEMANTIC_ROLE", ERROR_CODE.mandatoryUnmapped,
-      `${entityKey} is a COST table with no PRICE column, so nothing that reads `
+      `${entityKey} is a price list with no PRICE column, so nothing that reads `
       + "a price will find one here."));
   }
-  if (type === "LIBRARY") {
+  if (type === "DOCUMENT_LIBRARY") {
     if (missing("MENU_KEY") && !rows.some((r) => flag(r, "IS_PK"))) {
       found.push(finding("Error", "SEMANTIC_ROLE", ERROR_CODE.mandatoryUnmapped,
-        "A LIBRARY table needs either a MENU_KEY column or a primary key. "
+        "A document library needs either a MENU_KEY column or a primary key. "
         + "Without one its menu cannot identify a row."));
     }
     if (missing("MENU_URL") && missing("MENU_DRIVE_URL")) {
@@ -310,7 +310,7 @@ export function checkEntityRoles(entityKey, rows, definition) {
   // renders as "No documents available" rather than as an error.
   if (roles.includes("EXPORT_GROUP") === false
       && rows.some((r) => text(r, "SEMANTIC_ROLE").toUpperCase()
-        .startsWith("MENU_")) && type === "LIBRARY") {
+        .startsWith("MENU_")) && type === "DOCUMENT_LIBRARY") {
     found.push(finding("Info", "SEMANTIC_ROLE", ERROR_CODE.mandatoryUnmapped,
       "No EXPORT_GROUP column. An export-tree menu built from this table shows "
       + "\"No documents available\" instead of saying what is wrong."));

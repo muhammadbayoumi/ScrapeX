@@ -9,7 +9,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  SCOPES, accountFor, authUrl, authorize, readRedirect, WEB_CLIENT_ID,
+  SCOPES, accountFor, authUrl, authorize, getToken, readRedirect, readTokenResult,
+  WEB_CLIENT_ID,
 } from "../identity.js";
 
 const DRIVE = "https://www.googleapis.com/auth/drive.file";
@@ -122,6 +123,39 @@ test("a wrong OAuth client is named as the thing trying again cannot fix", () =>
   }
 });
 
+test("a refusal reads the same here as it does through getAuthToken", () => {
+  // One vocabulary for both readers (#1544), for a refusal as for a partial grant:
+  // Chrome's "The user did not approve access." covers a closed window and a refusal
+  // alike, whichever reader meets it (#2015's merge gate).
+  const refusal = { message: "The user did not approve access." };
+  const here = readRedirect(undefined, refusal);
+  const throughChrome = readTokenResult(undefined, refusal);
+  assert.equal(here.state, "declined");
+  assert.equal(here.title, throughChrome.title);
+  assert.equal(here.detail, throughChrome.detail);
+});
+
+test("a failure reads the same here as through getAuthToken, and as when Chrome throws",
+     async () => {
+  // One reading of a failed check, wherever Chrome reported it: one title, then
+  // Chrome's words or that it said nothing. A reader with its own words drew the
+  // title twice in one slot and none in another (#2015's merge gate).
+  for (const message of ["The user turned off browser signin", ""]) {
+    const throughChrome = readTokenResult(undefined, { message });
+    const here = readRedirect(undefined, { message });
+    const thrown = await getToken({
+      interactive: true, runtime: RUNTIME, timeoutMs: 1000,
+      identity: { getAuthToken() { throw new Error(message); } },
+    });
+    assert.equal(throughChrome.state, "failed", message);
+    for (const answer of [here, thrown]) {
+      assert.equal(answer.state, "failed", message);
+      assert.equal(answer.title, throughChrome.title, message);
+      assert.equal(answer.detail, throughChrome.detail, message);
+    }
+  }
+});
+
 test("a partial grant reads the same here as it does through getAuthToken", () => {
   // The unticked Drive checkbox is ONE behaviour. Two names for it, depending
   // on which flow happened to meet it, is how a product ends up explaining the
@@ -131,7 +165,10 @@ test("a partial grant reads the same here as it does through getAuthToken", () =
     `${REDIRECT}#access_token=ya29.TOKEN&scope=${encodeURIComponent(without.join(" "))}`);
   assert.equal(answer.state, "partial");
   assert.deepEqual(answer.missing, [DRIVE]);
-  assert.match(answer.detail, /backups to Drive will fail/);
+  // One vocabulary for both readers (#1544): the same title and the same words.
+  const throughChrome = readTokenResult("tok", null, without);
+  assert.equal(answer.title, throughChrome.title);
+  assert.equal(answer.detail, throughChrome.detail);
   assert.equal(answer.token, "ya29.TOKEN", "the token still works for what WAS granted");
 });
 

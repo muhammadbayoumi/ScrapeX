@@ -148,14 +148,21 @@ def test_dataset_context_survives_tab_switches(client):
 
 # ---- content, not just status codes -----------------------------------------
 
-def test_the_data_page_states_when_each_source_was_last_crawled(client):
+def test_the_data_page_states_when_each_source_was_last_crawled(client, db_path):
     """The freshness of the data is the first thing anyone asks, and the source
     cards were missing it. A READ-OUT on the web Data page — never a control."""
     body = client.get("/data").text
     assert "Last crawled" in body
     assert "rows seen" in body or "requests" in body
-    # The date is the run's, stated to the minute, not a bare "recently".
-    assert "2026-" in body
+    # Ingest stamps the run when it starts, independently of the payload's date.
+    conn = dbmod.connect(db_path)
+    try:
+        started_at = conn.execute(
+            "SELECT started_at FROM crawl_run WHERE status = 'success' "
+            "ORDER BY run_id DESC LIMIT 1").fetchone()[0]
+    finally:
+        conn.close()
+    assert f'Last crawled <time data-utc="{started_at}"' in body
 
 
 def test_the_data_freshness_readout_is_not_a_control(client):
@@ -265,10 +272,17 @@ def test_source_identity_is_shared_across_every_source_listing(client, path):
 
 @pytest.mark.parametrize("path", ["/changes", "/history", "/review"])
 def test_source_scoped_pages_use_the_stacked_source_filter(client, path):
+    import re
+
     body = client.get(path, params={"source_key": SOURCE}).text
     assert 'class="source-filter-menu"' in body
     assert '<select name="source_key"' not in body
-    assert "elsewedyshop.com" in body
+    # THE TRIGGER'S OWN DOMAIN, COMPARED WHOLE. The popover lists every source, so looking
+    # for the domain anywhere in the page passes when the trigger has lost the chosen one,
+    # and code scanning reads `"<domain>" in body` as a URL check (#1935).
+    trigger = body.split('class="source-filter-current"', 1)[1].split("</summary>", 1)[0]
+    assert re.findall(r'class="source-identity-domain"[^>]*>([^<]*)<', trigger) == [
+        "elsewedyshop.com"]
 
 
 def test_source_filter_stays_above_sticky_table_headers():

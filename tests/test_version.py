@@ -432,17 +432,16 @@ def test_the_changelog_is_generated_and_not_stale():
 def test_the_changelog_cites_no_path_that_has_moved():
     """A repository path baked into the renderer's prose, re-emitted on every export.
 
-    `tests/test_the_documents_cite_what_they_claim.py` deliberately watches four
-    documents — the two live ones and the two skills — so code that WRITES a
-    document is outside it. And the staleness test above pins whatever the
+    `tests/test_the_documents_cite_what_they_claim.py` deliberately watches the
+    documents its `DOCUMENTS` names, so code that WRITES a document is outside it. And the staleness test above pins whatever the
     renderer emits byte-for-byte, so a moved path is not merely uncaught: it is
     enforced, and correcting the committed file alone fails the build.
     """
     from scrapex import cli
 
     # BY SUFFIX, NOT BY A LIST OF DIRECTORIES, which is how this repository
-    # already recognises a cited path -- `tests/test_the_documents_cite_what_they
-    # _claim.py:115`. An allow-list of top-level names approves in silence
+    # already recognises a cited path -- `CITATION` in `tests/test_the_documents_
+    # cite_what_they_claim.py`. An allow-list of top-level names approves in silence
     # everything outside it, and there are fifteen top-level directories here.
     # The lookbehind stops a match starting inside a longer path; a glob
     # (`extension/tests/*.test.mjs`) cannot match because `*` is outside the
@@ -564,9 +563,19 @@ def test_an_engine_release_does_not_raise_the_floor_under_the_published_extensio
     # NEEDS and not about which engine is reading it. Tagging engine-v0.4.0
     # changes VERSION and nothing here.
     assert all(s != "" for s in panel_sinces)
-    assert MINIMUM_EXTENSION_VERSION == "0.3.9", (
+    assert MINIMUM_EXTENSION_VERSION == "0.3.19", (
         "the floor moved without a capability being added; if that was "
         "deliberate, the published extension must be republished first")
+    # MOVED FROM 0.3.17 with `diesel_sheet` (#2198, design #2204): the Console's diesel
+    # sheet card and its daily alarm. The Chrome Web Store build must be republished at
+    # 0.3.19 first.
+    # MOVED FROM 0.3.16 with `exchange_rate_sheet` (#2185, design #2186): the Finance page's
+    # exchange-rate sheet card and its hourly alarm, which add the `alarms` permission. The
+    # Chrome Web Store build must be republished at 0.3.17 first.
+    # MOVED FROM 0.3.9 with `tender_control` (#1701, milestone 51 part 3b-2b): POST
+    # /api/jobs answers a run that would read a tender source whole with 409 and
+    # `question: "cost"`, which a 0.3.15 panel shows as a bare refusal and then erases
+    # (#1332). The Chrome Web Store build must be republished at 0.3.16 first.
     # MOVED FROM 0.3.8 with `schedule_active_switch` (#1596, D1 option 2): the Active
     # switch lives on the Schedules row and the source editor no longer saves `active`,
     # which a 0.3.8 panel still does. The Chrome Web Store build must be republished at

@@ -187,6 +187,11 @@ def one_url_per_product(urls: list[str]) -> list[str]:
 
 
 class SallaConnector:
+    # True once fetch has read every sitemap and accounted for every page they list
+    # (jsonld.WalkTally.census_proven). A page that gave no row is named by the /p{id}
+    # in its URL. Read by capture, which marks what the walk did not find (#1841).
+    census_proven = False
+
     connector_id = "salla-html"
 
     def __init__(self, fetcher: HttpFetcher) -> None:
@@ -211,7 +216,7 @@ class SallaConnector:
         # it is the SAME response, which the previous view simply discarded.
         for url, token, html, node in walk_product_pages(
                 self._fetcher, self._product_urls(f"{base}/ar/sitemap.xml", tally),
-                self.skip_tokens, safe_token, tally):
+                self.skip_tokens, safe_token, tally, named_by_url=_product_key):
             # ONE TABLE PER PRODUCT, journaled as fetched. This connector used
             # to accumulate every row and yield a single table at the END, so a
             # crawl interrupted at hour five had written nothing at all — not
@@ -222,6 +227,7 @@ class SallaConnector:
             row = product_row(builder, node, url, source, vat, _salla_id(url, node))
             if row is None:
                 tally.priceless += 1
+                tally.not_landed(_salla_id(url, node))
             else:
                 yield ScrapedTable(source.source_key, PRODUCT_PRICES.kind, base,
                                    builder.header, [row], page_token=token)
@@ -261,6 +267,8 @@ class SallaConnector:
         # would look clean while the catalogue lost two thirds of its images.
         # A defect, not a note, because only a defect is counted as an error.
         defects = tally.picture_route_defects()
+        self.census_proven = tally.census_proven()
+        # Every refusal is counted in a note too, so it always rides this summary.
         if notes or defects:
             # A summary carrying only the counts, deliberately UNTOKENIZED: the
             # counts describe this attempt, and capture.clear_untokenized drops
@@ -268,7 +276,8 @@ class SallaConnector:
             # inheriting numbers from the attempt before it.
             yield ScrapedTable(source.source_key, PRODUCT_PRICES.kind, base,
                                RowBuilder(PRODUCT_PRICES).header, [],
-                               warnings=notes, defects=defects)
+                               warnings=notes, defects=defects,
+                               refused_products=tally.refused)
 
     def _product_urls(self, sitemap_url: str, tally: WalkTally) -> list[str]:
         """Salla's two rules: /p{id} marks a product, and one URL per product id

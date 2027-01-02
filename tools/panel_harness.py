@@ -139,15 +139,16 @@ def stub(backend: str = DEFAULT_BACKEND, *, engine_up=True, sources=None, jobs=N
          fail_routes=(), storage=None, logs=None, extension_version=None,
          copy_check=None, copy_check_echoes=True, bundles=None, adopt=None,
          engine_version=None, version_reporting=True, omit_capabilities=(),
-         timezone=None, schedules=None, rates_status=None,
+         timezone=None, schedules=None, rates_status=None, rate_sheet=None, local=None,
          protocol_version=None, engine_manifest=None,
-         signed_in=None, signin_error=None, signin_delay_ms=0,
+         signed_in=None, signin_error=None, signin_delay_ms=0, granted_scopes=None,
          signin_never_returns=False, route_delays=None, blackhole_routes=(),
          native_mode="absent", google_account_mode="ok",
          remembered_accounts=None, drive=None,
          silent_for=None, revoke_status=200,
          worker_alive=True, engine_build=None, engine_sqlite=None, engine_python=None,
-         bundle=None, bundle_light_route=True, ui=None, schema_lag=None) -> str:
+         bundle=None, bundle_light_route=True, ui=None, schema_lag=None,
+         update_report=None) -> str:
     """A chrome.* shim plus a fetch() interceptor.
 
     Any state can be rendered deterministically, including ones a live engine
@@ -164,6 +165,10 @@ def stub(backend: str = DEFAULT_BACKEND, *, engine_up=True, sources=None, jobs=N
     /api/version is answered by the REAL scrapex.version.version_report, never
     by a hand-written fixture: a stub ledger would let the panel be tested
     against a compatibility rule the engine does not have.
+
+    `granted_scopes` is the second argument Chrome's getAuthToken callback carries:
+    None leaves it undefined, as an old Chrome does; a list is a grant, and a list
+    without drive.file is the partial grant #858 is about, which no test could reach.
 
     `signed_in` is the account chrome.identity hands back — None for the
     machine nobody has signed in on, which is every machine before M1c and the
@@ -313,6 +318,22 @@ def stub(backend: str = DEFAULT_BACKEND, *, engine_up=True, sources=None, jobs=N
                  "bytes": 655360000,
                  "modified_at": "2026-09-06T02:15:00Z"},
             ] if bundles is None else bundles},
+        # The exchange-rate sheet's route (#2185): two banks' rows, none written yet.
+        "/api/exchange-rates/sheet": rate_sheet if rate_sheet is not None else {
+            "title": "mbi-lab Exchange Rates",
+            "header": ["RATE_KEY", "RATE_DATE", "FROM_CCY", "TO_CCY", "RATE", "RATE_TYPE",
+                       "SOURCE", "NOTE"],
+            "history_tab": "T_EXCHANGE_RATES", "latest_tab": "T_EXCHANGE_RATES_LATEST",
+            "latest": [
+                ["2026-12-17|USD|KWD|OFFICIAL", "2026-12-17", "USD", "KWD", "0.3102",
+                 "OFFICIAL", "Central Bank of Kuwait", ""],
+                ["2026-12-17|USD|EGP|BUY", "2026-12-17", "USD", "EGP", "54.1500", "BUY",
+                 "Central Bank of Egypt", ""],
+            ],
+            "history": [], "last_id": 0, "more": False, "pending": 538,
+            "summary": {"keys": 538, "rows": 540, "banks": 10,
+                        "first_date": "2026-12-16", "last_date": "2026-12-17"},
+        },
         "/api/rates/google-finance": rates_status if rates_status is not None else {
             "automatic": True,
             "refresh_hours": 6,
@@ -362,6 +383,11 @@ def stub(backend: str = DEFAULT_BACKEND, *, engine_up=True, sources=None, jobs=N
             report = dict(report, capabilities=[
                 c for c in report["capabilities"] if c["key"] not in omit_capabilities])
         routes["/api/version"] = report
+    if update_report is not None:
+        # GET /api/update, the engine's own answer about its update
+        # (scrapex/webui/update_api.py). None keeps the default: no route, a 404,
+        # which the panel reads as an engine that cannot answer the question.
+        routes["/api/update"] = update_report
     if ui is not None:
         # /api/ui, the shared UI contract the panel adopts in its deferred phase.
         # None keeps the default every other test runs on: no route, a 404, and the
@@ -420,6 +446,8 @@ def stub(backend: str = DEFAULT_BACKEND, *, engine_up=True, sources=None, jobs=N
     local_seed = {"backend": backend}
     if remembered_accounts is not None:
         local_seed["scrapex-accounts-v1"] = remembered_accounts
+    # Anything else chrome.storage.local holds when the panel opens, by key.
+    local_seed.update(local or {})
     local_seed = json.dumps(local_seed)
     return f"""
 if (typeof AbortSignal !== 'undefined' && !AbortSignal.timeout) {{
@@ -433,14 +461,43 @@ window.chrome = {{
   // getManifest is the extension's only honest answer to "which version of ME
   // is running", so the panel reads it and the harness has to provide it.
   runtime: {{ getURL: p => p, lastError: null,
+              // The diesel card's messages to the service worker (#2204), kept for a test
+              // to read; no worker runs here, so none is answered unless a test answers it.
+              sendMessage: (message) => {{
+                (window.__runtimeMessages = window.__runtimeMessages || []).push(message);
+                return window.__answerRuntime ? window.__answerRuntime(message)
+                                              : new Promise(() => {{}});
+              }},
               getManifest: () => ({{version: {extension_version!r}}}),
               sendNativeMessage: (_host, message, callback) => {{
                 window.__nativeCalls.push(message.command);
                 if (NATIVE_MODE === "nonresponsive") return;
-                if (NATIVE_MODE === "absent") {{
-                  chrome.runtime.lastError = {{message: "Specified native messaging host not found."}};
+                // THE FAILURES CHROME HAS WORDS FOR, as `nativeFailure` in
+                // extension/transport.js classifies them: no host registered, a
+                // host that does not list this extension, and a host that died.
+                const refusal = {{
+                  absent: "Specified native messaging host not found.",
+                  forbidden: "Access to the specified native messaging host is forbidden.",
+                  crashed: "Native host has exited.",
+                }}[NATIVE_MODE];
+                if (refusal) {{
+                  chrome.runtime.lastError = {{message: refusal}};
                   callback(undefined);
                   chrome.runtime.lastError = null;
+                  return;
+                }}
+                // A HOST FROM BEFORE PING refuses it as an unknown command, as
+                // `scrapex/native.py` refuses any command it does not know.
+                if (NATIVE_MODE === "refuses" && message.command === "PING") {{
+                  callback({{ok: false, error: "unknown_command",
+                            detail: "unknown command 'PING'"}});
+                  return;
+                }}
+                // PING ANSWERS AS `scrapex/native.py` DOES: the app, the version of
+                // the engine this host launches, and the protocol.
+                if (message.command === "PING") {{
+                  callback({{ok: true, app: "scrapex", app_version: NATIVE_APP_VERSION,
+                            protocol_version: {PROTOCOL_VERSION}}});
                   return;
                 }}
                 callback({{ok: true, installed: false}});
@@ -458,7 +515,17 @@ window.chrome = {{
         if (typeof keys === "string") return keys in held ? {{[keys]: held[keys]}} : {{}};
         return {{...held}};
       }},
-      set: async (patch) => {{ Object.assign(held, patch); }},
+      // A SET IS TOLD TO chrome.storage.onChanged, as Chrome tells it: the old and
+      // new value of each key, in a later task. The diesel card follows the worker
+      // this way (#2207); without it that listener never ran in any rendered test.
+      set: async (patch) => {{
+        const changes = {{}};
+        for (const [key, value] of Object.entries(patch)) {{
+          changes[key] = {{oldValue: held[key], newValue: value}};
+        }}
+        Object.assign(held, patch);
+        window.__sx_storage_changed(changes, "local");
+      }},
       // A store you cannot delete from is not the one the panel talks to.
       // "Create a spreadsheet" clears the chosen export target through here, so
       // a stub without `remove` turns a working button into a TypeError that
@@ -482,6 +549,12 @@ window.chrome = {{
         for (const key of (typeof keys === "string" ? [keys] : keys)) delete kept[key];
       }},
     }};
+  }})(),
+  onChanged: (() => {{
+    const listeners = [];
+    window.__sx_storage_changed = (changes, area) => setTimeout(
+      () => {{ for (const listener of listeners) listener(changes, area); }}, 0);
+    return {{addListener: (listener) => {{ listeners.push(listener); }}}};
   }})() }},
   // chrome.identity reports failure by leaving the token undefined and setting
   // runtime.lastError, so the shim must be able to do BOTH — a stub that only
@@ -489,20 +562,21 @@ window.chrome = {{
   identity: {{
     getAuthToken: (opts, cb) => {{
       if (SIGNIN_NEVER_RETURNS) return;
-      if (SIGNIN_ERROR) {{ chrome.runtime.lastError = {{message: SIGNIN_ERROR}};
-                           cb(undefined);
-                           chrome.runtime.lastError = null; return; }}
       // The delay is about WHEN Chrome answers, not WHAT it answers, so it
-      // wraps both outcomes. It used to sit below the signed-out branch, which
+      // wraps every outcome. It used to sit below the signed-out branch, which
       // returned first -- so `signin_delay_ms` did nothing for a signed-out
       // panel and the waiting state was unobservable in the one case a test
-      // wanted to see it.
+      // wanted to see it. The error branch sat above it too, so a refusal that
+      // arrives after the opening check's deadline could not be drawn (#2005).
       const answer = () => {{
+        if (SIGNIN_ERROR) {{ chrome.runtime.lastError = {{message: SIGNIN_ERROR}};
+                             cb(undefined);
+                             chrome.runtime.lastError = null; return; }}
         if (!SIGNED_IN) {{ chrome.runtime.lastError =
                              {{message: "The user did not approve access."}};
                            cb(undefined);
                            chrome.runtime.lastError = null; return; }}
-        cb("stub-token");
+        cb("stub-token", GRANTED_SCOPES === null ? undefined : GRANTED_SCOPES);
       }};
       if (SIGNIN_DELAY_MS) {{ setTimeout(answer, SIGNIN_DELAY_MS); return; }}
       answer();
@@ -565,6 +639,7 @@ window.__sx_grant_again = (account) => {{ SIGNED_IN = account; }};
 let SIGNED_IN = {json.dumps(signed_in)};
 const SIGNIN_ERROR = {json.dumps(signin_error)};
 const SIGNIN_DELAY_MS = {json.dumps(signin_delay_ms)};
+const GRANTED_SCOPES = {json.dumps(granted_scopes)};
 const SIGNIN_NEVER_RETURNS = {str(signin_never_returns).lower()};
 // `null` means Google answers a silent mint for ANY account, which is the
 // ordinary case. A list names the ones with a live session, so a test can say
@@ -572,6 +647,8 @@ const SIGNIN_NEVER_RETURNS = {str(signin_never_returns).lower()};
 const SILENT_FOR = {json.dumps(silent_for)};
 const REVOKE_STATUS = {json.dumps(revoke_status)};
 const NATIVE_MODE = {json.dumps(native_mode)};
+// The version PING reports: the engine the host would launch, which is the stub's own.
+const NATIVE_APP_VERSION = {json.dumps(engine_version)};
 const GOOGLE_ACCOUNT_MODE = {json.dumps(google_account_mode)};
 const DRIVE = {json.dumps(drive)};
 // THE BUNDLE ROUTES, so a whole backup can be driven end to end.
@@ -750,6 +827,9 @@ window.fetch = async (url, options = {{}}) => {{
     if (!ENGINE_MANIFEST) {{
       return {{ ok: false, status: 404, json: async () => null }};
     }}
+    // "offline" is the release page not answering at all, which the panel reads as
+    // `offline` (extension/releases.js, `latestEngineRelease`).
+    if (ENGINE_MANIFEST === "offline") throw new TypeError("Failed to fetch");
     return {{ ok: true, status: 200, json: async () => ENGINE_MANIFEST }};
   }}
   if (!ENGINE_UP) throw new Error("engine down");
@@ -1077,6 +1157,10 @@ def build_page(tmp: Path, stub_js: str, name: str = "panel.html") -> Path:
     backend_js = flatten(backend_js)
     drive_js = flatten((EXT / "drive.js").read_text(encoding="utf-8"))
     sheets_js = flatten((EXT / "sheets.js").read_text(encoding="utf-8"))
+    # The exchange-rate sheet card's writer and status (#2185), after sheets.js it calls.
+    ratesheet_js = flatten((EXT / "ratesheet.js").read_text(encoding="utf-8"))
+    # The diesel sheet card's words and link checks (#2198), after ratesheet.js it calls.
+    dieselsheet_js = flatten((EXT / "dieselsheet.js").read_text(encoding="utf-8"))
     bundleview_js = flatten((EXT / "bundleview.js").read_text(encoding="utf-8"))
     # jobsview.js arrived on 2026-09-09 with the Jobs page, and its absence cost a
     # debugging round exactly as the comment above predicts: `rowsFrom is not defined`,
@@ -1120,7 +1204,7 @@ def build_page(tmp: Path, stub_js: str, name: str = "panel.html") -> Path:
         # would run init() twice and double-bind every listener — a click would
         # then toggle twice and appear to do nothing at all.
         f"<script>{startup_js}\n{transport_js}\n{version_js}\n{releases_js}\n{identity_js}\n"
-        f"{accounts_js}\n{drive_js}\n{sheets_js}\n{bundleview_js}\n"
+        f"{accounts_js}\n{drive_js}\n{sheets_js}\n{ratesheet_js}\n{dieselsheet_js}\n{bundleview_js}\n"
         f"{engine_js}\n{backend_js}\n{jobsview_js}\n{app_js}</script></body></html>",
         encoding="utf-8")
     return page

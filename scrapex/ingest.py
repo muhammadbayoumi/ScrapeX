@@ -7,6 +7,7 @@ silent (Q3); a whole source never dies on one bad row.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -49,6 +50,10 @@ class IngestResult:
     # product_id -> the external variant ids THIS run published, for the
     # stand-in retirement sweep. Run bookkeeping, not result contract.
     _seen_variant_ids: dict = field(default_factory=dict, repr=False)
+    # How many offers this run brought back or left without a unit, for the job's
+    # log. Run bookkeeping too.
+    _offers_back: int = field(default=0, repr=False)
+    _units_lost: int = field(default=0, repr=False)
     skipped_ignored: int = 0     # rows under an owner-ignored product
     rejected_out_of_scope: int = 0
     # Two kinds of trouble, kept apart because they mean different things:
@@ -272,9 +277,14 @@ def _get_product(conn, source_id: int, r: dict, run_id: int | None = None,
     this, a product renamed at the source kept its first-seen name forever —
     the change was neither stored as history nor reflected in current state.
     """
+    # Every stored column of TRACKED_PRODUCT_FIELDS, or the diff below compares the
+    # incoming value with '' and records a change that never happened on every crawl.
+    # parent_sku was missing (#1902): migration 0028 counts what that wrote on his warehouse.
+    # tests/test_a_parent_sku_change_that_never_happened_is_not_kept.py holds this
+    # list to the tuple.
     row = conn.execute(
         "SELECT source_product_id, curation, product_name_ar, product_link, brand, brand_ar, "
-        "       external_sku, status, category_path_ar, category_external_id, "
+        "       external_sku, parent_sku, status, category_path_ar, category_external_id, "
         "       product_name, product_name_lang, category_path, display_method "
         "FROM source_product WHERE source_id = ? AND external_product_id = ?",
         (source_id, r["external_product_id"]),
@@ -724,11 +734,25 @@ def _retire_replaced_readings(conn, variant_id: int, offer_id: int) -> None:
         (variant_id, offer_id, offer_id))
 
 
-def _get_offer_id(conn, variant_id: int, r: dict) -> int:
+def _bring_back(conn, offer_id: int, result: IngestResult | None) -> None:
+    """A RETIRED OFFER THE SHOP STATES AGAIN IS CURRENT AGAIN, as its product and
+    variant already are when re-seen. Without this the crawl of 2026-10-25 landed
+    six MADAR prices on offers his table hides, and it kept the sibling's figure
+    from September."""
+    back = conn.execute("UPDATE source_offer SET status = 'active' "
+                        "WHERE offer_id = ? AND status = 'superseded'", (offer_id,)).rowcount
+    if result is not None:
+        result._offers_back += back
+
+
+def _get_offer_id(conn, variant_id: int, r: dict, result: IngestResult | None = None) -> int:
     vat = 1 if r["tax_included"] == "1" else 0
     unit_id = _get_unit_id(conn, canonical_unit(r.get("unit", ""), r.get("currency", "")))
     basis = _basis_quantity(r.get("basis_quantity", ""))
     quantity = _quantity_facts(r)
+    # Only a commodity row states one, through its adapter; every other row is retail,
+    # the column's own default, so nothing that exists changes offer.
+    segment = r.get("customer_segment") or "retail"
     # The unit is part of what an offer IS: 15 per litre and 15 per gallon are
     # different offers, not one offer that changed price. The lookup used to pin
     # selling_unit_id IS NULL, which made every offer unit-less by construction
@@ -736,11 +760,16 @@ def _get_offer_id(conn, variant_id: int, r: dict) -> int:
     found = _find_id(
         conn,
         "SELECT offer_id FROM source_offer WHERE source_variant_id = ? AND branch_id IS NULL "
-        "AND country_code_alpha2 = ? AND customer_segment = 'retail' "
+        "AND country_code_alpha2 = ? AND customer_segment = ? "
         "AND COALESCE(selling_unit_id,0) = ? AND basis_quantity = ?",
-        (variant_id, r["country_code_alpha2"], unit_id or 0, basis),
+        (variant_id, r["country_code_alpha2"], segment, unit_id or 0, basis),
     )
+    # A row the source dates in the past says nothing about today (the REPORTED
+    # path below), so it neither revives an offer nor takes a unit away.
+    states_today = r.get("provenance") != "reported"
     if found is not None:
+        if states_today:
+            _bring_back(conn, found, result)
         if unit_id:
             _apply_unit_facts(conn, found, r)
             _retire_replaced_readings(conn, variant_id, found)
@@ -754,13 +783,20 @@ def _get_offer_id(conn, variant_id: int, r: dict) -> int:
     # had a unit adopts the one this run states — same offer, better described,
     # and the Unit column fills in where it was blank. Only a move BETWEEN two
     # stated units mints a new offer, which is what "15 per litre and 15 per
-    # gallon are different offers" actually means.
+    # gallon are different offers" actually means (and a unit-less row that cannot
+    # say which of two stated units it continues, below).
+    #
+    # THE LIVE OFFER FIRST, THEN A RETIRED ONE, WHICH COMES BACK. The sweep at the
+    # end of a run can retire a unit-less offer, and a later row stating a unit is
+    # still that series: left retired, its price would land where his table cannot
+    # show it (#1874).
     if unit_id:
         unstated = _find_id(
             conn,
             "SELECT offer_id FROM source_offer WHERE source_variant_id = ? AND branch_id IS NULL "
-            "AND country_code_alpha2 = ? AND customer_segment = 'retail' AND selling_unit_id IS NULL",
-            (variant_id, r["country_code_alpha2"]),
+            "AND country_code_alpha2 = ? AND customer_segment = ? AND selling_unit_id IS NULL "
+            "ORDER BY status = 'active' DESC",
+            (variant_id, r["country_code_alpha2"], segment),
         )
         if unstated is not None:
             unit_facts = _unit_facts(r)
@@ -774,11 +810,37 @@ def _get_offer_id(conn, variant_id: int, r: dict) -> int:
                 (unit_id, basis, *unit_facts.values(),
                  content["content_quantity"], content["content_unit_id"], unstated))
             _apply_quantity_facts(conn, unstated, quantity)
+            if states_today:
+                _bring_back(conn, unstated, result)
             _retire_replaced_readings(conn, variant_id, unstated)
             return unstated
+    # AN OFFER LOSING ITS UNIT IS NOT A SECOND OFFER EITHER (#1874). The shop
+    # stopped stating it, or a charter stopped believing it: the goods and the
+    # price series are the same, and the Unit column goes blank where it was
+    # filled. Only the one offer it can be: with two stated units on the variant
+    # nothing says which of them this row continues, so it mints as before.
+    if not unit_id and states_today:
+        stated = conn.execute(
+            "SELECT offer_id FROM source_offer WHERE source_variant_id = ? AND branch_id IS NULL "
+            "AND country_code_alpha2 = ? AND customer_segment = ? "
+            "AND selling_unit_id IS NOT NULL AND status = 'active'",
+            (variant_id, r["country_code_alpha2"], segment),
+        ).fetchall()
+        if len(stated) == 1:
+            conn.execute(
+                "UPDATE source_offer SET selling_unit_id = NULL, basis_quantity = ?, "
+                "selling_unit_raw = NULL, selling_unit_raw_lang = NULL, "
+                "unit_basis_provenance = NULL, unit_basis_witness = NULL, "
+                "content_quantity = NULL, content_unit_id = NULL "
+                "WHERE offer_id = ?", (basis, stated[0][0]))
+            _apply_quantity_facts(conn, stated[0][0], quantity)
+            if result is not None:
+                result._units_lost += 1
+            return stated[0][0]
     minted = _insert(conn, "source_offer", {
         "source_variant_id": variant_id,
         "country_code_alpha2": r["country_code_alpha2"],
+        "customer_segment": segment,
         "currency": r["currency"],
         "tax_included": vat,
         "selling_unit_id": unit_id,
@@ -873,11 +935,19 @@ def _observation_values(r: dict, observed_at: str) -> dict:
     # It is NOT added to the price key, and that stays deliberate: this is a
     # different customer's price, so it must not split the retail timeline. It
     # answers "is this row new", not "did the price change".
+    # A REPORTED row's edition joins the hash on the same terms as `trade`: only when
+    # the row carries one, so no other source re-hashes. It names which edition of a
+    # source that revises its past restated the month. Without it, a month revised
+    # A -> B -> A was a duplicate of its first row on the third edition, and every
+    # reader kept showing B (#1993, his answer «اختم بالإصدار»). An observed row never
+    # takes it: the publisher's dating does not drive our own observations' identity.
+    edition = r.get("edition") if r.get("provenance") == "reported" else ""
     content_hash = record_hash({
         "effective": _canon_amount(effective), "regular": _canon_amount(regular),
         "sale": _canon_amount(sale), "currency": r["currency"], "vat": vat,
         "availability": availability, "stock": _canon_amount(stock_dec),
         **({"trade": _canon_amount(trade_dec)} if trade_dec is not None else {}),
+        **({"edition": edition} if edition else {}),
     })
     # price_hash answers a different question: is this the SAME PRICE? It leaves
     # availability and stock out — the owner wants the latest stock state, not
@@ -896,9 +966,9 @@ def _observation_values(r: dict, observed_at: str) -> dict:
         # The pair rejoined into the string the site published, Arabic
         # first. Splitting the column must not move any offer's identity: the
         # hash sees exactly the text it always saw, so not one of the 1,125
-        # branded offers reports a price change that did not happen. Feeding
-        # the English half alone would change every ALSWEED digest, and drop
-        # brand out of the key entirely for an Arabic-only brand.
+        # branded offers writes an observation for a brand the shop did not
+        # change. Feeding the English half alone would change every ALSWEED
+        # digest, and drop brand out of the key entirely for an Arabic-only brand.
         brand=joined_brand(r.get("brand_ar", ""), r.get("brand", "")),
         # Not collected by any connector yet. Named here so a connector that
         # starts supplying them needs no schema change, and so their arrival is
@@ -927,6 +997,30 @@ def _observation_values(r: dict, observed_at: str) -> dict:
 
 
 # ---- the pipeline ------------------------------------------------------------
+
+def _older_claims_first(view: RowView, rows: list) -> list[tuple[int, list]]:
+    """A payload's rows as (index, row): every non-reported row in its own order,
+    then the reported rows, oldest date first.
+
+    A reported row without an edition is written only when its price differs from
+    the price in force on its date (#2066), so within a payload a claim has to meet
+    the claims dated before it. GPP lists a page's figures newest first, "last
+    update" before "a month ago": a new price stated by both lands once, at the
+    older date, only in this order. Across payloads and runs no order can do this
+    (#2078). The index stays the row's own, so an error still names the row the
+    source sent.
+    """
+    def order(pair: tuple[int, list]) -> tuple[int, str, int]:
+        index, raw = pair
+        try:
+            row = view.as_dict(raw)
+        except (KeyError, TypeError):   # it fails again, by name, where it is ingested
+            return (0, "", index)
+        if row.get("provenance") != "reported":
+            return (0, "", index)
+        return (1, row.get("as_of_date") or "", index)
+    return sorted(enumerate(rows), key=order)
+
 
 def ingest_payloads(conn: sqlite3.Connection, entry: SourceEntry,
                     payloads: list[FunnelPayload], job_id: int | None = None,
@@ -992,15 +1086,15 @@ def ingest_payloads(conn: sqlite3.Connection, entry: SourceEntry,
             result.errors.append(f"payload source_key {payload.source_key} != {entry.source_key}")
             continue
         if payload.kind not in (ExtractKind.PRODUCT_PRICES, ExtractKind.COMMODITY_PRICE,
-                                ExtractKind.ENRICHMENT):
+                                ExtractKind.ENRICHMENT, ExtractKind.EXCHANGE_RATE):
             result.errors.append(f"kind {payload.kind} not ingestable")
             continue
-        if payload.kind == ExtractKind.ENRICHMENT and not any(
-                spec.kind == ExtractKind.ENRICHMENT for spec in entry.extract):
+        if payload.kind in (ExtractKind.ENRICHMENT, ExtractKind.EXCHANGE_RATE) and not any(
+                spec.kind == payload.kind for spec in entry.extract):
             # The scope guard, same rule as everything else: nothing lands that
             # the manifest did not declare (owner principle: له أساس).
             result.errors.append(
-                f"{entry.source_key} does not declare enrichment; payload refused")
+                f"{entry.source_key} does not declare {payload.kind.value}; payload refused")
             continue
         try:
             view = RowView(spec_for(payload.kind), payload.header)
@@ -1010,8 +1104,10 @@ def ingest_payloads(conn: sqlite3.Connection, entry: SourceEntry,
         row_fn = (_ingest_commodity_row if payload.kind == ExtractKind.COMMODITY_PRICE
                   else partial(_ingest_enrichment_row, stated=stated_details)
                   if payload.kind == ExtractKind.ENRICHMENT
+                  else _ingest_exchange_rate_row
+                  if payload.kind == ExtractKind.EXCHANGE_RATE
                   else _ingest_product_row)
-        for i, raw in enumerate(payload.rows):
+        for i, raw in _older_claims_first(view, payload.rows):
             try:
                 row_fn(conn, entry, source_id, run_id,
                        view.as_dict(raw), payload.scraped_at, result, job_id)
@@ -1022,6 +1118,12 @@ def ingest_payloads(conn: sqlite3.Connection, entry: SourceEntry,
     # over it, so the superseded one goes now that the run has restated
     # everything the product publishes.
     _retire_superseded_attributes(conn, stated_details, result)
+    if result._units_lost:
+        result.notices.append(f"{result._units_lost} offer(s) no longer state a unit: "
+                              "the Unit column is blank and their history stays")
+    if result._offers_back:
+        result.notices.append(f"{result._offers_back} retired offer(s) are stated again "
+                              "and are back in the table")
     # Stand-ins are retired before the derive: a run that just published a
     # product's real variants must not leave the range low end posing as a
     # current offer beside them.
@@ -1033,6 +1135,7 @@ def ingest_payloads(conn: sqlite3.Connection, entry: SourceEntry,
     # Only a run that completed may claim it confirmed anything.
     if result.status is RunStatus.SUCCESS:
         _confirm_seen(conn, result)
+        _retire_offers_no_longer_stated(conn, source_id, result)
 
     conn.execute(
         "UPDATE crawl_run SET finished_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'), "
@@ -1043,6 +1146,97 @@ def ingest_payloads(conn: sqlite3.Connection, entry: SourceEntry,
          sum(len(p.rows) for p in payloads), int(requests_count), run_id),
     )
     return result
+
+
+def mark_unlisted_products(conn, entry, payloads, refused, result: IngestResult,
+                           job_id=None, breach: str | None = None) -> None:
+    """A complete crawl marks the active products it did not find (#1841).
+
+    The caller holds the proof, as contractors.mark_departures' does: this cannot
+    see from inside whether the crawl was complete. Nothing is deleted, and being
+    listed again re-activates the product and records `returned`.
+
+    `max_drop_pct` is the bound the volume canary already reads. A site redesign
+    must not mark a catalogue gone, so past it nothing is marked and the run says.
+    The canary counts rows and this counts products, so the two can disagree: a run
+    the canary is about to fail (`breach`) marks nothing either.
+    """
+    seen = {RowView(PRODUCT_PRICES, payload.header).as_dict(row)["external_product_id"]
+            for payload in payloads if payload.kind == ExtractKind.PRODUCT_PRICES
+            for row in payload.rows}
+    if not seen:
+        return
+    active = conn.execute(
+        "SELECT sp.source_product_id, sp.external_product_id FROM source_product sp "
+        "JOIN source_site ss ON ss.source_id = sp.source_id "
+        "WHERE ss.source_key = ? AND sp.status = 'active'", (entry.source_key,)).fetchall()
+    gone = [row[0] for row in active if row[1] not in seen and row[1] not in set(refused)]
+    if not gone:
+        return
+    if entry.max_drop_pct is not None and len(gone) * 100 > entry.max_drop_pct * len(active):
+        result.notices.append(
+            f"{len(gone)} of {len(active)} product(s) were missing from this complete crawl, "
+            f"over the {entry.max_drop_pct}% this source allows: not marked as no longer listed")
+        return
+    if breach:
+        result.notices.append(
+            f"{len(gone)} of {len(active)} product(s) were missing from a crawl the volume "
+            f"canary failed: not marked as no longer listed")
+        return
+    for product_id in gone:
+        conn.execute("UPDATE source_product SET status = 'vanished' WHERE source_product_id = ?",
+                     (product_id,))
+        record_change(conn, ChangeType.REMOVED, "status", previous_value="active",
+                      new_value="vanished", source_product_id=product_id,
+                      run_id=result.run_id, job_id=job_id)
+    result.notices.append(f"{len(gone)} product(s) are no longer listed; their history stays")
+
+
+def _retire_offers_no_longer_stated(conn, source_id: int, result: IngestResult) -> None:
+    """Retire an offer this run did not restate, on a variant and country it did.
+
+    An offer's identity holds its country and its unit, so a reading that changes
+    either lands on another offer, and nothing told the old one. It stayed active
+    and could never be confirmed again: on his warehouse SPARK_ESHOP drew 6,331
+    rows for 3,182 variants, and three MADAR cartons kept a price from August or
+    September beside the live one (#1874).
+
+    Keyed on what the run SAID, as _retire_superseded_attributes is, and scoped
+    the same way. A variant this run did not mention is untouched, and so is
+    another country of one it did: GPP_ENERGY's 698 offers are one per country on
+    6 variants, and a run reading some of them proves nothing about the rest.
+    Two units the same run states both stay. "*" is the one exception, because it
+    means the country was not known, so a row naming the country answers for it.
+    A segment is its own series: a wholesale row answers for wholesale offers and
+    says nothing about a retail one (#1919). Only a successful run gets here, and
+    nothing is deleted.
+    """
+    offers = conn.execute(
+        "SELECT o.offer_id, o.source_variant_id, o.country_code_alpha2, o.customer_segment "
+        "FROM source_offer o "
+        "JOIN source_variant v ON v.source_variant_id = o.source_variant_id "
+        "JOIN source_product p ON p.source_product_id = v.source_product_id "
+        "WHERE p.source_id = ? AND o.status = 'active' AND o.branch_id IS NULL "
+        "AND EXISTS ("
+        "  SELECT 1 FROM source_offer sibling "
+        "   WHERE sibling.source_variant_id = o.source_variant_id "
+        "     AND sibling.offer_id <> o.offer_id AND sibling.status = 'active')",
+        (source_id,)).fetchall()
+    restated = {(variant, country, segment) for offer, variant, country, segment in offers
+                if offer in result.seen}
+    restated_variants = {(variant, segment) for variant, _country, segment in restated}
+    retired = 0
+    for offer, variant, country, segment in offers:
+        if offer in result.seen:
+            continue
+        if ((variant, country, segment) in restated
+                or (country == "*" and (variant, segment) in restated_variants)):
+            conn.execute("UPDATE source_offer SET status = 'superseded' WHERE offer_id = ?",
+                         (offer,))
+            retired += 1
+    if retired:
+        result.notices.append(
+            f"retired {retired} offer(s) the source no longer states; their history stays")
 
 
 def _retire_superseded_attributes(conn, stated: dict, result: IngestResult) -> None:
@@ -1069,6 +1263,15 @@ def _retire_superseded_attributes(conn, stated: dict, result: IngestResult) -> N
             f"WHERE source_product_id = ? AND attribute_code = ? "
             f"AND raw_value NOT IN ({marks})",
             (product_id, code, *values)).rowcount
+    # A value of nothing but spaces is not a fact, and a connector no longer
+    # sends one (#1831), so the loop above never restates its code and the row
+    # would stand forever. Only the products this run restated something for:
+    # the scope above holds here too.
+    for product_id in {product_id for product_id, _code in stated}:
+        removed += conn.execute(
+            "DELETE FROM source_product_attribute "
+            "WHERE source_product_id = ? AND TRIM(raw_value) = ''",
+            (product_id,)).rowcount
     if removed:
         # A NOTICE, not an error: this is housekeeping that succeeded. It sat in
         # `errors` until 2026-07-28, where it silently degraded the run.
@@ -1166,6 +1369,49 @@ def _ingest_commodity_row(conn, entry, source_id, run_id, c, observed_at,
                  result, job_id)
 
 
+_RATE_TYPES = frozenset({"OFFICIAL", "BUY", "SELL", "MID", "PEG"})
+_ISO_CODE = re.compile(r"[A-Z]{3}")
+_ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _ingest_exchange_rate_row(conn, entry, source_id, run_id, x, observed_at,
+                              result: IngestResult, job_id: int | None = None) -> None:
+    """One central-bank figure into `exchange_rate`, append-only (migration 0029).
+
+    A figure equal to the newest one stored for the same (source, date, pair, kind) adds
+    nothing and counts as a duplicate, so the daily re-read of an unchanged table writes
+    no rows. A different figure is a new row: the bank revised it, and the earlier
+    reading stays. Every field is checked here as well as by the table's CHECKs, so a
+    malformed row is a row error that names the field, not an IntegrityError.
+    """
+    del source_id, observed_at, job_id  # not part of this table's identity
+    day, frm, to = x["rate_date"].strip(), x["from_ccy"].strip(), x["to_ccy"].strip()
+    kind, rate = x["rate_type"].strip(), x["rate"].strip()
+    if not _ISO_DAY.fullmatch(day):
+        raise ValueError(f"rate_date {day!r} is not YYYY-MM-DD")
+    if not (_ISO_CODE.fullmatch(frm) and _ISO_CODE.fullmatch(to)) or frm == to:
+        raise ValueError(f"{frm!r}->{to!r} is not a pair of two currency codes")
+    if kind not in _RATE_TYPES:
+        raise ValueError(f"rate_type {kind!r} is not one of {sorted(_RATE_TYPES)}")
+    value = Decimal(rate)
+    if not value.is_finite() or value <= 0:
+        raise ValueError(f"rate {rate!r} is not a positive number")
+    newest = conn.execute(
+        "SELECT rate FROM exchange_rate WHERE source_key = ? AND rate_date = ? "
+        "AND from_ccy = ? AND to_ccy = ? AND rate_type = ? "
+        "ORDER BY exchange_rate_id DESC LIMIT 1",
+        (entry.source_key, day, frm, to, kind)).fetchone()
+    if newest is not None and Decimal(newest[0]) == value:
+        result.duplicates += 1
+        return
+    conn.execute(
+        "INSERT INTO exchange_rate (source_key, rate_date, from_ccy, to_ccy, rate, rate_type, "
+        "source_name, note, source_url, run_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (entry.source_key, day, frm, to, rate, kind, x["source_name"].strip(),
+         x.get("note", "").strip(), x.get("source_url", "").strip(), run_id))
+    result.observations += 1
+
+
 def _record_implied_rate(conn, entry, c: dict, result: IngestResult) -> None:
     """The exchange rate the PUBLISHER used, read off the row's own pair.
 
@@ -1186,8 +1432,11 @@ def _record_implied_rate(conn, entry, c: dict, result: IngestResult) -> None:
     """
     try:
         currency = (c.get("currency") or "").upper()
-        local = float(c.get("original_price") or 0)
-        usd = float(c.get("converted_usd_price") or 0)
+        # Read by normalize, as the row's own price is: GPP prints 1,000 and more with
+        # comma groups, which float() refused for the same 18 currencies every run
+        # (#2049). The division stays in float, so a rate below 1,000 is unchanged.
+        local = float(parse_money(c.get("original_price") or None) or 0)
+        usd = float(parse_money(c.get("converted_usd_price") or None) or 0)
         if not currency or currency == "USD" or local <= 0 or usd <= 0:
             return
         from datetime import date as _date
@@ -1266,8 +1515,47 @@ def _commodity_to_product_row(c: dict) -> dict:
         # that names no source stays empty rather than being invented.
         "official_source_name": c.get("official_source_name", ""),
         "official_source_link": c.get("official_source_link", ""),
+        # Not a product column: _get_offer_id reads it, and it reaches no other table.
+        "customer_segment": c.get("consumer_segment", ""),
+        # Not a product column either: _observation_values hashes it on a reported row,
+        # and it reaches no table.
+        "edition": c.get("edition", ""),
     })
     return row
+
+
+def _same_price_key(held, v: dict) -> bool:
+    """Ingest's one answer to "is this the same price key?", for a stored period or
+    row: both of its gates ask it here.
+
+    The same key, built from the same fields. A missing key on either side is no
+    claim, and two keys built from different field sets are never the same key: the
+    source is publishing more (or less), and the observation that says so is
+    appended. Whether the PERIOD goes on is another question, asked of the price
+    and the currency alone, and `pricehistory._same_price` answers it (#1903).
+    """
+    if held is None or not held["price_hash"] or not v.get("price_hash"):
+        return False
+    return (held["price_hash"] == v["price_hash"]
+            and pricekey.comparable(pricekey.parse_fields(held["price_fields"]),
+                                    pricekey.parse_fields(v["price_fields"])))
+
+
+def _same_price_in_force(conn: sqlite3.Connection, offer_id: int, v: dict,
+                         as_of: str) -> bool:
+    """Does the offer already hold this price on that date?
+
+    The row in force is the newest one stored on or before the date, of either
+    kind: our own observation and a source's dated claim say the same thing about
+    what the price was. On one date the row written last wins, which is how a
+    revised month reads its newest value (#1993).
+    """
+    held = conn.execute(
+        "SELECT price_hash, price_fields FROM price_observation "
+        "WHERE offer_id = ? AND business_date <= ? "
+        "ORDER BY business_date DESC, price_observation_id DESC LIMIT 1",
+        (offer_id, as_of)).fetchone()
+    return _same_price_key(held, v)
 
 
 def _still_the_same_price(conn: sqlite3.Connection, offer_id: int, v: dict) -> bool:
@@ -1276,20 +1564,16 @@ def _still_the_same_price(conn: sqlite3.Connection, offer_id: int, v: dict) -> b
     Only an OPEN period counts: a closed one describes a price that has already
     been superseded, and matching it would resurrect history rather than confirm
     the present. Two keys built from different field sets are never the same
-    price — the source is publishing more (or less), which is a new period with
-    its own reason, not a confirmation.
+    key — the source is publishing more (or less), which is a new observation,
+    not a confirmation. The period it lands in follows the price (#1903), and
+    takes this key once the offer is rebuilt, so the next crawl matches it here.
     """
     if not v.get("price_hash"):
         return False                    # no key, no claim
     open_period = conn.execute(
         "SELECT price_hash, price_fields FROM price_period "
         "WHERE offer_id = ? AND closed_at IS NULL LIMIT 1", (offer_id,)).fetchone()
-    if open_period is None or not open_period["price_hash"]:
-        return False
-    if open_period["price_hash"] != v["price_hash"]:
-        return False
-    if not pricekey.comparable(pricekey.parse_fields(open_period["price_fields"]),
-                               pricekey.parse_fields(v["price_fields"])):
+    if not _same_price_key(open_period, v):
         return False
 
     # SAME PRICE PERIOD, BUT IS THERE ANYTHING NEW TO RECORD? Two questions were
@@ -1412,7 +1696,7 @@ def _persist_row(conn, source_id, run_id, r, observed_at, result: IngestResult,
                       source_variant_id=variant_id, new_value=r["variant_ar"] or None,
                       run_id=run_id, job_id=job_id)
 
-    offer_id = _get_offer_id(conn, variant_id, r)
+    offer_id = _get_offer_id(conn, variant_id, r, result)
     v = _observation_values(r, observed_at)
 
     # A REPORTED row is the source's own statement about an earlier date — not
@@ -1427,6 +1711,23 @@ def _persist_row(conn, source_id, run_id, r, observed_at, result: IngestResult,
         if not r.get("as_of_date"):
             # A dated claim with no date is no claim at all.
             result.rejected_out_of_scope += 1
+            return
+        # WRITTEN ONCE, WHEN THE PRICE CHANGES (his rule, 2026-11-30, #2066). The
+        # current price has always followed it: an unchanged observation appends
+        # nothing and moves its period's last-seen date (_still_the_same_price
+        # below). A dated claim did not: GPP re-dates the page's past figures on
+        # every crawl, so each one landed again, and Egypt diesel held 40 rows of
+        # 20.50 since 2026-03-09. A claim equal to the price in force on its date
+        # says nothing new; it is counted as a duplicate, and no date moves for it.
+        # "In force" is what is stored when the claim arrives, and a skipped claim
+        # leaves no trace: an older claim arriving in a later payload or run can
+        # split the price it confirmed, or turn a row written earlier into a
+        # repeat (#2078).
+        # An EDITION row is left as it was: which edition restated a month is
+        # what it records, by his answer on #1993.
+        if not r.get("edition") and _same_price_in_force(conn, offer_id, v,
+                                                          r["as_of_date"]):
+            result.duplicates += 1
             return
         cur = conn.execute(
             "INSERT OR IGNORE INTO price_observation "

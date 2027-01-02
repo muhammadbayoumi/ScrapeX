@@ -33,6 +33,17 @@ def _madar() -> dict:
     return next(s for s in sources if s.get("source_key") == "MADAR")
 
 
+# A stated size is read only in a category the charter believes (#1873), and the tests
+# below are about reading it, so each offer is filed where its shop files such goods:
+# a witness the gate refused would answer every one of them with None.
+_SEALANTS = "Joints Sealing"
+_NAILS = "Tools & Hardware > Hardware & Fasteners > Nails Screws & Fasteners"
+
+
+def _filed(category: str, **fields) -> dict:
+    return {**fields, "category_path": category}
+
+
 def test_a_source_with_no_charter_says_nothing_rather_than_guessing():
     """An absent charter is not a default and not an error: it means this
     source has not been studied. Ten of the eleven sources are in that state
@@ -59,17 +70,18 @@ def test_the_diameter_in_the_name_is_not_the_selling_unit():
     Meter» one row lower."""
     charter = charter_for(_sika())
 
-    resolution = charter.resolve({
-        "product_name": "Sika Backing ® Rod 1 CM",
-        "product_name_ar": "سيكا باكينج رود 1 سم",
-        "attr_1": "1 Meter",
-        "attr_1_ar": "1 متر",
-    })
+    resolution = charter.resolve(_filed(
+        _SEALANTS,
+        product_name="Sika Backing ® Rod 1 CM",
+        product_name_ar="سيكا باكينج رود 1 سم",
+        attr_1="1 Meter",
+        attr_1_ar="1 متر",
+    ))
 
     assert resolution is not None
     assert (resolution.unit, resolution.basis) == ("m", "1")
     assert resolution.provenance == "stated_in_prose"
-    assert resolution.witness == "attr_1@en/v1: 1 Meter"
+    assert resolution.witness == "attr_1@en/v2: 1 Meter"
 
 
 def test_removing_the_pack_allow_list_breaks_exactly_that_case():
@@ -83,10 +95,11 @@ def test_removing_the_pack_allow_list_breaks_exactly_that_case():
     block = _sika()["unit_charter"]
     widened = Charter({**block, "scales": {"pack": list(block["scales"]["pack"]) + ["cm"]}})
 
-    resolution = widened.resolve({
-        "product_name": "Sika Backing ® Rod 1 CM",
-        "attr_1": "1 Meter",
-    })
+    resolution = widened.resolve(_filed(
+        _SEALANTS,
+        product_name="Sika Backing ® Rod 1 CM",
+        attr_1="1 Meter",
+    ))
 
     assert resolution is not None
     assert resolution.unit == "cm", (
@@ -116,12 +129,13 @@ def test_the_name_settles_a_conflict_on_this_site_and_the_ruling_is_recorded():
         "originate — it does not name its own unit")
     assert "weight" not in [w[0] for w in charter.witnesses]
 
-    resolution = charter.resolve({
-        "product_name": "Sika Creat 114 ® 20 KG",
-        "product_name_ar": "سيكا كريت 114- 20 كيلو",
-        "attr_3": "20 kg",
-        "weight": "1",
-    })
+    resolution = charter.resolve(_filed(
+        _SEALANTS,
+        product_name="Sika Creat 114 ® 20 KG",
+        product_name_ar="سيكا كريت 114- 20 كيلو",
+        attr_3="20 kg",
+        weight="1",
+    ))
     assert (resolution.unit, resolution.basis) == ("kg", "20")
 
 
@@ -129,18 +143,19 @@ def test_a_corroborator_disambiguates_two_candidates_without_overruling_a_witnes
     """Product 279 contains model token 163M before its real 20 kg pack size."""
     charter = charter_for(_sika())
 
-    resolution = charter.resolve({
-        "product_name": "Sikament 163M ® 20 kg",
-        "weight": "20",
-    })
+    resolution = charter.resolve(_filed(
+        _SEALANTS,
+        product_name="Sikament 163M ® 20 kg",
+        weight="20",
+    ))
 
     assert (resolution.unit, resolution.basis) == ("kg", "20")
-    assert resolution.witness == "product_name@en/v1: 20 kg"
+    assert resolution.witness == "product_name@en/v2: 20 kg"
 
     # Corroboration chooses between statements already present; it does not
     # veto the sole witness in product 261 merely because weight disagrees.
-    conflict = charter.resolve({"product_name": "Sika Creat 114 ® 20 KG",
-                                "weight": "1"})
+    conflict = charter.resolve(_filed(_SEALANTS, product_name="Sika Creat 114 ® 20 KG",
+                                      weight="1"))
     assert (conflict.unit, conflict.basis) == ("kg", "20")
 
 
@@ -151,7 +166,8 @@ def test_the_arabic_name_alone_can_state_the_unit():
     is capture."""
     charter = charter_for(_sika())
 
-    resolution = charter.resolve({"product_name": None, "product_name_ar": "سيكا لاتكس -5 كيلو"})
+    resolution = charter.resolve(_filed(_SEALANTS, product_name=None,
+                                        product_name_ar="سيكا لاتكس -5 كيلو"))
 
     assert (resolution.unit, resolution.basis) == ("kg", "5")
     assert resolution.raw_lang == "ar"
@@ -169,7 +185,7 @@ def test_a_dimension_before_a_pack_size_does_not_win_by_being_first(name, unit, 
     the first number-and-unit it finds. Position does not decide it: "mm" is
     not a candidate at all, and the boundary after the unit word stops the
     "m" in "18mm" being read as a metre. What is left is the pack."""
-    resolution = charter_for(_sika()).resolve({"product_name": name})
+    resolution = charter_for(_sika()).resolve(_filed(_SEALANTS, product_name=name))
 
     assert (resolution.unit, resolution.basis) == (unit, basis)
 
@@ -178,7 +194,7 @@ def test_millilitres_are_not_metres():
     """Longest-first matching, asserted rather than assumed: "m" is a unit
     word and it is the head of "ml", so a naive alternation records a 600 ml
     tube as 600 metres."""
-    resolution = charter_for(_sika()).resolve({"product_name": "Sealant 600 ml"})
+    resolution = charter_for(_sika()).resolve(_filed(_SEALANTS, product_name="Sealant 600 ml"))
 
     assert resolution.unit == "ml"
 
@@ -190,9 +206,9 @@ def test_every_resolution_can_name_the_field_it_was_read_from():
     already holds 1,064 of those."""
     charter = charter_for(_sika())
 
-    for fields in ({"product_name": "Sika Gard 701 W 20KG"},
-                   {"product_name_ar": "سيكا لاتكس -5 كيلو"},
-                   {"attr_1": "1 Meter"}):
+    for fields in (_filed(_SEALANTS, product_name="Sika Gard 701 W 20KG"),
+                   _filed(_SEALANTS, product_name_ar="سيكا لاتكس -5 كيلو"),
+                   _filed(_SEALANTS, attr_1="1 Meter")):
         resolution = charter.resolve(fields)
         assert resolution.provenance
         assert resolution.witness
@@ -220,7 +236,7 @@ def test_a_container_word_the_charter_never_declared_is_not_a_selling_unit():
     Excel add-in reads."""
     charter = charter_for(_madar())
 
-    resolution = charter.resolve({"variant_axes": json.dumps({"Size": "1000 Pcs/Carton"})})
+    resolution = charter.resolve(_filed(_NAILS, variant_axes=json.dumps({"Size": "1000 Pcs/Carton"})))
 
     assert resolution is not None
     assert (resolution.unit, resolution.basis) == ("piece", "1000"), (
@@ -232,8 +248,8 @@ def test_a_container_word_the_charter_never_declared_is_not_a_selling_unit():
     # And the split the list exists to prevent. With an undeclared word
     # admitted, one product reads "carton" on the English axis and «كرتونة» on
     # the Arabic one: two selling units, and two prices that stop comparing.
-    arabic = charter.resolve({"variant_axes_ar": json.dumps(
-        {"المقاس": "1000 قطعة/كرتونة"}, ensure_ascii=False)})
+    arabic = charter.resolve(_filed(_NAILS, variant_axes_ar=json.dumps(
+        {"المقاس": "1000 قطعة/كرتونة"}, ensure_ascii=False)))
     assert (arabic.unit, arabic.basis) == (resolution.unit, resolution.basis)
 
 
@@ -253,10 +269,10 @@ def test_a_content_word_nobody_declared_refuses_the_value_instead_of_inventing_p
     charter can admit it."""
     charter = charter_for(_madar())
 
-    assert charter.resolve({"variant_axes": json.dumps({"Size": "10 Gauge/Box"})}) is None, (
+    assert charter.resolve(_filed(_NAILS, variant_axes=json.dumps({"Size": "10 Gauge/Box"}))) is None, (
         "an unrecognised content word was recorded instead of refused")
 
     # The same shape with a content word the charter DOES know still reads, so
     # what the refusal above measures is the unknown word and not a dead rule.
-    known = charter.resolve({"variant_axes": json.dumps({"Size": "10 Kg/Box"})})
+    known = charter.resolve(_filed(_NAILS, variant_axes=json.dumps({"Size": "10 Kg/Box"})))
     assert (known.unit, known.content_quantity, known.content_unit) == ("box", 10.0, "kg")

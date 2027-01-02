@@ -519,7 +519,9 @@ def test_a_price_source_still_carries_no_kind(tmp_path):
     # would draw it a price menu.
     others = [row for row in rows if row["source_key"] not in declared]
     assert others, "the code-registered sources vanished from the list"
-    assert all(row.get("kind") in {"dataset", "directory"} for row in others), (
+    # `tender` since milestone 51 (#1701): the confirmed control reads it, and a tender row
+    # has neither a dataset's menu nor a directory's.
+    assert all(row.get("kind") in {"dataset", "directory", "tender"} for row in others), (
         "a non-price row carries no known kind: "
         f"{[(row['source_key'], row.get('kind')) for row in others]}")
 
@@ -1198,7 +1200,9 @@ def test_freshness_belongs_to_its_own_dataset_and_not_to_the_warehouse(conn):
     lost the dataset from its WHERE clause would give both the later one and nothing
     on either card would look wrong.
     """
-    stored(conn)
+    # Give both datasets explicit capture times. A snapshot from stored(conn)
+    # would also feed the listing with the test runner's current time.
+    _fed(conn, "2026-08-21T17:56:31Z", "https://muqawil.org/en/contractors?page=1")
     listing = _dataset_id(conn)
     _fed(conn, "2027-01-01T00:00:00Z", "https://muqawil.org/en/contractors?page=9")
     _fed(conn, "2033-12-31T23:59:59Z", "https://muqawil.org/en/contractors/1/2",

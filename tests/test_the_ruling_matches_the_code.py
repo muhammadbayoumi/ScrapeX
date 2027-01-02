@@ -23,7 +23,7 @@ import re
 
 import pytest
 
-from scrapex import reports
+from scrapex import fields, reports
 from scrapex.cli import _render_data_page_schema, build_parser
 from scrapex.vocab import BLOCK_ORDER
 
@@ -63,6 +63,27 @@ def test_every_column_in_the_table_appears_in_the_ruling():
                if (label or key) not in text]
 
     assert not missing, f"the ruling does not mention: {missing}"
+
+
+def _sections(text: str) -> dict[str, str]:
+    """Each `## ` heading of the ruling, and the text under it up to the next one."""
+    parts = re.split(r"^## (.+)$", text, flags=re.M)
+    return {parts[i].strip(): parts[i + 1] for i in range(1, len(parts) - 1, 2)}
+
+
+def test_each_card_column_is_ruled_under_its_card_section_and_not_in_the_table():
+    """#1828 sends seven columns to the card until he moves one back, each to a section
+    of it. The ruling went on listing all seven under «The table» (#2140's merge gate),
+    because it read `browse_columns` and never `COLUMNS_ON_THE_CARD`."""
+    sections = _sections(RULING.read_text(encoding="utf-8"))
+    table, card = sections["The table, in reading order"], sections["The columns on the card"]
+    blocks = dict(re.findall(r"^\*\*(\w+)\*\*\n\n((?:.+\n)+)", card, flags=re.M))
+    labels = dict(reports.browse_columns())
+
+    for key, section in fields.COLUMNS_ON_THE_CARD.items():
+        row = f"| {labels.get(key) or key} |"
+        assert row not in table, f"the ruling lists {key} under the table"
+        assert row in blocks.get(section, ""), f"the ruling does not list {key} under {section}"
 
 
 def test_the_ruling_states_the_agreed_reading_order():

@@ -559,12 +559,15 @@ def test_the_card_under_a_wait_does_not_say_press_again(open_panel):
 
 # ---- Restart engine -----------------------------------------------------------
 
-def press_restart(open_panel, host: dict, **stub_kwargs):
+def press_restart(open_panel, host: dict, before: str = "", **stub_kwargs):
+    """Restart, pressed on ScrapeX's Engine screen, `before` run on the page first."""
     page = open_panel(host=host, record=("engine-restart-note", "runtime-note"),
                       **stub_kwargs)
     page.click('nav.side-rail button[data-view="engines"]')
     page.click('#view-engines .engine-row[data-engine-id="scrapex-engine"]')
     page.wait_for_selector("#view-engine-detail:not(.hidden)", timeout=10_000)
+    if before:
+        page.evaluate(before)
     page.evaluate("() => { window.__writes.length = 0; }")
     page.click("#runtime-restart")
     return page
@@ -575,10 +578,28 @@ def restart_posts(page) -> list:
             if w["path"] == "/api/engine/restart"]
 
 
+# THE ENGINE LEFT AFTER THE SCREEN WAS DRAWN, and nothing has asked since: every engine
+# route is refused from here, and a restart sent anyway is recorded as the harness
+# records every write, so "nothing was sent" is read and not assumed.
+THE_ENGINE_LEFT = """() => {
+  const inner = window.fetch;
+  window.fetch = async (url, options = {}) => {
+    const path = String(url);
+    if (!path.startsWith("http://127.0.0.1:8000/api/")) return inner(url, options);
+    if (path.endsWith("/api/engine/restart")) {
+      window.__writes.push({path: "/api/engine/restart", method: "POST", body: null});
+    }
+    throw new TypeError("Failed to fetch");
+  };
+}"""
+
+
 def test_restart_with_no_engine_running_says_so_and_waits_for_nothing(open_panel):
     """#1094's second fault: the refused POST was read as the engine leaving, and
-    the panel then waited two minutes for an engine nobody was starting."""
-    page = press_restart(open_panel, engine_up=False,
+    the panel then waited two minutes for an engine nobody was starting. Restart is
+    drawn only beside an engine that answered (#1556), so the engine here leaves after
+    the screen is drawn."""
+    page = press_restart(open_panel, before=THE_ENGINE_LEFT,
                          host={"CHECK_STARTUP": {"after": 0, "reply": FOUND_CURRENT}})
 
     page.clock.run_for(3 * 60_000)
@@ -667,12 +688,20 @@ def test_overlapping_ticks_end_the_restart_once(open_panel):
 def test_a_slow_answer_from_the_engine_that_came_back_is_taken_once(open_panel):
     """The other half of the same overlap: when the successor answers, every tick
     still in flight sees it answer, and each said "The engine is back." and redrew
-    the panel."""
+    the panel.
+
+    THE SUCCESSOR IS A DIFFERENT ENGINE, with a later `build.sealed_at`. This stub
+    used to answer as the very engine that was asked to leave, which the panel now
+    rightly refuses to call back (#1517)."""
     page = open_panel(host={"CHECK_STARTUP": {"after": 0, "reply": FOUND_CURRENT}},
                       record=("engine-restart-note",))
     page.evaluate(NEVER_BACK.replace(
         'return Promise.reject(new TypeError("Failed to fetch"));',
-        'return new Promise((ok) => setTimeout(ok, 2000)).then(() => real(url, options));'))
+        'return new Promise((ok) => setTimeout(ok, 2000))'
+        '.then(() => real(url, options)).then((answer) => answer.json())'
+        '.then((body) => new Response(JSON.stringify({...body, build: {...body.build,'
+        ' sealed_at: "2026-10-20T09:00:00.000001+00:00"}}), {status: 200,'
+        ' headers: {"Content-Type": "application/json"}}));'))
     page.click('nav.side-rail button[data-view="engines"]')
     page.click('#view-engines .engine-row[data-engine-id="scrapex-engine"]')
     page.wait_for_selector("#view-engine-detail:not(.hidden)", timeout=10_000)

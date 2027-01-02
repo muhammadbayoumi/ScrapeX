@@ -9,6 +9,7 @@ Bound to 127.0.0.1 by the CLI — a local, single-machine surface.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
@@ -18,11 +19,12 @@ import sqlite3
 import threading
 import time
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
+import anyio
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -36,8 +38,10 @@ from .. import (
     catalog,
     compaction,
     datasetjob,
+    dieselsheet,
     directories,
     directoryjob,
+    exchangerates,
     interpreter,
     lightfile,
     localinbox,
@@ -50,12 +54,15 @@ from .. import (
     source_settings,
     sourceboard,
     taxonomy,
+    tenderjob,
+    tenders,
 )
 from .. import db as dbmod
+from .. import jobs as jobs_module
 from .. import version as engine_version
 from ..capture import capture_source, crawl_settings
 from ..catalog_models import SiteCreate
-from ..changes import change_summary, recent_changes
+from ..changes import CHANGE_TYPE_WORDS, change_summary, recent_changes
 from ..config import (
     RefusedHostError,
     SourceEntry,
@@ -73,6 +80,7 @@ from ..databases import (
     DatabaseUnavailableError,
     EngineDatabase,
 )
+from ..enrichment.matching import registrable_domain
 from ..extract import service as extract_service
 from ..extract.api import create_extraction_router
 from ..features import manifest as feature_manifest
@@ -91,12 +99,14 @@ from ..fields import (
     set_promotion,
     set_visibility,
     visible_columns,
+    with_card_columns,
 )
 from ..ingest import get_source_id
 from ..jobs import (
     JobRunner,
     create_job,
     get_job,
+    host_of_url,
     job_log_count,
     job_logs,
     list_jobs,
@@ -124,6 +134,7 @@ from ..outputs import (
     excel_status,
     rotate_funnel_token,
 )
+from ..paths import name_inside
 from ..payload import utc_now_iso
 from ..probe import probe as probe_url
 from ..publish import UnexportableCell, workbook_tables
@@ -172,6 +183,7 @@ from ..storage import (
     free_space,
     list_backups,
     list_bundles,
+    listed_backup,
     migrate_location,
     open_folder,
     reconcile_active,
@@ -540,6 +552,125 @@ class RefuseForeignOrigins(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+#: HOW LONG A SWITCH OF THE FILE WAITS FOR THE REQUESTS ALREADY INSIDE (#2035). A panel
+#: request takes milliseconds; one that waits on the write lock the switch holds gives
+#: up within `write_lock`'s ten seconds. One still inside after this holds the file,
+#: and the refusal names it.
+QUIET_WAIT_S = 15.0
+
+#: How long a request that arrives while the door is shut waits outside before it is
+#: answered as busy: past the longest a switch takes -- the wait above, the worker's
+#: (`jobs.HOLD_WAIT_S`), SQLite's five seconds to fold the log, and the switch's patient
+#: renames (`storage.RENAME_PATIENCE_S` each; seven at most, with a carried log and a
+#: put-back), about 56 s in all.
+HELD_REQUEST_WAIT_S = 60.0
+
+#: The routes that shut the door themselves, so they never queue in front of it.
+SWITCH_PATHS = frozenset({"/api/storage/restore", "/api/storage/start-fresh"})
+
+#: Said when a job holds the file: before a restore copies anything, and when one starts
+#: while the copy is made. "A JOB", not "a crawl": an interpretation or an enrichment
+#: holds the file the same way, and Jobs is where each of them is stopped.
+A_JOB_HOLDS_THE_FILE = ("A job is running, and it has the database open. Let it finish, "
+                        "or cancel it on Jobs, then try again. Nothing was changed.")
+
+
+class WarehouseDoor:
+    """The requests inside the engine, and a door it shuts while it switches the file.
+
+    Every handler opens the warehouse its own way -- `read_conn`, the registry's
+    routers, `storage.health`'s own `sqlite3.connect` -- so the one place that sees all
+    of them is the request itself. On Windows one open handle anywhere refuses the
+    rename a restore makes (#2035), so a switch shuts the door, waits for the requests
+    already inside, and opens it again once the copy is in place. A request that
+    arrives meanwhile waits outside (`HoldAtTheDoor`) and is answered after.
+    """
+
+    def __init__(self) -> None:
+        self._state = threading.Condition()
+        self._inside: dict[int, tuple[str, float]] = {}
+        self._tickets = itertools.count(1)
+        self._shut = False
+
+    def enter(self, what: str) -> int | None:
+        """A ticket for a request to go in, or None while the door is shut."""
+        with self._state:
+            if self._shut:
+                return None
+            ticket = next(self._tickets)
+            self._inside[ticket] = (what, time.monotonic())
+            return ticket
+
+    def leave(self, ticket: int) -> None:
+        with self._state:
+            self._inside.pop(ticket, None)
+            self._state.notify_all()
+
+    @contextmanager
+    def shut(self, wait_s: float):
+        """Keep new requests out, wait for those inside, and open again afterwards.
+
+        A request still inside after `wait_s` holds the file: the door opens again at
+        once and the refusal names it, because a door left shut is an engine that
+        answers nothing.
+        """
+        with self._state:
+            if self._shut:
+                raise RuntimeError("the door is already shut; switches of the file are "
+                                   "serialised by the write lock, so this is a defect")
+            self._shut = True
+            deadline = time.monotonic() + wait_s
+            while self._inside:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    self._shut = False
+                    what, since = min(self._inside.values(), key=lambda one: one[1])
+                    raise HTTPException(status_code=409, detail=(
+                        "The database could not be set aside: the engine is still "
+                        f"answering {what}, which started "
+                        f"{time.monotonic() - since:.0f} s ago and may have it open. "
+                        "Try again in a moment. Nothing was changed."))
+                self._state.wait(left)
+        try:
+            yield
+        finally:
+            with self._state:
+                self._shut = False
+
+
+class HoldAtTheDoor:
+    """Requests wait outside while the door is shut, then go in (`WarehouseDoor`).
+
+    PURE ASGI, NOT `BaseHTTPMiddleware`: a request counts as inside until its last
+    byte is sent, so a response that streams after its handler has returned is still
+    a request holding what it reads.
+    """
+
+    def __init__(self, app, door: WarehouseDoor) -> None:
+        self.app = app
+        self.door = door
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or scope["path"] in SWITCH_PATHS:
+            await self.app(scope, receive, send)
+            return
+        what = f"{scope['method']} {scope['path']}"
+        deadline = time.monotonic() + HELD_REQUEST_WAIT_S
+        while (ticket := self.door.enter(what)) is None:
+            if time.monotonic() >= deadline:
+                busy = JSONResponse(status_code=409, content={
+                    "ok": False, "error": "database_busy",
+                    "detail": "The engine is putting a database in place. Try again "
+                              "in a moment."})
+                await busy(scope, receive, send)
+                return
+            await anyio.sleep(0.02)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            self.door.leave(ticket)
+
+
 def create_app(
     db_path: Path | str | None = None,
     # None, not MANIFEST_FILE: a default evaluated at import time cannot see
@@ -649,6 +780,10 @@ def create_app(
     # already decides which extension may drive this machine, so there is one
     # allowlist rather than a second one to keep in step.
     origin_pattern = extension_origin_regex()
+    # THE DOOR, added FIRST so it runs LAST, right in front of the handlers: a request
+    # the origin or host checks refuse never waits at it (#2035, `WarehouseDoor`).
+    app.state.door = WarehouseDoor()
+    app.add_middleware(HoldAtTheDoor, door=app.state.door)
     # CORS answers any extension origin so the re-link route's reply is readable
     # by the panel that needs it; which origins may actually DO anything is
     # decided below, before a handler runs.
@@ -901,17 +1036,27 @@ def create_app(
             # ordinary thing to do -- and it was the one action that put the badge out
             # for good. Before the chain he had to have started one by hand first.
             #
-            # An interpretation ends as one of three: COMPLETED, CANCELLED or FAILED,
-            # written by its runner, by a Cancel (`jobs.set_control`) or by the worker
-            # (`JobRunner._fail_orphan`). Only a COMPLETED one read everything it planned
-            # -- a cancel lands between page pairs, after some runs are already read --
-            # so only the first answers this question.
+            # An interpretation ends as one of four: COMPLETED, COMPLETED_WITH_ERRORS,
+            # CANCELLED or FAILED, written by its runner, by a Cancel (`jobs.set_control`)
+            # or by the worker (`JobRunner._fail_orphan`). The first two read every run
+            # they planned to the end, so either answers this question -- a cancel lands
+            # between page pairs, after some runs are already read, and a failure either
+            # stopped part-way or stored nothing (#1738).
+            #
+            # COMPLETED WITH ERRORS ANSWERS IT TOO, because the badge's words name the
+            # newest crawl: "a crawl finished <then> and its pages are not rows yet". A
+            # walk that read it to the end and refused page pairs on the way made those
+            # pages rows; counted as no reading, the card said otherwise beside them (the
+            # merge gate of #1999 measured 20 rows under that sentence). The refused pairs
+            # are said where they belong: in the job's summary on Jobs, and in the ledger,
+            # which leaves their runs unread for the next interpretation (his ruling).
             read = general.execute(
                 "SELECT finished_at FROM crawl_job "
-                " WHERE job_kind = ? AND source_keys LIKE ? AND status = ? "
+                " WHERE job_kind = ? AND source_keys LIKE ? AND status IN (?, ?) "
                 "   AND finished_at IS NOT NULL "
                 " ORDER BY finished_at DESC LIMIT 1",
-                (datasetjob.JOB_KIND, like, JobStatus.COMPLETED.value)).fetchone()
+                (datasetjob.JOB_KIND, like, JobStatus.COMPLETED.value,
+                 JobStatus.COMPLETED_WITH_ERRORS.value)).fetchone()
             # A JOB ALREADY ON ITS WAY IS AN ANSWER. Both queries here require
             # `finished_at IS NOT NULL`, so a QUEUED or RUNNING interpretation counted as
             # none at all and the badge offered a press that one was already doing.
@@ -1067,7 +1212,9 @@ def create_app(
         # this route decorates it with the per-row facts the cards draw.
         for source in sourceboard.from_code():
             key = source.key
-            if key in listed:
+            # A TENDER SOURCE IS DRAWN AS ITS OWN KIND, by `_registered_tenders`: the
+            # decoration below asks `directories` for a dataset it does not have.
+            if key in listed or key not in directories.BUILDERS:
                 continue
             rows.append({
                 # `directory`, NOT `dataset`, and the difference is a dead button.
@@ -1132,6 +1279,41 @@ def create_app(
                     row["work_waiting"] = _work_waiting(
                         general, row["site_key"],
                         directories.get(row["site_key"]).dataset_key, defined=False)
+        return rows
+
+    def _registered_tenders(shown: list[dict]) -> list[dict]:
+        """Tender sources this build can collect, each drawn as its own kind (#1701).
+
+        `kind: "tender"` IS WHAT THE CONFIRMED CONTROL READS. A tender source has no
+        dataset, so it is not a dataset card; and it is not a directory, so the
+        directory's controls (continue a stopped run, interpret its pages) do not apply.
+        It carries what the control draws from: the modes it does not run, with the
+        sentence (`runs_blocked`); the tenders compiled from its notices
+        (`observations`); and a first crawl that ended partway (`first_crawl`), sent
+        only when one did and no crawl of it is unsettled. No `active`: no Auto switch
+        is drawn for a tender row, so nothing unattended meets the cost question.
+        Nothing here reaches the Bank.
+        """
+        listed = {row.get("source_key") for row in shown}
+        keys = [key for key in sorted(tenders.BUILDERS) if key not in listed]
+        if not keys:
+            return []
+        rows = []
+        with closing(read_conn()) as conn:
+            for key in keys:
+                source = tenders.get(key)
+                held = tenderjob.compiled(conn, key)
+                row = {"kind": "tender", "site_key": key, "source_key": key,
+                       "source_name": source.display_name, "source_name_ar": "",
+                       "base_url": source.base_url, "family": "generic",
+                       "implemented": True, "supports_history": False,
+                       "runs_blocked": source.runs_blocked,
+                       "observations": held, "products": held, "last_success": None,
+                       "kept_pages": 0, "kept_at": None}
+                partial = tenderjob.first_crawl(tenderjob.source_state(conn, key))
+                if partial is not None:
+                    row["first_crawl"] = partial
+                rows.append(row)
         return rows
 
     def _dataset_listing():
@@ -1844,6 +2026,7 @@ def create_app(
                          changes=recent_changes(conn, source_key, limit=limit),
                          extremes=price_extremes(conn, source_key, limit=2000) if source_key else [],
                          offers=_offers_with_history(conn, source_key) if source_key else [],
+                         change_words=CHANGE_TYPE_WORDS,
                           sources=_display_sources(conn))
         finally:
             conn.close()
@@ -2279,7 +2462,18 @@ def create_app(
         # the dataset listing so a site that already has a card keeps it and is not
         # drawn twice (`REQ-37`).
         out.extend(_registered_directories(out))
-        return {"sources": out}
+        out.extend(_registered_tenders(out))
+        # THE CRAWL KINDS THE DESIGN NAMES (#1872, round 5): "`directory_crawl` today;
+        # #1802's `tender_crawl` joins the tuple at build". #1802 is on main, so it joins
+        # here, and a tender row (3b-2b, #1996) says what its last crawl did. A profile sweep
+        # is not one: a part is not a pass.
+        conn = read_conn()
+        try:
+            last_crawls = jobs_module.last_settled_crawls(
+                conn, (directoryjob.JOB_KIND, tenderjob.JOB_KIND))
+        finally:
+            conn.close()
+        return {"sources": sourceboard.with_domains(out, last_crawls)}
 
     @app.get("/api/taxonomy/{dataset_key}")
     def api_taxonomy(dataset_key: str):
@@ -2304,9 +2498,18 @@ def create_app(
 
     @app.get("/api/resolve")
     def api_resolve(url: str):
+        # WHAT THE CODE HOLDS IS HIS TOO, and it runs: "Add it" here would file a second key
+        # on its host, and an unbuilt entry added there must not hide it (#1872).
+        host = jobs_module.host_of_url(url, "")
+        coded = next((one for one in sourceboard.from_code()
+                      if jobs_module.host_of_url(one.base_url, "") == host), None)
+        if coded is not None:
+            return {"matched": True, "source_key": coded.key, "source_name": coded.name,
+                    "implemented": True}
         entry = app.state.manifest.resolve_by_url(url)
         if entry is None:
-            return {"matched": False}
+            # THE DOMAIN, so the panel can say this tab belongs to a source he has (#1872).
+            return {"matched": False, "domain": registrable_domain(url)}
         return {"matched": True, "source_key": entry.source_key,
                 "source_name": entry.source_name, "implemented": _is_implemented(entry)}
 
@@ -2439,7 +2642,9 @@ def create_app(
         fields = source_settings.explained(conn, source_key, shipped)
         return {
             "source_key": source_key,
-            "kind": "price" if isinstance(shipped, SourceEntry) else "directory",
+            "kind": ("price" if isinstance(shipped, SourceEntry)
+                     else "tender" if isinstance(shipped, tenders.TenderSource)
+                     else "directory"),
             "fields": fields,
             "general": {"user_agent": resolve_user_agent(None, crawl),
                         "crawl_pace_s": crawl["min_interval_s"],
@@ -2800,7 +3005,10 @@ def create_app(
         exactly: a button must not quietly mean something different from the
         command that does the same job.
         """
-        if source_key not in {s.source_key for s in app.state.manifest.sources}:
+        # THE MANIFEST'S OWN KEY GOES ON, never the request's: it names a backup file.
+        source = next((s for s in app.state.manifest.sources
+                       if s.source_key == source_key), None)
+        if source is None:
             raise HTTPException(status_code=404, detail=f"unknown source {source_key!r}")
         if not bool((body or {}).get("confirm")):
             raise HTTPException(
@@ -2814,7 +3022,7 @@ def create_app(
         with dbmod.write_lock(app.state.db_path):
             conn = _write_conn()
             try:
-                result = wipe_source(conn, app.state.db_path, source_key)
+                result = wipe_source(conn, app.state.db_path, source.source_key)
                 conn.commit()
             finally:
                 conn.close()
@@ -3021,9 +3229,15 @@ def create_app(
             # committed these rows without the write lock; the POST that first
             # changes a column registers the same `column_seed`, in the same
             # agreed order, so the list he saw is the list that is written.
+            #
+            # EVERY REGISTERED COLUMN, the export's own included: the panel's Columns
+            # list reads this route too, and a publish registers what it wrote so he
+            # can hide it there. Choose Columns lists only what the table draws
+            # (design/grid.js), which is the screen's question, not this route's.
             seed = column_seed(column_presence(conn, source_key))
             return {"source_key": source_key,
-                    "fields": fields_as_seeded(conn, source_key, seed),
+                    "fields": with_card_columns(conn, source_key,
+                                                fields_as_seeded(conn, source_key, seed)),
                     "views": list_views(conn, source_key),
                     # Whose order this is. The panel says it out loud, because an
                     # owner who arranged his columns should never have to wonder
@@ -3107,13 +3321,20 @@ def create_app(
                 if not set_display_name(conn, source_key, body.get("field_key", ""),
                                         body["display_name"]):
                     raise KeyError(body.get("field_key"))
+            # A CARD COLUMN IS A PRICE TABLE'S (#1828). A dataset's field can share
+            # its name, and the card rule hid nothing there: the POST answered
+            # hidden and stored nothing (#2140's merge gate).
             if "hidden" in body:
                 if not set_visibility(conn, source_key, body.get("field_key", ""),
-                                      bool(body["hidden"])):
+                                      bool(body["hidden"]),
+                                      price_table=dataset_keys is None):
                     raise KeyError(body.get("field_key"))
             if "order" in body:
                 reorder(conn, source_key, list(body["order"]))
-            return list_fields(conn, source_key)
+            listed = list_fields(conn, source_key)
+            if dataset_keys is not None:
+                return listed
+            return with_card_columns(conn, source_key, listed)
         try:
             return {"source_key": source_key, "fields": _write(apply)}
         except KeyError as exc:
@@ -3498,7 +3719,7 @@ def create_app(
             "JOIN source_variant sv ON sv.source_variant_id = so.source_variant_id "
             "JOIN source_product sp ON sp.source_product_id = sv.source_product_id "
             "JOIN source_site ss ON ss.source_id = sp.source_id "
-            "WHERE ss.source_key = ? GROUP BY so.offer_id "
+            "WHERE ss.source_key = ? AND so.status = 'active' GROUP BY so.offer_id "
             "HAVING COUNT(pp.price_period_id) > 1 "
             "ORDER BY periods DESC, sp.product_name_ar LIMIT 50", (source_key,))]
 
@@ -3689,12 +3910,10 @@ def create_app(
             finally:
                 conn.close()
             try:
-                offered = {Path(entry["path"]).resolve()
-                           for entry in list_backups(app.state.db_path, where)}
-                chosen = Path(asked).resolve()
+                chosen = listed_backup(asked, list_backups(app.state.db_path, where))
             except OSError:
-                offered, chosen = set(), None
-            if chosen is None or chosen not in offered:
+                chosen = None
+            if chosen is None:
                 raise HTTPException(
                     status_code=400,
                     detail=("ScrapeX checks only a backup it listed for this "
@@ -4065,6 +4284,74 @@ def create_app(
         return FileResponse(
             archive, media_type="application/zip", filename=archive.name)
 
+    @app.get("/api/exchange-rates/sheet")
+    def api_exchange_rate_sheet(after_id: int = 0, peek: bool = False):
+        """The exchange-rate sheet the Finance page writes (#2185, design #2186).
+
+        `history` holds the RATE_KEYs stored after `after_id`, each at its newest reading:
+        the panel appends a key T_EXCHANGE_RATES does not hold and rewrites one it does.
+        `latest` replaces T_EXCHANGE_RATES_LATEST whole. `last_id` is what the panel sends
+        as `after_id` next time; `more` says another piece waits past this one, and
+        `pending` counts the rows still to come, this piece's included. `summary` is what
+        the card states before and after a write. `peek` answers all of it but the
+        history, for the card to draw itself without reading a piece it will not write.
+        """
+        conn = read_conn()
+        try:
+            try:
+                exchangerates.assert_keys_unique(conn)
+                latest = exchangerates.latest_table(conn)
+                remaining = exchangerates.pending(conn, after_id)
+                history, last_id = ([], after_id) if peek else exchangerates.history_after(
+                    conn, after_id, limit=exchangerates.HISTORY_PAGE_ROWS)
+                held = exchangerates.summary(conn)
+            except exchangerates.DuplicateRateKey as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+            except ValueError as exc:  # a negative after_id
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+        finally:
+            conn.close()
+        return {
+            "title": exchangerates.SHEET_TITLE,
+            "header": exchangerates.SHEET_HEADER,
+            "history_tab": exchangerates.HISTORY_TAB,
+            "latest_tab": exchangerates.LATEST_TAB,
+            "latest": latest,
+            "history": history,
+            "last_id": last_id,
+            "more": remaining > exchangerates.HISTORY_PAGE_ROWS,
+            "pending": remaining,
+            "summary": held,
+        }
+
+    @app.get("/api/diesel/sheet")
+    def api_diesel_sheet(peek: bool = False):
+        """The diesel sheet the service worker writes for the add-in (#2198).
+
+        `rows` is the whole tab, one row per country per price change; the worker
+        rewrites the tab only when `digest` differs from the one it last wrote. `peek`
+        answers all of it but the rows, which the hourly check asks first, so an unchanged
+        sheet costs no 3 MB answer. 409 when a
+        stored row cannot be stated truthfully (no alpha-3 key, not per litre, two rows
+        for one country and date): nothing is written rather than a wrong row.
+        """
+        conn = read_conn()
+        try:
+            try:
+                rows = dieselsheet.sheet_rows(conn)
+            except dieselsheet.DieselSheetError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+        finally:
+            conn.close()
+        return {
+            "title": dieselsheet.SHEET_TITLE,
+            "tab": dieselsheet.TAB,
+            "header": dieselsheet.SHEET_HEADER,
+            "rows": [] if peek else rows,
+            "digest": dieselsheet.digest(rows),
+            "summary": dieselsheet.summary(rows),
+        }
+
     @app.get("/api/export/{source_key}")
     def api_export_rows(source_key: str):
         """The rows the panel writes into a Google Sheet.
@@ -4166,27 +4453,69 @@ def create_app(
         return FileResponse(
             parts, media_type="application/gzip", filename=parts.name)
 
+    @contextmanager
+    def _quiet_warehouse():
+        """Nothing in this engine has the warehouse open while the file is switched.
+
+        The door keeps requests out and waits for those inside; the worker lets go and
+        stays away (#982). `storage` enters this for the switch alone, so neither is
+        held while two and a half gigabytes are copied and checked.
+        """
+        with app.state.door.shut(QUIET_WAIT_S):
+            runner = app.state.runner
+            if runner is None:
+                yield
+                return
+            try:
+                with runner.database_held():
+                    yield
+            except jobs_module.DatabaseStillHeld as exc:
+                raise HTTPException(status_code=409, detail=(
+                    A_JOB_HOLDS_THE_FILE if exc.jobs else
+                    "The engine's job worker did not let go of the database within "
+                    f"{exc.waited_s:g} s. Try again in a moment. Nothing was changed."
+                )) from exc
+
+    def _refuse_under_a_crawl() -> None:
+        """No switch of the file while a crawl holds it: ONE rule for both switches.
+
+        A crawl holds it when one of this runtime's job threads is running, or when the
+        warehouse itself says a worker holds a job -- another process's crawl, which
+        this runtime cannot see (`jobs.held_job_refs`). A queued or paused job holds
+        nothing and goes aside with the file it is in (#2042).
+
+        ASKED UNDER THE WRITE LOCK, by both switches. A switch holds that lock from its
+        copy to its last rename, so this can never open the file in the middle of the
+        other's switch -- start fresh's own check did, from outside the door (#2041's
+        gate) -- and it reads without verifying, so a damaged or behind file, the very
+        thing a restore replaces, is not refused by the question.
+        """
+        busy = (app.state.runner is not None and app.state.runner.running_jobs()) \
+            or jobs_module.held_job_refs(app.state.db_path)
+        if busy:
+            raise HTTPException(status_code=409, detail=A_JOB_HOLDS_THE_FILE)
+
     @app.post("/api/storage/restore")
     def api_storage_restore(body: dict):
         """Put a backup in place.
 
         Deliberately NOT run through _storage_action: that holds a connection to
         the very file restore has to move aside. On Windows an open handle makes
-        the rename fail outright — so every restore returned a 500 — and it also
-        risks letting the old WAL describe the new file. The writer lock is held,
-        but no database connection is opened during the switch.
+        the rename fail outright. Giving up this route's own connection, and then
+        the worker's for one poll, was not enough (#982, #2035): every request the
+        panel sends opens the file too, and the worker reopened it long before a
+        2.5 GB copy was ready to switch. `_quiet_warehouse` clears all of them for
+        the switch.
         """
         backup_path = (body or {}).get("backup_path", "")
         if not backup_path:
             raise HTTPException(status_code=400, detail="backup_path is required")
-        # The worker holds its own connection for its whole life, and Windows
-        # will not rename a file anyone has open. Giving up only THIS route's
-        # connection was not enough.
-        if app.state.runner is not None:
-            app.state.runner.release_database()
         with dbmod.write_lock(app.state.db_path):
+            # A crawl really does hold the file, and restoring under it would tear it.
+            # Said before the copy rather than after two minutes of it.
+            _refuse_under_a_crawl()
             try:
-                result = restore(app.state.db_path, backup_path)
+                result = restore(app.state.db_path, backup_path, quiet=_quiet_warehouse)
             except StorageRefused as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
         return result.as_state()
@@ -4198,29 +4527,20 @@ def create_app(
         The most destructive-LOOKING action here, so the guards are explicit:
         the exact phrase must be typed (a checkbox is one habitual click; typing
         is a decision), and a running crawl refuses it — resetting mid-ingest
-        would tear the run. Like restore, no connection of ours may be open
-        during the switch, or Windows fails the rename outright.
+        would tear the run, by restore's own rule (`_refuse_under_a_crawl`). Like
+        restore, no connection of ours may be open during the switch, or Windows
+        fails the rename outright: the same `_quiet_warehouse` clears them.
         """
         if (body or {}).get("confirm", "") != "start fresh":
             raise HTTPException(status_code=400,
                                 detail='Type "start fresh" to confirm.')
-        conn = read_conn()
-        try:
-            running = list_jobs(conn, active_only=True)
-        finally:
-            conn.close()
-        if running:
-            raise HTTPException(
-                status_code=409,
-                detail="A crawl is running. Let it finish or cancel it first — "
-                       "resetting under a live run would tear it in half.")
-        if app.state.runner is not None:
-            app.state.runner.release_database()
         with dbmod.write_lock(app.state.db_path):
+            _refuse_under_a_crawl()
             try:
                 result = start_fresh(
                     app.state.db_path,
-                    lambda path: EngineDatabase(path).initialize())
+                    lambda path: EngineDatabase(path).initialize(),
+                    quiet=_quiet_warehouse)
             except StorageRefused as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
         return result.as_state()
@@ -4287,7 +4607,7 @@ def create_app(
         finally:
             conn.close()
         folder.mkdir(parents=True, exist_ok=True)
-        archive = folder / f"{RECEIVED_PREFIX}{sha256[:16]}.zip"
+        archive = name_inside(folder, f"{RECEIVED_PREFIX}{sha256[:16]}.zip")
         partial = archive.with_name(archive.name + bundle.PARTIAL_SUFFIX)
 
         if not _receive_lock.acquire(blocking=False):
@@ -4849,7 +5169,7 @@ def create_app(
             # مسجلة ومحفوظة فى الكود»), and a listed source that 404s on the one
             # action it offers is the "button that cannot work" this file rejects
             # everywhere else.
-            if key in directories.BUILDERS:
+            if key in directories.BUILDERS or key in tenders.BUILDERS:
                 continue
             try:
                 sources.get(key)
@@ -4867,6 +5187,85 @@ def create_app(
         # `site_key`, it is what `--source` already names, and it already refuses a
         # mistyped key rather than defaulting. A `source_site.collector` column would be
         # a second place for a fact this one holds.
+        tender_keys = [key for key in source_keys if key in tenders.BUILDERS]
+        if tender_keys:
+            # A TENDER SOURCE RUNS ON ITS OWN, AND ITS REFUSALS COME IN #1701'S ORDER:
+            # with anything else (400), beside a crawl of it that has not finished (409),
+            # in a mode it does not run (400), and before it reads areas it does not hold
+            # whole, the cost question (409) unless he accepted the figure the engine
+            # would run now. Every refusal comes before the question, so he is never asked
+            # for a run the engine would refuse anyway.
+            source = tenders.get(tender_keys[0])
+            others = [key for key in source_keys if key != source.key]
+            if others:
+                hosts = []
+                for key in others:
+                    if key in tenders.BUILDERS:
+                        hosts.append(tenders.get(key).host)
+                        continue
+                    base = (directories.get(key).base_url if key in directories.BUILDERS
+                            else next((entry.base_url for entry in app.state.manifest.sources
+                                       if entry.source_key == key), ""))
+                    hosts.append(host_of_url(base, key))
+                named = (" and ".join(hosts) if len(hosts) < 3
+                         else f"{', '.join(hosts[:-1])} and {hosts[-1]}")
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{source.host} collects tenders and runs on its own. Start "
+                           f"{named} separately.")
+            run_mode = _run_mode(body).value
+            conn = read_conn()
+            try:
+                # UNDER THE WRITE LOCK UNTIL THE JOB IS WRITTEN, for the reason the
+                # interpretation below gives: two presses a moment apart would each hear
+                # "nothing unfinished" before the other had written its job.
+                #
+                # ANOTHER APP HOLDING IT IS CONTENTION, NOT A FAULT (`CLAUDE.md`: wait for
+                # it). SQLite's own busy answer is not a `DbLockedError`, so past the busy
+                # timeout it reached him as "Couldn't start: Internal Server Error"; as one,
+                # it gets the 409 `database_busy` every other press gets (the merge gate of
+                # #1996 held the lock from a second connection to measure it). The schema
+                # check writes too (it stamps the contract), so it is inside.
+                try:
+                    ensure_schema(conn)
+                    conn.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as exc:
+                    if not dbmod.another_app_holds_it(exc):
+                        raise
+                    raise dbmod.DbLockedError(
+                        "another app is writing to the database; wait for it to finish "
+                        "and retry — nothing was queued") from exc
+                state = tenderjob.source_state(conn, source.key)
+                if state.unsettled:
+                    # WORDED TO HOLD AT EVERY STATUS NOT SETTLED: running, paused, or
+                    # queued behind another job. Every one has Cancel on Jobs.
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"{source.host} already has a crawl that has not finished. "
+                               "Follow or cancel it on Jobs.")
+                if run_mode in source.runs_blocked:
+                    raise HTTPException(status_code=400, detail=source.runs_blocked[run_mode])
+                if run_mode not in tenderjob.RUNS:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"{source.host} runs {' or '.join(tenderjob.RUNS)}, not "
+                               f"{run_mode}")
+                pace = (source_settings.effective(conn, source.key, source).crawl_pace_s
+                        or source.crawl_pace_s)
+                question = tenderjob.cost(state, source, run_mode, pace)
+                accepted = (body.get("accept_cost") or {}).get("requests")
+                if question is not None and accepted != question["requests"]:
+                    # NOTHING IS QUEUED. If the figure moved while he read, the next press
+                    # carries the old figure and is asked again with the new one.
+                    return JSONResponse(status_code=409, content={
+                        "question": "cost", "detail": "confirm the cost to start",
+                        "cost": question})
+                job_ref = create_job(conn, [source.key], run_mode,
+                                     job_kind=tenderjob.JOB_KIND)
+            finally:
+                conn.close()
+            return {"job_ref": job_ref, "status": "queued", "source_keys": [source.key],
+                    "run_mode": run_mode, "resume": False}
         directory_keys = [key for key in source_keys if key in directories.BUILDERS]
         if directory_keys and len(directory_keys) != len(source_keys):
             # ONE DENOMINATOR PER JOB. A price job counts sources, a directory job counts
@@ -4907,11 +5306,7 @@ def create_app(
                 status_code=400,
                 detail=f"a {job_kind} runs one directory at a time, and this names "
                        f"{len(source_keys)}: {source_keys}")
-        try:
-            run_mode = RunMode(body.get("run_mode", RunMode.UPDATE.value))
-        except ValueError:
-            raise HTTPException(status_code=400, detail="run_mode must be "
-                                f"{[m.value for m in RunMode]}")
+        run_mode = _run_mode(body)
         # RESUME: continue an interrupted crawl from the pages it already kept,
         # instead of from the top. The worker reads `partial_source` out of the
         # checkpoint (jobs.run_job_once) and hands capture `resume=True`, which
@@ -5379,9 +5774,21 @@ def _job_view(job: dict, queue: dict | None = None) -> dict:
     # AND ONLY FOR THE KINDS WHOSE PAIR IS A SEED AT ALL. Asking this of a kind that
     # never had one silently withdrew a unit that used to be unconditional; see
     # SEEDED_UNTIL_A_RUNNER_CLAIMS_IT.
-    claimed = (job.get("job_kind") not in SEEDED_UNTIL_A_RUNNER_CLAIMS_IT
-               or bool(done)
-               or total != len(job.get("source_keys") or []))
+    seed = not done and total == len(job.get("source_keys") or [])
+    claimed = job.get("job_kind") not in SEEDED_UNTIL_A_RUNNER_CLAIMS_IT or not seed
+    fetch = _fetch_progress(job)
+    if job.get("job_kind") == tenderjob.JOB_KIND:
+        # A TENDER CRAWL'S UNIT MOVES WITH ITS PHASE (#1701, row 19): areas, then pages;
+        # and the bar says what its total was counted from (row 18). NOT WHILE THE PAIR IS
+        # STILL THE SEED: queued, it is `create_job`'s one source, and naming its unit said
+        # "0 of 1 areas" for as long as it waited (the merge gate of #1996). Its unit is
+        # not a `PROGRESS_UNITS` entry, so it asks the seed question here, not by joining
+        # SEEDED_UNTIL_A_RUNNER_CLAIMS_IT.
+        unit = None if seed else tenderjob.progress_unit(job)
+        if fetch["basis"] == "declared":
+            fetch["counted_from"] = tenderjob.COUNTED_FROM
+    else:
+        unit = PROGRESS_UNITS.get(job.get("job_kind")) if claimed else None
     return {
         "job_ref": job["job_ref"],
         "job_kind": job.get("job_kind", "crawl"),
@@ -5413,11 +5820,10 @@ def _job_view(job: dict, queue: dict | None = None) -> dict:
         "progress": {
             "done": done,
             "total": total,
-            **({"unit": PROGRESS_UNITS[job.get("job_kind")]}
-               if claimed and job.get("job_kind") in PROGRESS_UNITS else {}),
+            **({"unit": unit} if unit else {}),
         },
         # PAGES fetched against a stated denominator — what the bar draws.
-        "fetch": _fetch_progress(job),
+        "fetch": fetch,
         # Why this job is not moving, when it is not. None for the job that holds
         # the worker and for anything already finished.
         "queued_behind": _queued_behind(job, queue),
@@ -5453,6 +5859,17 @@ def _source_keys(body: dict) -> list[str]:
     if not keys:
         raise HTTPException(status_code=400, detail="source_keys is required")
     return keys
+
+
+def _run_mode(body: dict) -> RunMode:
+    """A request's `run_mode`: an update when none is named, a 400 naming the modes when it
+    is not one. ONE PARSE FOR `POST /api/jobs`' TWO PATHS, the tender one and the rest (the
+    merge gate of #1996), each calling it where its own order of refusals puts it."""
+    try:
+        return RunMode(body.get("run_mode", RunMode.UPDATE.value))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="run_mode must be "
+                            f"{[m.value for m in RunMode]}") from None
 
 
 def _csv(value) -> list[str]:

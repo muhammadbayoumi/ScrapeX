@@ -308,13 +308,18 @@ def test_the_panel_knows_every_status_the_engine_can_report():
 
 
 def test_held_is_the_engines_idea_of_held():
-    """`HELD` is `WORKER_HELD_STATUSES` plus the two transitional statuses `set_control`
-    parks a held job in."""
+    """`HELD` is the engine's `LIVE_WORKER_STATUSES`: the statuses a worker is still in,
+    the keys of the one table `reclaim_orphaned_jobs` and a switch of the file both read
+    (#2041). `WORKER_HELD_STATUSES` plus the two transitional statuses `set_control` parks
+    a held job in."""
     from scrapex import vocab
 
     held = _js_strings("extension/jobsview.js", "HELD", "new Set([", "])")
 
-    assert vocab.WORKER_HELD_STATUSES <= held, (
+    assert held == set(vocab.LIVE_WORKER_STATUSES), (
         f"the panel thinks {sorted(held)} hold a worker and the engine says "
-        f"{sorted(vocab.WORKER_HELD_STATUSES)}")
-    assert held - set(vocab.WORKER_HELD_STATUSES) == {"pausing", "cancelling"}
+        f"{sorted(vocab.LIVE_WORKER_STATUSES)}")
+    # BOTH WAYS: a status added to `WORKER_HELD_STATUSES` alone would be one
+    # `set_control` holds and `reclaim_orphaned_jobs` never settles.
+    assert vocab.LIVE_WORKER_STATUSES ^ vocab.WORKER_HELD_STATUSES == {
+        "pausing", "cancelling"}

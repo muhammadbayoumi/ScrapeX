@@ -24,7 +24,7 @@ a read-only view over both — so the query exists before the schema changes, an
 merge can be judged on its own merits rather than being forced by a missing report.
 
 THE STATE VOCABULARY EXISTS TWICE, WHICH IS THE SAME DEFECT IN WORDS. The products
-side says `active: true/false` plus `family: TBD-probe`; the contractors side says
+side says `active: true/false` plus `family: TBD-probe`; the organizations side says
 `lifecycle IN ('draft','active','paused')`. Neither is wrong and they do not agree, so
 this maps both onto one vocabulary and says, per row, which registry it came from.
 
@@ -47,6 +47,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import tenders
 from .config import MANIFEST_FILE, load_manifest
 from .vocab import ConnectorFamily, SourceCategory
 
@@ -74,7 +75,7 @@ class Source:
     registry: str
 
     def __str__(self) -> str:
-        return (f"{self.state:<11} {self.category.value:<12} {self.key:<18} "
+        return (f"{self.state:<11} {self.category.value:<13} {self.key:<18} "
                 f"{self.collector:<26} {self.registry}")
 
 
@@ -136,14 +137,16 @@ def from_warehouse(conn: sqlite3.Connection) -> tuple[Source, ...]:
     found = []
     for row in rows:
         datasets = int(row["datasets"] or 0)
+        key = str(row["site_key"])
         found.append(Source(
-            key=str(row["site_key"]),
-            # EVERY source_site ROW IS A CONTRACTOR SOURCE TODAY, and saying so is
-            # honest rather than convenient: the column does not exist yet, muqawil
-            # is the only row, and inventing a guess per row would be worse than
-            # naming the one fact that is true. `REQ-25` puts the category on the
-            # row and this line goes away.
-            category=SourceCategory.CONTRACTORS,
+            key=key,
+            # NO COLUMN SAYS WHAT A source_site ROW IS (`REQ-25` puts the category on the
+            # row and this line goes away), so the code's registries say: a key the tender
+            # registry holds is a tender source, written by the tender job's first run, and
+            # every other row is an organization source. That is false of a price source's
+            # row (#1906).
+            category=(SourceCategory.TENDERS if key in tenders.BUILDERS
+                      else SourceCategory.ORGANIZATIONS),
             name=str(row["display_name"] or row["site_key"]),
             base_url=str(row["base_url"] or ""),
             collector=f"{row['crawl_scope']} · {datasets} dataset(s)",
@@ -182,7 +185,7 @@ def from_code() -> tuple[Source, ...]:
         directory = directories.BUILDERS[key]()
         found.append(Source(
             key=key,
-            category=SourceCategory.CONTRACTORS,
+            category=SourceCategory.ORGANIZATIONS,
             name=directory.display_name,
             base_url=directory.base_url,
             # What collects it, which is the question `collector` answers. The
@@ -191,7 +194,16 @@ def from_code() -> tuple[Source, ...]:
             collector="directory · registered in the code",
             state="built",
             registry="code"))
-    return tuple(found)
+    # AND EVERY TENDER SOURCE, the same way (#1701): a collector this build has, listed
+    # before its first crawl. Sorted with the directories, by key, because the panel
+    # appends these rows in the order they come.
+    for key in sorted(tenders.BUILDERS):
+        source = tenders.get(key)
+        found.append(Source(
+            key=key, category=SourceCategory.TENDERS, name=source.display_name,
+            base_url=source.base_url, collector="tender · registered in the code",
+            state="built", registry="code"))
+    return tuple(sorted(found, key=lambda one: one.key))
 
 
 def board(conn: sqlite3.Connection | None = None,
@@ -214,6 +226,32 @@ def board(conn: sqlite3.Connection | None = None,
     if category is not None:
         found = [one for one in found if one.category == category]
     return tuple(sorted(found, key=lambda one: (one.category.value, one.key)))
+
+
+def with_domains(rows: list[dict], last_crawls: dict[str, dict]) -> list[dict]:
+    """Each listing row, naming its domain and the part it is. The panel draws one row per
+    domain (`sourceGroups`, extension/jobsview.js); no row is folded here (#1872).
+
+    `listing` is whether a crawl fills this row itself, so a tick can stand for it. A table
+    derived from another's pages (TVTC's licences) shares that crawl and is False.
+    """
+    from . import directories
+    from .enrichment.matching import registrable_domain
+
+    for row in rows:
+        domain = registrable_domain(row.get("base_url") or "")
+        row.update(domain=domain, domain_name=directories.DOMAIN_NAMES.get(domain, ""),
+                   part_name="", listing=True)
+        site = row.get("site_key")
+        if site in directories.BUILDERS:
+            directory = directories.get(site)
+            row["listing"] = row["source_key"] in (directory.key, directory.dataset_key)
+            row["part_name"] = directory.part_name if row["listing"] else next(
+                (one.part_name for one in directory.derived
+                 if one.dataset_key == row["source_key"]), "")
+        if site and row["listing"]:
+            row["last_job"] = last_crawls.get(site)
+    return rows
 
 
 def summary(sources: tuple[Source, ...]) -> dict[str, dict[str, int]]:

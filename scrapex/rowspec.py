@@ -155,14 +155,16 @@ PRODUCT_PRICES = RowSpec(
         # madar's rebar is why. Every member declares is_qty_decimal, weight
         # 1000, a 0.25 minimum in 0.05 steps — and the Ø8 member costs 4,830
         # while the Ø32 costs 4,045, which is impossible per piece and exactly
-        # right per tonne. But the shop never writes «طن»: verified 2026-07-29
+        # right per tonne. On 2026-07-29 the shop wrote «طن» nowhere: verified
         # across member and parent attributes, description, short_description,
         # every meta field, both category descriptions, both store views and the
-        # full 932KB rendered page — 0 occurrences, and the quantity box is
+        # full 932KB rendered page — 0 occurrences, and the quantity box was
         # labelled «الكمية» and nothing else. So the OWNER's ruling is recorded
         # here as it was given: «الحقائق الخام فقط» — store what the site
         # publishes, let the display layer render "per 1,000 kg", and never let
-        # a connector write a unit the shop did not say.
+        # a connector write a unit the shop did not say. By 2026-10-25 its
+        # descriptions said «يباع بالطن», and the unit comes from those words,
+        # through the charter in sources.yaml, never from these numbers.
         "minimum_quantity",      # min_sale_qty: the smallest orderable amount
         "quantity_increment",    # qty_increments: the step it moves in
         "quantity_is_decimal",   # "0" | "1" — is_qty_decimal, as a FACT
@@ -292,7 +294,9 @@ COMMODITY_PRICE = RowSpec(
         "original_currency",
         "price_basis",           # 'original' | 'converted' — what THIS row is
         "geo_region",            # the site groups countries: 'Africa', 'Europe'
-        "consumer_segment",      # 'household' | 'business' — power prices differ
+        # Who this price is for, in source_offer.customer_segment's own words: blank
+        # means retail. The Pink Sheet says 'wholesale' (his answer on #1912 Q2).
+        "consumer_segment",
         "tax_evidence",          # 'stated' | 'general' | 'unknown' — never assumed
         "tax_statement",     # where that evidence can be read
         # --- added 2026-07-20 -----------------------------------------------
@@ -316,6 +320,11 @@ COMMODITY_PRICE = RowSpec(
         # because the pair IMPLIES the exchange rate the publisher used —
         # local/usd — which feeds currency_rate and the ranked USD column.
         "converted_usd_price",
+        # Which edition of a source that revises its past a REPORTED row came from: the
+        # Pink Sheet's newest month. A month a later edition restates is a new row, even
+        # at a value an earlier edition held (his answer on #1993). Blank for every other
+        # source, whose rows then hash exactly as they always did.
+        "edition",
     ),
     required=frozenset({"material_key", "country_code_alpha2", "currency", "price"}),
     additive=frozenset({"original_price", "original_currency", "price_basis",
@@ -323,16 +332,36 @@ COMMODITY_PRICE = RowSpec(
                         "tax_evidence", "tax_statement",
                         "provenance", "as_of_date", "source_date",
                         "official_source_name", "official_source_link",
-                        "converted_usd_price",
+                        "converted_usd_price", "edition",
                         # material_label_ar is NOT additive, for the same
                         # reason as the product _ar columns.
                         "material_label"}),
 )
 
+# ---- exchange_rate: a central bank's published rates (#2185) -----------------
+# One row is one figure: on rate_date, 1 from_ccy = rate to_ccy, of the kind rate_type,
+# as source_name published it. The kinds are his, «أعتمد الخمسة (موصى)» (#2185): OFFICIAL, BUY, SELL,
+# MID (only a mid the bank prints) and PEG. Lands in `exchange_rate` (migration 0029).
+EXCHANGE_RATE = RowSpec(
+    kind=ExtractKind.EXCHANGE_RATE,
+    columns=(
+        "rate_date",     # 'YYYY-MM-DD', the date the bank states for the figure
+        "from_ccy",      # ISO 4217
+        "to_ccy",        # ISO 4217, usually the bank's own currency
+        "rate",          # a plain decimal: 1 from_ccy = rate to_ccy
+        "rate_type",     # OFFICIAL | BUY | SELL | MID | PEG
+        "source_name",   # the bank, in its own English name
+        "note",          # what the reader needs to trust it; blank when nothing
+        "source_url",    # the page the figure was read from
+    ),
+    required=frozenset({"rate_date", "from_ccy", "to_ccy", "rate", "rate_type",
+                        "source_name"}),
+)
+
 # Every spec there is, in one name. The header baseline (contracts/header-
 # baseline.json) is built from this, so a spec that exists but is not listed
 # here is a spec whose columns nothing guards against a silent rename.
-ALL_SPECS = (PRODUCT_PRICES, COMMODITY_PRICE, ENRICHMENT)
+ALL_SPECS = (PRODUCT_PRICES, COMMODITY_PRICE, ENRICHMENT, EXCHANGE_RATE)
 
 _BY_KIND = {spec.kind: spec for spec in ALL_SPECS}
 

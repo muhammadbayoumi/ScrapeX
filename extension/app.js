@@ -8,17 +8,21 @@
 // markup goes through esc(), and content spans use unicode-bidi:plaintext so
 // Arabic renders right-to-left without disturbing the English chrome around it.
 import { checkEngine, getBackend, setBackend } from "./engine.js";
-import { autostartStatus, checkStartup, setAutostart, startEngine, upgradeDatabase } from "./transport.js";
+import { autostartStatus, checkStartup, ping, setAutostart, startEngine, upgradeDatabase } from "./transport.js";
 import { capabilityProblem, deployedFrom, installedVersion, CAPABILITY_REPORTING_SINCE, isOlder } from "./version.js";
 import { PROTOCOL_VERSION } from "./transport.js";
 import { ENGINE_CANDIDATES, latestEngineRelease } from "./releases.js";
 import {
   jobsCountLine, jobsNoun, domainOf, filterOptions, isSettled, jobLabel, jobLead, jobMatches,
+  NO_LOG_LINE, statusChangeLine,
   jobWaitingLine, liveJob, menuControls, noResultsLine, observeRate, othersLine,
   primaryControl, progressFraction, progressLine, recentRate, refusalLine, sourceOf,
   sourceMatches, sourceTitle, statusLook, statusWords, summaryClass, timeLine,
 } from "./jobsview.js";
-import { getToken, accountFor, authorize, forgetToken, revokeToken } from "./identity.js";
+import {
+  getToken, accountFor, authorize, forgetToken, revokeToken, SIGNIN_WORDS, signsIn,
+  fullText,
+} from "./identity.js";
 import {
   clearCurrentAccount, forgetAccount, readAccounts, rememberAccount,
 } from "./accounts.js";
@@ -28,12 +32,24 @@ import {
 } from "./drive.js";
 import { readPanelPack, datasetSummaries } from "./bundleview.js";
 import {
-  ensureFolder, ensureSpreadsheet, openChosen, writeTab,
+  ensureFolder, ensureSpreadsheet, fileState, openChosen, restoreFile, writeTab,
   DEFAULT_WORKBOOK, SHEET_FOLDER,
 } from "./sheets.js";
+import {
+  CHECK_KEY, LINK_KEY, NOT_CHECKED, NO_LINK, PUBLISH_STEPS, RECREATED_LINK, SAVED_HINT, STORE_KEY, addInLink,
+  armAlarm, checkSavedLink, isLocked, linkNeedsAttention, linkText, outcomeOf, readEnginePage,
+  readStored, refusalText, saveLink, sheetNote, sheetStatus, updateSheet, withLink,
+  writeCheck, writeLink, writeStored,
+} from "./ratesheet.js";
+import {
+  DS_ALARM, DS_PERIOD_MINUTES, DS_AUTO_KEY, DS_CHECK_KEY, DS_ENGINE_KEY, DS_LINK_KEY, DS_MESSAGE, DS_PUBLISH_STEPS,
+  DS_RECREATED, DS_SAVED_HINT, DS_STORE_KEY, dieselLinkNeedsAttention, dieselLinkText,
+  dieselRefusalText, dieselStatus, readDieselStored, saveDieselLink, writeDieselAuto,
+  writeDieselLink,
+} from "./dieselsheet.js";
 // `deadlineForLocalRequest` and `fetchWithDeadline` left with the request path
 // they belonged to; backend.js is their only caller now.
-import { afterIdle, afterNextPaint, isTimeoutError, markStartup }
+import { afterIdle, afterNextPaint, isTimeoutError, markStartup, STARTUP_DEADLINES }
   from "./startup.js";
 // Where the engine is, and how this page asks it — shared with the Console and
 // the Data page rather than private to the panel. The panel calls it by the
@@ -111,6 +127,11 @@ const state = {
   // GET /api/schedules by source key, for the schedule labels (#1596).
   schedules: null,
   job: null, jobRef: null, logs: [], logSignature: null, logAtBottom: true,
+  // A Start press the engine has not answered yet (`startRun`).
+  starting: false,
+  // EVERY JOB NOT SETTLED, from the same tick `job` was adopted from. `job` is the one
+  // doing the work; a queued or paused job of a selected source is in here only.
+  activeJobs: [],
   financeRates: [], financeSavedSettings: null, financeStatus: null,
   engineUp: false, engineState: "checking",
   // The two versions and what the engine says it deploys. `versionReport` is
@@ -120,6 +141,14 @@ const state = {
   // Chrome holds the token; this is the copy the panel lends onward, and
   // it is never written to storage.
   token: "", account: null, accountStatus: null,
+  // Whether `token` came from getAuthToken, Chrome's primary account, rather than the
+  // web flow: only for that account does the next open sign in again by itself, which
+  // is what a failed revoke must say (#1544).
+  tokenFromChrome: false,
+  // A grant without drive.file the last answer held. Under #858's option (a) it is
+  // not a sign-in, and the next press drops it from Chrome's cache first, or Chrome
+  // hands the same grant back without asking (identity.js ensureScope's step).
+  partialToken: "",
   // The DIRECTORY, not a keyring: who this browser has seen, read from
   // chrome.storage.local by accounts.js. It holds names and addresses the panel
   // already paints and never a credential — the owner's ruling of 2026-08-11.
@@ -166,6 +195,17 @@ const state = {
   // not seen. So it is also filled by `loadStorage` on entry to Settings, off
   // the read that screen already makes.
   warehousePath: "",
+  // WHAT THE NATIVE HELPER SAID WHEN NO ENGINE ANSWERED (#1556's N4): null until
+  // the Engine page asks; then {kind: "ok", version} or {kind} for a refusal
+  // (`absent`, `forbidden`, `crashed`, `timeout`). It tells "no engine here" from
+  // "an engine here, stopped". Kept across a re-check, so the page keeps the last
+  // answer while it asks again; dropped when an engine answers.
+  engineHelper: null,
+  // WHAT THE RELEASE FEED SAID, for the sentence that offers Download: its state
+  // (`ok`, `none`, `offline`, `unreadable`, or "" before it is read) and whether it
+  // names an installer the panel can hand to Chrome.
+  releaseState: "",
+  releaseInstallable: false,
 };
 
 // ---- views ----------------------------------------------------------------
@@ -378,7 +418,11 @@ function showView(name, animate = true) {
   if (name === "schedules") schedulesPage.loading = loadSchedulesPage({ sourcesToo: true });
   if (name === "data") loadDatasets();
   if (name === "sources") loadSources();
-  if (name === "finance") loadGoogleFinance();
+  if (name === "console") loadDieselSheet();
+  if (name === "finance") {
+    loadGoogleFinance();
+    loadExchangeRateSheet();
+  }
   if (name === "settings") {
     ensureTimeZoneControl();
     loadStorage();
@@ -695,6 +739,8 @@ function setStatus(engine) {
   const wasUp = state.engineUp;
   state.engineUp = engine.running;
   state.engineReachable = engine.reachable;
+  // An engine answered, so what the helper said about a stopped one is history.
+  if (engine.running) state.engineHelper = null;
   state.engineState = engine.running
     ? "ready"
     : engine.timedOut ? "timeout"
@@ -940,6 +986,14 @@ async function updateEngineState() {
   const engine = await checkEngine({backend, signal: backendSignal()});
   if (!current() || engine.cancelled) return {cancelled: true};
   setStatus(engine);
+  // NOTHING ANSWERED, WITH THE ENGINE PAGE OPEN, AND NO ONE ELSE WILL ASK THE HELPER: a
+  // first check that settled after he opened the page, or a `render()`. So the page is
+  // drawn the way entering it draws it, which asks. Check again asks for itself
+  // (`refreshEngines`), and a restart's ending draws the page itself (#2014's gate).
+  if (state.engineState === "unavailable" && !engineRecheckRunning && !restartRunning
+      && ["engines", "engine-detail"].includes(currentViewName())) {
+    renderEngines();
+  }
   await loadVersions(engine, current);
   if (!current()) return {cancelled: true};
   // The Schedules page's switches and its old-engine note follow this answer, from what
@@ -1482,6 +1536,538 @@ async function refreshGoogleFinance() {
   }
 }
 
+// ---- the exchange-rate sheet (#2185, design #2186) ---------------------------
+//
+// The card's words and their order are ratesheet.js's (sheetStatus, sheetNote), shared
+// with the hourly check the service worker runs; this draws them and runs the presses.
+// What is kept between visits is in chrome.storage.local, never in this page.
+//
+// The add-in's link (#2196): `draft` is what the owner typed and has not saved (null when
+// the field shows the saved link), `linkSeq` numbers each Save so an answer that arrives
+// after a newer edit is dropped, `refusal` is the last Save's refusal, and `copied` is
+// the Copy button's own word for a moment ("copied" or "failed").
+
+const fxSheet = {stored: {}, peek: null, readError: null, file: null, busy: "",
+                 copyTimer: null, draft: null, linkSeq: 0, checking: false, refusal: null,
+                 copied: ""};
+
+function fxSheetClock(iso) {
+  const time = window.ScrapeXTime;
+  return time && time.isInstant(iso) ? time.format(iso, "time") : String(iso || "");
+}
+
+/** A time with its day, "17 Dec, 09:02": every dated line of the card says it this way. */
+function fxSheetWhen(iso) {
+  const time = window.ScrapeXTime;
+  return time && time.isInstant(iso) ? time.format(iso, "short") : String(iso || "");
+}
+
+function fxSheetWritten(stored) {
+  if (isLocked(stored) && !stored.writtenAt) return "—";
+  if (!stored.writtenAt) return "Not yet";
+  return fxSheetWhen(stored.writtenAt);
+}
+
+function fxSheetRows(n, word = "row") {
+  return `${Number(n || 0).toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+}
+
+function fxSheetAccount() {
+  return (state.account && state.account.email) || "";
+}
+
+function setFxSheetBusyLabel(id, busy, words) {
+  const button = $(id);
+  const label = button.querySelector("span") || button;
+  if (!button.dataset.idle) button.dataset.idle = label.textContent;
+  // aria-disabled, not disabled: the button keeps its focus while it works, and a second
+  // press is refused by the handler rather than by taking the control away (#2186).
+  if (busy) button.setAttribute("aria-disabled", "true");
+  else button.removeAttribute("aria-disabled");
+  label.textContent = busy ? words : button.dataset.idle;
+}
+
+function renderExchangeRateSheet() {
+  const stored = fxSheet.stored || {};
+  const account = fxSheetAccount();
+  const peek = fxSheet.peek;
+  const file = fxSheet.file;
+  const trashed = Boolean(stored.id && file && file.trashed);
+  const missing = Boolean(stored.id && file && file.missing);
+  let status;
+  if (fxSheet.busy === "restoring") {
+    status = {tone: "loading", title: "Restoring the sheet", detail: "In your Google Drive"};
+  } else if (state.engineUp && fxSheet.readError && !isLocked(stored)) {
+    status = {tone: "error", title: "The engine could not list the rates",
+              detail: fxSheet.readError};
+  } else {
+    status = sheetStatus({
+      engineUp: state.engineUp, account, stored, file,
+      summary: peek && peek.summary, pending: peek ? peek.pending : 0,
+      clock: fxSheetClock, when: fxSheetWhen,
+    });
+  }
+  const surface = $("fx-sheet-state");
+  surface.dataset.tone = status.tone;
+  $("fx-sheet-state-title").textContent = status.title;
+  $("fx-sheet-state-detail").textContent = status.detail;
+
+  const summary = (peek && peek.summary) || null;
+  $("fx-sheet-facts").classList.toggle("hidden", trashed);
+  $("fx-sheet-history").textContent = fxSheetRows(summary ? summary.keys : 0);
+  $("fx-sheet-latest").textContent = summary
+    ? `${fxSheetRows(peek.latest.length)} · ${fxSheetRows(summary.banks, "bank")}`
+    : fxSheetRows(0);
+  $("fx-sheet-written").textContent = fxSheetWritten(stored);
+
+  const locked = isLocked(stored) || Boolean(fxSheet.busy);
+  const otherAccount = Boolean(stored.id && stored.account && account
+                               && stored.account !== account);
+  const ready = state.engineUp && Boolean(account);
+  const showCreate = !stored.id || missing;
+  $("fx-sheet-create").classList.toggle("hidden", !showCreate);
+  $("fx-sheet-create").disabled = !ready || !summary || !summary.keys;
+  setFxSheetBusyLabel("fx-sheet-create",
+                      showCreate && locked && fxSheet.busy !== "restoring", "Creating…");
+  $("fx-sheet-restore").classList.toggle("hidden", !trashed);
+  $("fx-sheet-restore").disabled = !ready;
+  setFxSheetBusyLabel("fx-sheet-restore", fxSheet.busy === "restoring", "Restoring…");
+  const showUpdate = Boolean(stored.id) && !trashed && !missing;
+  $("fx-sheet-update").classList.toggle("hidden", !showUpdate);
+  $("fx-sheet-update").disabled = !ready || otherAccount;
+  setFxSheetBusyLabel("fx-sheet-update", showUpdate && locked, "Updating…");
+
+  const open = $("fx-sheet-open");
+  open.classList.toggle("hidden", !stored.id || trashed || missing || !stored.url);
+  if (stored.url) open.href = stored.url;
+  $("fx-sheet-link").classList.toggle("hidden", !stored.id || trashed || missing);
+  renderExchangeRateSheetLink(stored);
+
+  const note = trashed || missing ? "" : sheetNote({account, stored});
+  $("fx-sheet-publish-step").classList.toggle("hidden", !note);
+  $("fx-sheet-publish-text").textContent = note;
+
+  $("fx-sheet-auto").closest(".fx-sheet-auto-row")
+    .classList.toggle("hidden", !stored.id || trashed);
+  $("fx-sheet-auto").checked = Boolean(stored.auto);
+}
+
+/** The link field: one button that is Save until the link is kept, then Copy (#2196). */
+function fxSheetLinkMode(stored) {
+  if (fxSheet.checking) return "checking";
+  const saved = addInLink(stored);
+  if (fxSheet.draft !== null && fxSheet.draft.trim() !== saved) return "save";
+  return saved ? "copy" : "save";
+}
+
+function renderExchangeRateSheetLink(stored) {
+  const saved = addInLink(stored);
+  const mode = fxSheetLinkMode(stored);
+  const input = $("fx-sheet-tsv");
+  // What he typed survives every redraw, the storage listener's included.
+  const shown = fxSheet.draft !== null ? fxSheet.draft : saved;
+  if (input.value !== shown) input.value = shown;
+
+  const button = $("fx-sheet-copy");
+  const words = mode === "checking" ? "Checking…"
+    : mode === "save" ? "Save"
+    : fxSheet.copied === "copied" ? "Copied"
+    : fxSheet.copied === "failed" ? "Press Ctrl+C" : "Copy";
+  button.querySelector("span").textContent = words;
+  button.querySelector("use").setAttribute("href", mode === "checking" ? "#material-sync"
+    : mode === "save" ? "#material-check" : "#material-content-copy");
+  button.dataset.mode = mode;
+  // aria-disabled while checking: the button keeps its focus, and the handler refuses a
+  // second press (#2186's rule for the card's buttons).
+  if (mode === "checking") button.setAttribute("aria-disabled", "true");
+  else button.removeAttribute("aria-disabled");
+  button.disabled = mode === "save" && !input.value.trim();
+
+  const editing = mode !== "copy";
+  $("fx-sheet-link-hint").textContent = editing ? PUBLISH_STEPS : SAVED_HINT;
+
+  let text;
+  let problem = false;
+  if (mode === "checking") {
+    text = "Checking the link…";
+  } else if (fxSheet.refusal) {
+    text = refusalText(fxSheet.refusal);
+    problem = true;
+  } else if (saved && mode === "save" && input.value.trim()) {
+    text = NOT_CHECKED;
+  } else if (saved) {
+    text = linkText(stored, {when: fxSheetWhen});
+    problem = linkNeedsAttention(stored);
+  } else {
+    text = stored.recreated ? RECREATED_LINK : NO_LINK;
+  }
+  const result = $("fx-sheet-copy-result");
+  if (result.textContent !== text) result.textContent = text;
+  result.classList.toggle("err", problem);
+  // Invalid input is only a link he pasted and Save refused; a kept link that fails a
+  // later check is not his input's fault, so it is described, not marked invalid.
+  if (fxSheet.refusal) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+}
+
+async function saveExchangeRateSheetLink() {
+  if (fxSheet.checking) return;
+  const seq = ++fxSheet.linkSeq;
+  const text = $("fx-sheet-tsv").value;
+  fxSheet.checking = true;
+  fxSheet.refusal = null;
+  renderExchangeRateSheet();
+  try {
+    const stored = await readStored();
+    // A sheet written before #2196 has no header on record yet; the engine's answer has it.
+    const header = stored.header || (fxSheet.peek && fxSheet.peek.header) || null;
+    const answer = await saveLink(text, header ? {...stored, header} : stored);
+    // He edited the field while Google answered: this answer is for text that is gone.
+    if (seq !== fxSheet.linkSeq) return;
+    if (answer.record) {
+      // The link alone: a write run may be saving the sheet's record meanwhile (#2196).
+      await writeLink(answer.record.link);
+      fxSheet.stored = {...fxSheet.stored, link: answer.record.link};
+      fxSheet.draft = null;
+    } else {
+      fxSheet.refusal = answer.refused;
+    }
+  } catch (err) {
+    // A store that refused the write, or any other surprise: said under the field, and
+    // the button is free again.
+    if (seq === fxSheet.linkSeq) {
+      fxSheet.refusal = {result: "failed", message: String((err && err.message) || err)};
+    }
+  } finally {
+    if (seq === fxSheet.linkSeq) {
+      fxSheet.checking = false;
+      renderExchangeRateSheet();
+    }
+  }
+}
+
+function editExchangeRateSheetLink(event) {
+  fxSheet.draft = event.target.value;
+  fxSheet.refusal = null;
+  fxSheet.copied = "";
+  // A Save still in flight answers for the old text: drop it, and let him save again.
+  if (fxSheet.checking) {
+    fxSheet.linkSeq += 1;
+    fxSheet.checking = false;
+  }
+  renderExchangeRateSheet();
+}
+
+function pressExchangeRateSheetLink() {
+  const mode = $("fx-sheet-copy").dataset.mode;
+  if (mode === "save") return saveExchangeRateSheetLink();
+  if (mode === "copy") return copyExchangeRateSheetLink();
+  return undefined;
+}
+
+async function loadExchangeRateSheet({askGoogle = true} = {}) {
+  fxSheet.stored = await readStored();
+  fxSheet.readError = null;
+  if (state.engineUp) {
+    try {
+      fxSheet.peek = await readEnginePage(fxSheet.stored.lastId || 0,
+                                          {base: await backendBase(), peek: true});
+    } catch (err) {
+      fxSheet.peek = null;
+      fxSheet.readError = err.message;
+    }
+  }
+  if (askGoogle && fxSheet.stored.id && state.token && !isLocked(fxSheet.stored)
+      && fxSheet.stored.account === fxSheetAccount()) {
+    try {
+      fxSheet.file = await fileState(state.token, fxSheet.stored.id);
+    } catch (err) {
+      // Only Google's 404 says the file is gone; any other refusal is the last outcome's
+      // business, and the card keeps what it knew.
+      if (err.kind === "missing") fxSheet.file = {missing: true};
+    }
+  }
+  renderExchangeRateSheet();
+}
+
+async function runExchangeRateSheet({recreate = false} = {}) {
+  if (fxSheet.busy || isLocked(await readStored())) return;
+  fxSheet.busy = "writing";
+  renderExchangeRateSheet();
+  const account = fxSheetAccount();
+  const startedAt = new Date().toISOString();
+  try {
+    const base = await backendBase();
+    const {record} = await updateSheet(state.token, {
+      stored: await readStored(), account, recreate, startedAt,
+      readPage: (afterId) => readEnginePage(afterId, {base}),
+      save: async (record) => {
+        await writeStored(record);
+        // The record the run began from carries its link as it was then; the link saved
+        // since is the card's, and a recreated sheet (a new id) drops it (#2196).
+        fxSheet.stored = withLink(record, fxSheet.stored.link);
+        renderExchangeRateSheet();
+      },
+    });
+    await writeStored({...record, outcome: {at: new Date().toISOString(), ok: true,
+                                            automatic: false}});
+    fxSheet.file = {trashed: false};
+  } catch (err) {
+    const latest = await readStored();
+    delete latest.running;
+    if (err.kind === "trashed") fxSheet.file = {trashed: true};
+    else if (err.kind === "missing") fxSheet.file = {missing: true};
+    const gone = err.kind === "trashed" || err.kind === "missing";
+    await writeStored(gone ? latest : {...latest, outcome: outcomeOf(err)});
+  }
+  // Update now checks the saved link too, whatever the write did (#2196).
+  try {
+    const checked = await checkSavedLink(await readStored(), {runStartedAt: startedAt});
+    if (checked.link) await writeCheck(checked.link);
+  } finally {
+    fxSheet.busy = "";
+    await loadExchangeRateSheet({askGoogle: false});
+  }
+}
+
+async function restoreExchangeRateSheet() {
+  if (fxSheet.busy) return;
+  fxSheet.busy = "restoring";
+  renderExchangeRateSheet();
+  try {
+    await restoreFile(state.token, fxSheet.stored.id);
+    fxSheet.file = {trashed: false};
+  } catch (err) {
+    const latest = await readStored();
+    await writeStored({...latest, outcome: outcomeOf(err)});
+  } finally {
+    fxSheet.busy = "";
+  }
+  if (fxSheet.file && !fxSheet.file.trashed) await runExchangeRateSheet();
+  else await loadExchangeRateSheet({askGoogle: false});
+}
+
+/**
+ * Copy says how it went on its own button, never in the result line, which keeps the
+ * link's last check (#2196). A refused clipboard leaves the link selected for Ctrl+C.
+ */
+async function copyExchangeRateSheetLink() {
+  const input = $("fx-sheet-tsv");
+  clearTimeout(fxSheet.copyTimer);
+  try {
+    await navigator.clipboard.writeText(input.value);
+    fxSheet.copied = "copied";
+  } catch (_) {
+    fxSheet.copied = "failed";
+    input.focus();
+    input.select();
+  }
+  renderExchangeRateSheet();
+  fxSheet.copyTimer = setTimeout(() => {
+    fxSheet.copied = "";
+    renderExchangeRateSheet();
+  }, 3000);
+}
+
+async function switchExchangeRateSheet() {
+  const on = $("fx-sheet-auto").checked;
+  const stored = await readStored();
+  try {
+    await armAlarm(on);
+    await writeStored({...stored, auto: on});
+    fxSheet.stored = {...stored, auto: on};
+  } catch (err) {
+    $("fx-sheet-auto").checked = Boolean(stored.auto);
+    out("finance-msg", "the hourly check could not be " + (on ? "armed" : "stopped") +
+        ": " + esc(err.message), "err");
+  }
+  renderExchangeRateSheet();
+}
+
+// ---- the diesel sheet (#2198, design #2204) -----------------------------------
+//
+// In the Console, which never calls the engine (console.js:4): this card reads
+// chrome.storage only and asks the service worker (dieselalarm.js) by message, and the
+// worker reads the engine and writes Google. The words and their order are
+// dieselsheet.js's. `waiting` is a press the worker has not answered yet; `draft`,
+// `linkSeq`, `checking` and `refusal` are the link field's, as the exchange-rate card's.
+
+const dsSheet = {stored: {}, waiting: "", error: "", draft: null, linkSeq: 0, checking: false,
+                 refusal: null};
+
+function renderDieselSheet() {
+  const stored = dsSheet.stored || {};
+  const account = fxSheetAccount();
+  const trashed = Boolean(stored.id && stored.file && stored.file.trashed);
+  const missing = Boolean(stored.id && stored.file && stored.file.missing);
+  const otherAccount = Boolean(stored.id && stored.account && account
+                               && stored.account !== account);
+  const status = dsSheet.error && !isLocked(stored)
+    ? {tone: "error", title: dsSheet.error, detail: "Press Update now"}
+    : dieselStatus({account, stored, waiting: Boolean(dsSheet.waiting),
+                    clock: fxSheetClock, when: fxSheetWhen});
+  $("ds-sheet-state").dataset.tone = status.tone;
+  $("ds-sheet-state-title").textContent = status.title;
+  $("ds-sheet-state-detail").textContent = status.detail;
+
+  // The facts state the sheet as written; before the first write ends, what it will hold.
+  const engine = stored.engine || {};
+  const summary = engine.summary || {};
+  const shown = Boolean(stored.id) && !trashed && !missing && !otherAccount;
+  $("ds-sheet-facts").classList.toggle("hidden", !shown);
+  $("ds-sheet-countries").textContent =
+    Number(stored.writtenAt ? stored.countries : summary.countries || 0).toLocaleString("en-US");
+  $("ds-sheet-rows").textContent =
+    Number(stored.writtenAt ? stored.rows : summary.rows || 0).toLocaleString("en-US");
+  $("ds-sheet-written").textContent = stored.writtenAt ? fxSheetWhen(stored.writtenAt) : "Not yet";
+
+  const locked = isLocked(stored) || Boolean(dsSheet.waiting);
+  const ready = Boolean(engine.up) && Boolean(account);
+  const showCreate = !stored.id || missing;
+  $("ds-sheet-create").classList.toggle("hidden", !showCreate);
+  $("ds-sheet-create").disabled = !ready || !summary.rows;
+  setFxSheetBusyLabel("ds-sheet-create", showCreate && locked && dsSheet.waiting !== "restore",
+                      "Creating…");
+  $("ds-sheet-restore").classList.toggle("hidden", !trashed);
+  $("ds-sheet-restore").disabled = !ready;
+  setFxSheetBusyLabel("ds-sheet-restore", trashed && locked, "Restoring…");
+  const showUpdate = Boolean(stored.id) && !trashed && !missing && !otherAccount;
+  $("ds-sheet-update").classList.toggle("hidden", !showUpdate);
+  $("ds-sheet-update").disabled = !ready;
+  setFxSheetBusyLabel("ds-sheet-update", showUpdate && locked, "Updating…");
+
+  const open = $("ds-sheet-open");
+  open.classList.toggle("hidden", !shown || !stored.url);
+  if (stored.url) open.href = stored.url;
+  // No link to give before the first write has made the rows a link would show.
+  $("ds-sheet-link").classList.toggle("hidden", !shown || (!stored.writtenAt && locked));
+  renderDieselSheetLink(stored);
+
+  const note = trashed || missing ? "" : sheetNote({account, stored});
+  $("ds-sheet-note").classList.toggle("hidden", !note);
+  $("ds-sheet-note-text").textContent = note;
+  $("ds-sheet-auto").closest(".fx-sheet-auto-row").classList.toggle("hidden", !shown);
+  $("ds-sheet-auto").checked = Boolean(stored.auto);
+}
+
+function renderDieselSheetLink(stored) {
+  const saved = (stored.link && stored.link.url) || "";
+  const input = $("ds-sheet-tsv");
+  // What he typed survives every redraw, the storage listener's included (state 25).
+  const shown = dsSheet.draft !== null ? dsSheet.draft : saved;
+  if (input.value !== shown) input.value = shown;
+  const editing = dsSheet.draft !== null && dsSheet.draft.trim() !== saved;
+  const button = $("ds-sheet-save");
+  button.querySelector("span").textContent = dsSheet.checking ? "Checking…" : "Save";
+  if (dsSheet.checking) button.setAttribute("aria-disabled", "true");
+  else button.removeAttribute("aria-disabled");
+  button.disabled = !dsSheet.checking && (!input.value.trim() || !editing);
+  $("ds-sheet-link-hint").textContent = !saved || editing
+    ? (stored.recreated && !saved ? DS_RECREATED : DS_PUBLISH_STEPS) : DS_SAVED_HINT;
+
+  let text = "\u00a0";
+  let problem = false;
+  if (dsSheet.checking) {
+    text = "Checking the link…";
+  } else if (dsSheet.refusal) {
+    text = dieselRefusalText(dsSheet.refusal);
+    problem = true;
+  } else if (editing && saved) {
+    text = NOT_CHECKED;
+  } else if (saved) {
+    text = dieselLinkText(stored, {when: fxSheetWhen});
+    problem = dieselLinkNeedsAttention(stored);
+  } else if (!editing) {
+    text = NO_LINK;
+  }
+  const result = $("ds-sheet-save-result");
+  if (result.textContent !== text) result.textContent = text;
+  result.classList.toggle("err", problem);
+  if (dsSheet.refusal) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+}
+
+async function loadDieselSheet({peek = true} = {}) {
+  try {
+    dsSheet.stored = await readDieselStored();
+  } catch (err) {
+    dsSheet.error = String((err && err.message) || err);
+  }
+  renderDieselSheet();
+  if (peek) askDieselWorker("peek");
+}
+
+/** A message to the worker; its outcome lands in storage, and the listener redraws. */
+async function askDieselWorker(action) {
+  if (action !== "peek") {
+    if (dsSheet.waiting || isLocked(dsSheet.stored)) return;
+    dsSheet.waiting = action;
+    dsSheet.error = "";
+    renderDieselSheet();
+  }
+  try {
+    const answer = await chrome.runtime.sendMessage({type: DS_MESSAGE, action});
+    if (answer && answer.ok === false) dsSheet.error = answer.error;
+  } catch (err) {
+    dsSheet.error = `The background worker did not answer: ${(err && err.message) || err}`;
+  } finally {
+    if (action !== "peek") dsSheet.waiting = "";
+  }
+  await loadDieselSheet({peek: false});
+}
+
+async function saveDieselSheetLink() {
+  if (dsSheet.checking) return;
+  const seq = ++dsSheet.linkSeq;
+  dsSheet.checking = true;
+  dsSheet.refusal = null;
+  renderDieselSheet();
+  try {
+    const answer = await saveDieselLink($("ds-sheet-tsv").value, await readDieselStored());
+    if (seq !== dsSheet.linkSeq) return;  // he edited the field while Google answered
+    if (answer.link) {
+      await writeDieselLink(answer.link);
+      dsSheet.stored = {...dsSheet.stored, link: answer.link};
+      dsSheet.draft = null;
+    } else {
+      dsSheet.refusal = answer.refused;
+    }
+  } catch (err) {
+    if (seq === dsSheet.linkSeq) {
+      dsSheet.refusal = {result: "failed", message: String((err && err.message) || err)};
+    }
+  } finally {
+    if (seq === dsSheet.linkSeq) {
+      dsSheet.checking = false;
+      renderDieselSheet();
+    }
+  }
+}
+
+function editDieselSheetLink(event) {
+  dsSheet.draft = event.target.value;
+  dsSheet.refusal = null;
+  if (dsSheet.checking) {
+    dsSheet.linkSeq += 1;
+    dsSheet.checking = false;
+  }
+  renderDieselSheet();
+}
+
+async function switchDieselSheet() {
+  const on = $("ds-sheet-auto").checked;
+  try {
+    await armAlarm(on, chrome.alarms, DS_ALARM, DS_PERIOD_MINUTES);
+    await writeDieselAuto(on);
+    dsSheet.stored = {...dsSheet.stored, auto: on};
+  } catch (err) {
+    $("ds-sheet-auto").checked = Boolean(dsSheet.stored.auto);
+    dsSheet.error = `The daily check could not be ${on ? "armed" : "stopped"}: ` +
+      `${(err && err.message) || err}`;
+  }
+  renderDieselSheet();
+}
+
 // ---- display time zone (spec 33) -------------------------------------------
 //
 // The panel owns the CONTROL; timezone.js owns the preference, the sharing and
@@ -1585,7 +2171,8 @@ function sourceIdentity(source, compact = false, metricValue = null, metricLabel
     ? `<span class="source-identity-name" dir="auto">${esc(source.source_name_ar)}</span>` : "";
   return `<span class="source-identity${compact ? " source-identity-compact" : ""}">
     <strong class="source-identity-domain" dir="${domain ? "ltr" : "auto"}">${
-      // WRAP (Jobs only, his choice D): a break after each dot, never inside a label.
+      // WRAP (his choice D: Jobs, Schedules and Activity): a break after each dot,
+      // never inside a label.
       wrap ? (domain || name).split(".").map(esc).join(".<wbr>") : esc(domain || name)}</strong>
     ${domain || arabic ? `<span class="source-identity-names"><span class="source-identity-name-en" dir="ltr">${esc(name)}</span>${
       arabic ? '<span class="source-identity-separator" aria-hidden="true">·</span>' : ""
@@ -1705,6 +2292,20 @@ function renderSites() {
           stopped${stopped ? " " + stopped : ""}. Resume continues from
           there and re-fetches none of them; starting a run discards them.</span>
         </span>` : "";
+      // A FIRST CRAWL THAT STOPPED PARTWAY, said on its own row. The source holds rows, so
+      // Run offers Update, and Update reads what changed; the engine reads the areas the
+      // first crawl did not reach before that, and this line is where he learns so. The
+      // numbers are the engine's (`first_crawl`: sent once part of it is read and while
+      // it is incomplete; `stopped_at` is when the last crawl that left areas unread
+      // ended, so the sentence holds after an update that read some of them too).
+      const partial = s.first_crawl;
+      const partialBlock = partial ? `<span class="source-row-kept">
+          <span><strong>${fmtCount(partial.read)} of ${fmtCount(partial.of)} ${
+            esc(partial.unit)} read</strong> when the last crawl stopped${
+            partial.stopped_at ? " " + fmtStopped(partial.stopped_at) : ""}. An update
+          reads ${partial.of - partial.read === 1 ? "the last one"
+            : `the other ${fmtCount(partial.of - partial.read)}`} first.</span>
+        </span>` : "";
       return `<div class="srow ${ready ? "" : "off"}">
         <label>
           <input type="checkbox" data-key="${esc(s.source_key)}" ${checked} ${ready ? "" : "disabled"}>
@@ -1713,7 +2314,7 @@ function renderSites() {
         <span class="source-row-actions">
           ${auto}${reason}
         </span>
-        ${keptBlock}
+        ${keptBlock}${partialBlock}
       </div>`;
     }).join("");
     box.querySelectorAll("input[data-key]").forEach((cb) =>
@@ -2790,6 +3391,19 @@ function syncModeChoices() {
     ? { update: true, initial_crawl: true, full_rebuild: true, history_backfill: true }
     : { update: withData > 0, initial_crawl: without > 0, full_rebuild: withData > 0,
         history_backfill: allHistory };
+  // A MODE THE ENGINE SAYS A SOURCE CANNOT RUN, with the engine's sentence for why
+  // (`runs_blocked`, mode → sentence). A tender source keeps every notice as it was read,
+  // so a rebuild has nothing to archive; the route refuses it too. #1038's per-source
+  // `runnable` list (`available`, `blocked_because`) is the whole of this idea, approved
+  // and not built, and replaces this block when it lands.
+  const blockedSay = [];
+  for (const mode of Object.keys(allow)) {
+    const why = chosen.map((s) => (s.runs_blocked || {})[mode]).filter(Boolean);
+    // SAID ONLY WHERE IT CHANGES WHAT IS OFFERED: a source with no data has no rebuild on
+    // offer anyway, and three lines at 320 px explaining an option already off is noise.
+    if (why.length && allow[mode]) blockedSay.push(...why);
+    if (why.length) allow[mode] = false;
+  }
   const select = $("run-mode");
   for (const option of select.options) option.disabled = !allow[option.value];
   let note = "";
@@ -2797,6 +3411,17 @@ function syncModeChoices() {
     note = "The selected sites have no data yet, so this run is their first crawl.";
   } else if (chosen.length > 0 && without === 0) {
     note = "Every selected site already has data, so a first crawl is not on offer.";
+  }
+  // A FIRST CRAWL THAT STOPPED PARTWAY IS FINISHED BY THE UPDATE, and the row says so; the
+  // note above, about data already held, would read as if nothing were left of it.
+  const unfinished = chosen.filter((s) => s.first_crawl);
+  if (unfinished.length) {
+    note = unfinished.map((s) => {
+      const left = s.first_crawl.of - s.first_crawl.read;
+      return `Update finishes the initial crawl of ${sourceDomain(s.base_url) ||
+        s.source_name} first: ${left === 1 ? `1 of its ${s.first_crawl.unit} is`
+        : `${fmtCount(left)} ${s.first_crawl.unit} are`} not read yet.`;
+    }).join(" ");
   }
   if (chosen.length > 0 && !allHistory) {
     const capable = state.sources.filter((s) => s.supports_history)
@@ -2806,6 +3431,7 @@ function syncModeChoices() {
         capable.join(", ") + ".";
     }
   }
+  if (blockedSay.length) note += (note ? " " : "") + blockedSay.join(" ");
   if (!allow[select.value]) {
     // The mode the owner had chosen stopped being meaningful for this
     // selection. Switching silently would run something they did not pick, so
@@ -2860,7 +3486,17 @@ function focusAccountSummary() {
 
 function focusSignin() {
   const btn = $("signin");
-  if (btn) btn.focus({ preventScroll: true });
+  if (!btn) return;
+  btn.focus({ preventScroll: true });
+  keepSigninInView();
+}
+
+/** A card taller than a short panel scrolls inside itself; the button he
+ *  presses next is brought into that view, never off it (WCAG 2.2 SC 2.4.11). The
+ *  card is the scroller, so `nearest` moves only the card. */
+function keepSigninInView() {
+  const btn = $("signin");
+  if (btn && document.activeElement === btn) btn.scrollIntoView({block: "nearest"});
 }
 
 function setGoogleButtonScheme() {
@@ -2869,7 +3505,7 @@ function setGoogleButtonScheme() {
   // JavaScript hook on a class means a CSS tidy can silently unwire the button.
   // The attribute is already what this function reads, so it is also what it
   // should select on.
-  $("welcome-signed-out").querySelectorAll("img[data-scheme]").forEach((img) => {
+  $("signin").querySelectorAll("img[data-scheme]").forEach((img) => {
     img.classList.toggle("hidden", img.dataset.scheme !== scheme);
   });
 }
@@ -2927,90 +3563,160 @@ async function endCurrentAccountSession() {
   } catch (_) { /* the panel works without the directory */ }
 }
 
+
+function clearAccountState() {
+  state.token = "";
+  state.account = null;
+  state.accountStatus = null;
+}
+
+/** Write a status sentence into a region that is already on screen, so it is spoken.
+ *  A sign-in line holds one sentence, so a newer one cancels a pending older one: a
+ *  sentence never lands after a later one cleared it (#1544). The cancel is the sign-in
+ *  lines' own, not announceIn's, which Jobs and Activity share (#2015's merge gate). */
+const pendingSignInLines = new WeakMap();
+function sayStatus(node, text) {
+  clearTimeout(pendingSignInLines.get(node));
+  pendingSignInLines.set(node, announceIn(node, text));
+  node.classList.toggle("hidden", !text);
+}
+
+/** Studio's ShellFallback (ShellFallback.tsx@86c813ec:12-43). The loader stays,
+ *  and under it a sentence and the way on appear once the check outlasts its deadline. */
+function showCheckingHelp(text) {
+  $("checking-help").append($("signin"));
+  $("checking-help").classList.remove("hidden");
+  // The page has something to say and a control to offer, so it is no longer busy:
+  // ARIA lets assistive technology ignore changes inside a busy subtree.
+  $("profile-stage").setAttribute("aria-busy", "false");
+  sayStatus($("checking-help-text"), text);
+}
+
+function hideCheckingHelp() {
+  const help = $("checking-help");
+  if (!help || help.classList.contains("hidden")) return false;
+  const hadFocus = help.contains(document.activeElement);
+  help.classList.add("hidden");
+  sayStatus($("checking-help-text"), "");
+  $("signin-status").before($("signin"));
+  return hadFocus;
+}
+
+/** The opening check says only what he can act on, or what is wrong; a press hears all. */
+function visibleProblem(result, interactive) {
+  if (interactive) return {...result, interactive: true};
+  if (["failed", "offline", "partial"].includes(result.state)) {
+    return {...result, interactive: false};
+  }
+  return null;
+}
+
+/** ONE way a token answer becomes the screen (#1544, #2005), whether it came
+ *  on time or late, from the opening check or from a press. */
+async function settleTokenAnswer(result, {interactive, current, late = false}) {
+  if (!current()) return {state: "stale"};
+  const focusWasOnAButton = document.activeElement === $("signin");
+  // Focus that sat on the help's button must land somewhere when the help goes:
+  // the summary on a sign-in, the card's own button otherwise (WCAG 2.2 SC 2.4.3).
+  const helpHadFocus = hideCheckingHelp();
+  if (!signsIn(result)) {
+    clearAccountState();
+    // #858 option (a): a partial grant is not a sign-in. The press that follows must
+    // drop Chrome's cached token first, or Chrome returns it again without asking.
+    state.partialToken = result.state === "partial" ? result.token : "";
+    setChecking(false);
+    renderAccount({tokenProblem: visibleProblem(result, interactive)});
+    if (helpHadFocus) focusSignin();
+    return result;
+  }
+  state.partialToken = "";
+  // Busy again while Google is asked who this is (up to 6 s, startup.js:8).
+  $("profile-stage").setAttribute("aria-busy", "true");
+  const accountResult = await accountFor(result.token, window.fetch,
+                                         {signal: pageController.signal});
+  if (!current()) return {state: "stale"};
+  if (accountResult.state === "unauthorized") {
+    await forgetToken(result.token);
+    if (!current()) return {state: "stale"};
+    clearAccountState();
+    setChecking(false);
+    renderAccount({tokenProblem: {
+      state: "authorization-required", interactive, detail: SIGNIN_WORDS.authRequired,
+    }});
+    if (helpHadFocus) focusSignin();
+    return {state: "authorization-required"};
+  }
+  state.token = result.token;
+  state.tokenFromChrome = true;
+  state.account = accountResult.state === "ok" ? accountResult.account : null;
+  state.accountStatus = accountResult.state === "ok" ? null : accountResult;
+  // THE DIRECTORY IS UPDATED BEFORE THE CARD IS DRAWN (2026-08-12): rendering first
+  // drew the account that had just signed in as a signed-out row under itself.
+  if (state.account) await rememberSignedInAccount(state.account);
+  if (!current()) return {state: "stale"};
+  setChecking(false);
+  renderAccount({});
+  // A press's success moves focus in the click handler; an answer that arrives
+  // while focus sits on a button that has just gone takes it to the summary.
+  if (late && focusWasOnAButton) focusAccountSummary();
+  return {...result, account: state.account};
+}
+
+/** ScrapeX's own code threw while settling an answer: said, never swallowed. */
+function drawOwnError(error, interactive) {
+  clearAccountState();
+  hideCheckingHelp();
+  setChecking(false);
+  renderAccount({tokenProblem: {
+    state: "failed", interactive, title: SIGNIN_WORDS.ownErrorTitle,
+    detail: SIGNIN_WORDS.ownError((error && error.message) || String(error)),
+  }});
+}
+
 async function loadAccount({ interactive = false } = {}) {
   const generation = ++accountGeneration;
   const current = () => generation === accountGeneration && !pageController.signal.aborted;
   markStartup("account-check-start", {interactive});
-  setChecking(true);
+  // Only the opening check draws the loader. A press keeps the card
+  // (connect-interstitials.mdx: one shell for loading, error and success).
+  if (!interactive) setChecking(true);
   // Read before asking Chrome: the directory is what the switcher paints, and
   // it is known from storage alone — it must not wait on a network round trip.
   await loadAccountDirectory();
+  let pending = false;
   try {
-    const result = await getToken({interactive, signal: pageController.signal});
-    if (!current()) return {state: "stale"};
-    if (result.state !== "ok") {
-      state.account = null;
-      state.token = "";
-      state.accountStatus = null;
-      const visibleProblem = interactive || ["timeout", "failed"].includes(result.state)
-        ? result : null;
-      renderAccount({tokenProblem: visibleProblem});
-      return result;
+    if (interactive && state.partialToken) {
+      await forgetToken(state.partialToken);
+      state.partialToken = "";
     }
-
-    const accountResult = await accountFor(
-      result.token, window.fetch, {signal: pageController.signal},
-    );
-    if (!current()) return {state: "stale"};
-    if (accountResult.state === "ok") {
-      state.token = result.token;
-      state.account = accountResult.account;
-      state.accountStatus = null;
-      // THE DIRECTORY IS UPDATED BEFORE THE CARD IS DRAWN, and the order is the
-      // whole fix. It used to render first and remember afterwards, so the card
-      // read `state.currentAccountId` while it still held the empty string left
-      // by the last sign-out — and the row for the account that had just signed
-      // in failed the `id !== currentAccountId` filter, appearing in the list
-      // BELOW the header, labelled "Signed out".
-      //
-      // Reported by the owner from the running panel on 2026-08-12: one
-      // account, signed in at the top and signed out two inches under it.
-      // Nothing re-rendered afterwards, so the contradiction simply stayed on
-      // screen. The state was never wrong; it was read one step too early.
-      await rememberSignedInAccount(accountResult.account);
-      renderAccount({});
-      return { ...result, account: accountResult.account };
-    }
-
-    if (accountResult.state === "unauthorized") {
-      await forgetToken(result.token);
-      if (!current()) return {state: "stale"};
-      state.token = "";
-      state.account = null;
-      state.accountStatus = null;
-      renderAccount({
-        tokenProblem: {
-          state: "authorization-required",
-          detail: "Google access isn’t currently granted. Sign in with Google to try again.",
-        },
-      });
-      return { state: "authorization-required" };
-    }
-
-    // Token is still valid, but the account lookup failed in a way we can
-    // explain and possibly retry.
-    state.token = result.token;
-    state.account = null;
-    state.accountStatus = accountResult;
-    renderAccount({});
-    return { ...result, accountStatus: accountResult };
-  } catch (error) {
-    if (!current()) return {state: "stale"};
-    state.token = "";
-    state.account = null;
-    state.accountStatus = null;
-    renderAccount({
-      tokenProblem: {
-        state: "failed",
-        detail: "Something went wrong while checking the account.",
+    const result = await getToken({
+      interactive, signal: pageController.signal,
+      // #2005: Chrome's answer after the deadline is still its answer.
+      onLate: (late) => {
+        const hadFocus = document.activeElement === $("signin");
+        return settleTokenAnswer(late, {interactive, current, late: true})
+          .catch((error) => {
+            if (!current()) return;
+            drawOwnError(error, interactive);
+            if (hadFocus) focusSignin();
+          });
       },
     });
-    return { state: "failed", detail: String(error && error.message) };
+    if (!current()) return {state: "stale"};
+    if (!interactive && result.state === "timeout") {
+      pending = true;
+      showCheckingHelp(SIGNIN_WORDS.checkingHelp);
+      return result;
+    }
+    return await settleTokenAnswer(result, {interactive, current});
+  } catch (error) {
+    if (!current()) return {state: "stale"};
+    drawOwnError(error, interactive);
+    return {state: "failed", detail: String(error && error.message)};
   } finally {
     if (current()) {
-      setChecking(false);
       markStartup("account-check-finish", {
-        signedIn: Boolean(state.token), interactive,
+        signedIn: Boolean(state.token), interactive, pending,
       });
     }
   }
@@ -3042,7 +3748,7 @@ async function loadAccountDetails() {
       renderAccount({
         tokenProblem: {
           state: "authorization-required",
-          detail: "Google access isn’t currently granted. Sign in with Google to try again.",
+          detail: SIGNIN_WORDS.authRequired,
         },
       });
       focusSignin();
@@ -3064,9 +3770,42 @@ function renderAccount({ tokenProblem = null } = {}) {
   // ordinary state of a machine nobody has signed in on yet.
   // The box appears only when it has something to say. An empty notice frame
   // reads as "something is wrong and we are not telling you".
-  const note = $("signin-problem");
-  note.textContent = tokenProblem ? tokenProblem.detail : "";
-  note.classList.toggle("hidden", !tokenProblem);
+  // connect-interstitials.mdx@86c813ec "Action feedback" (#1544).
+  // A blocked or changed card is an Admonition above the button; a press that
+  // failed is destructive text below it. The words are identity.js's.
+  let actionError = "";
+  let block = null;
+  if (tokenProblem) {
+    const {state: kind, title = "", detail = "", interactive: pressed} = tokenProblem;
+    if (kind === "no-chrome-account" || kind === "partial") {
+      block = {type: "warning", title, detail};
+    } else if (kind === "misconfigured") {
+      block = {type: "destructive", title, detail};
+    } else if (kind === "signed-out-locally") {
+      block = {type: "note", title, detail};
+    } else if (pressed) {
+      actionError = fullText({title, detail});
+    } else if (kind === "authorization-required") {
+      block = {type: "note", title: "", detail};
+    } else {
+      block = {type: "warning", title, detail};
+    }
+  }
+  $("signin-problem").textContent = actionError;
+  $("signin-problem-box").classList.toggle("hidden", !actionError);
+  const blocked = $("signin-blocked");
+  blocked.classList.toggle("hidden", !block);
+  blocked.classList.toggle("warning", Boolean(block && block.type === "warning"));
+  blocked.classList.toggle("destructive", Boolean(block && block.type === "destructive"));
+  blocked.querySelector("use").setAttribute("href",
+    block && block.type !== "note" ? "#material-warning" : "#material-info");
+  // Admonition.tsx@86c813ec:43 names the alert by its type (TYPE_LABEL).
+  blocked.setAttribute("aria-label",
+    {warning: "Warning", destructive: "Danger", note: "Note"}[block ? block.type : "note"]);
+  $("signin-blocked-title").textContent = block ? block.title : "";
+  $("signin-blocked-description").textContent = block ? block.detail : "";
+  // An Admonition drawn above a focused button pushes it down the card.
+  keepSigninInView();
 
   const status = $("account-detail-status");
   const retry = $("retry-account");
@@ -3534,13 +4273,13 @@ async function switchToAccount(id) {
   if (!account) return;
   closeAccountMenu();
   const result = await authorize({ email: account.email, interactive: false });
-  if (result.state !== "ok" && result.state !== "partial") {
+  if (!signsIn(result)) {
     // GOOGLE REFUSED TO ANSWER SILENTLY, which is what "signed out" MEANS here
     // — the session this account needed is gone. Recording it turns the row
     // into the one the design already draws, with Sign in on it, instead of
     // leaving a switch that fails the same way every time it is pressed.
     state.signedOutAccounts.add(id);
-    setAccountsStatus(result.detail);
+    setAccountsStatus(fullText(result));
     renderAccountsCard();
     return;
   }
@@ -3553,8 +4292,8 @@ async function signInToAccount(id) {
   if (!account) return;
   closeAccountMenu();
   const result = await authorize({ email: account.email, interactive: true });
-  if (result.state !== "ok" && result.state !== "partial") {
-    setAccountsStatus(result.detail);
+  if (!signsIn(result)) {
+    setAccountsStatus(fullText(result));
     return;
   }
   state.signedOutAccounts.delete(id);
@@ -3564,8 +4303,8 @@ async function signInToAccount(id) {
 async function addAnotherAccount() {
   closeAccountMenu();
   const result = await authorize({ interactive: true });
-  if (result.state !== "ok" && result.state !== "partial") {
-    setAccountsStatus(result.detail);
+  if (!signsIn(result)) {
+    setAccountsStatus(fullText(result));
     return;
   }
   await adoptAuthorizedAccount(result.token);
@@ -3580,6 +4319,7 @@ async function adoptAuthorizedAccount(token) {
     return;
   }
   state.token = token;
+  state.tokenFromChrome = false;
   state.account = lookup.account;
   state.accountStatus = null;
   await rememberSignedInAccount(lookup.account);
@@ -3616,7 +4356,9 @@ async function endOtherAccountSession(account) {
     renderAccountsCard();
   };
 
-  if (minted.state !== "ok" && minted.state !== "partial") {
+  // Whether there is a grant to END, not whether this signs him in: a partial
+  // grant is still a grant to revoke, so this is `token`, not signsIn().
+  if (!minted.token) {
     marked();
     setAccountsStatus(`${accountLabel(account)} is signed out.`);
     return;
@@ -3635,8 +4377,8 @@ async function endOtherAccountSession(account) {
   // alone leaves the tests green, and breaking both does not.
   setAccountsStatus(ended.revoked
     ? `${accountLabel(account)} is signed out.`
-    : `${accountLabel(account)} is signed out here. ${ended.detail} Google may `
-      + "still list ScrapeX under that account's permissions.");
+    : `${accountLabel(account)} is signed out here. ${ended.detail} `
+      + SIGNIN_WORDS.otherAccessStands);
 }
 
 async function signOutOfAccount(id) {
@@ -3990,7 +4732,17 @@ let engineRecheckRunning = false;
 // answer landed announced a finished recheck while Check again was still
 // disabled and the release feed still out.
 function refreshEngineBusy() {
-  setEngineBusy(engineRecheckRunning || state.engineState === "checking");
+  const checking = engineRecheckRunning || state.engineState === "checking";
+  setEngineBusy(checking);
+  // A CHECK HOLDS DOWNLOAD (#1556): the page keeps the last answer while it asks
+  // again, and a press waits for the new one. `aria-disabled`, not `disabled`, so
+  // focus stays on it (components.css, #1542). A browser download in flight owns
+  // its button and is left alone.
+  const download = $("engine-download");
+  if (download && !installerDownloadRunning) {
+    if (checking) download.setAttribute("aria-disabled", "true");
+    else download.removeAttribute("aria-disabled");
+  }
 }
 
 // ---- WHICH warehouse the engine has open -----------------------------------
@@ -4185,7 +4937,55 @@ async function askWhichWarehouse() {
   return warehouseAsk;
 }
 
+// ---- the native helper, asked when no engine answers (#1556's N4) ---------------
+//
+// ONE ASK PER ENGINE-PAGE RENDER OR CHECK AGAIN, NEVER ON A TIMER: each PING starts
+// a helper process (`scrapex/native.py`), and the approved cost was one per look.
+// Its answer tells "no engine here" (`absent`: the Download state) from "an engine
+// here, stopped" (`ok`: Stopped, no Download) and from a helper that refused, died
+// or did not answer. The newest ask owns the answer; an engine that came up in the
+// meantime outranks it.
+let helperGeneration = 0;
+
+async function askTheHelper() {
+  const asked = ++helperGeneration;
+  renderEngineStatusUI();
+  let answer;
+  try {
+    const reply = await ping();
+    answer = { kind: "ok", version: (reply && reply.app_version) || "" };
+  } catch (error) {
+    const kind = error && error.kind;
+    // A HOST THAT ANSWERED IS A HOST THAT IS THERE, even when it refused the
+    // command or spoke another protocol: only these four are about its presence.
+    answer = ["absent", "forbidden", "crashed", "timeout"].includes(kind)
+      ? { kind } : { kind: "ok", version: "" };
+    // Not swallowed: anything but "not installed" goes into the startup trace, so a
+    // helper that misbehaves can be found afterwards and not only by its silence.
+    if (kind !== "absent") {
+      markStartup("helper-unanswered",
+                  {kind: kind || "refused", message: (error && error.message) || ""});
+    }
+  }
+  if (asked !== helperGeneration) return;
+  if (!state.engineUp) state.engineHelper = answer;
+  renderEngineStatusUI();
+}
+
+// THE RELEASE FEED'S ANSWER, kept where the status sentence can read it: whether it
+// was reached, and whether it names an installer Chrome can be handed.
+function noteRelease(latest) {
+  state.releaseState = (latest && latest.state) || "";
+  state.releaseInstallable = Boolean(latest && latest.state === "ok" && latest.installer
+    && latest.installer.verifiable !== false);
+}
+
 function engineStatusFromState() {
+  // A RESTART UNDER WAY OUTRANKS EVERY BRANCH BELOW (#1517; #1556's R04). They read
+  // what the engine that is leaving said: the wait polls `/api/health` directly and
+  // `setStatus` never sees it go, so this said "Running" over "Waiting for the new
+  // engine to start." No detail, because which database comes back is not known yet.
+  if (restartRunning) return { text: "Restarting", tone: "busy", detail: "" };
   // THE CHECK IS STILL RUNNING is a state, not a verdict. The Engine check now
   // settles independently of the rest of startup, so this card can be read
   // while the answer is still in flight — and showing the previous open's
@@ -4221,19 +5021,72 @@ function engineStatusFromState() {
       detail: "The engine did not answer before its deadline. Check again when it is ready.",
     };
   }
-  if (state.engineVersion) {
-    return { text: "Installed, not running", tone: "warn", detail: "" };
-  }
-  if (state.engineReachable) {
-    // The endpoint answered but the worker is not alive. We cannot prove the
-    // executable is absent, only that it is not running right now.
+  // THE ENGINE ANSWERED BUT ITS WORKER IS NOT ALIVE, or the port answered and the
+  // health check failed. "Not running" for either build: the word this used to say,
+  // "Installed, not running", sat over project files, which are not installed (#1556).
+  if (state.engineVersion || state.engineReachable) {
     return { text: "Not running", tone: "warn", detail: "" };
   }
-  return {
-    text: "Not detected",
-    tone: "neutral",
-    detail: "The panel could not reach the Engine.",
-  };
+  // NOTHING ANSWERED. The helper says whether an engine is on this computer
+  // (#1556's N4, approved 2026-10-11 and built here): the Engine page asks it once
+  // per render or Check again. Its words are the approved rows (#1556 rounds 10-11);
+  // `row` is the list row's, whose badge takes one or two words (badge.mdx@86c813ec:23)
+  // and whose sentence names the page that holds Check again.
+  const helper = state.engineHelper;
+  if (helper && helper.kind === "ok") {
+    return {
+      text: "Stopped",
+      tone: "neutral",
+      detail: `ScrapeX Engine${helper.version ? ` ${helper.version}` : ""} is on this `
+        + "computer and not running. Start engine is on the Run page.",
+    };
+  }
+  if (helper && helper.kind === "timeout") {
+    return {
+      text: "Local helper did not answer", tone: "warn", detail: "Press Check again.",
+      row: { text: "No answer", detail: "The local helper did not answer. "
+        + "Press Check again on the ScrapeX Engine page." },
+    };
+  }
+  if (helper && helper.kind === "forbidden") {
+    return {
+      text: "Local helper not linked", tone: "warn",
+      detail: "It does not recognise this extension, so Chrome cannot start the engine "
+        + "from here. Start it by running scrapex-engine.exe.",
+      row: { text: "Not linked", detail: "The local helper does not recognise this "
+        + "extension. Open ScrapeX Engine for what to do." },
+    };
+  }
+  if (helper && helper.kind === "crashed") {
+    return {
+      text: "Local helper stopped", tone: "warn",
+      detail: "It closed before it answered. Nothing is lost, and the engine can still "
+        + "be started from Windows.",
+      row: { text: "Helper stopped", detail: "The local helper closed before it "
+        + "answered. Open ScrapeX Engine for what to do." },
+    };
+  }
+  // NOTHING HEARD FROM THE HELPER YET, asked or not: nothing is concluded, as A9 draws
+  // the first check. "Not detected" here called an installed engine absent (#1636)
+  // whenever a path found the engine gone before the helper was asked: a first visit
+  // during the release fetch, a check that settled with this page open, Run
+  // diagnostics (#2014's gate). Those paths ask now (`updateEngineState`,
+  // `runEngineDiagnostics`).
+  if (!helper) {
+    return { text: "Checking engine…", tone: "neutral", detail: "" };
+  }
+  // NO ENGINE DETECTED: the helper says none is here. Download engine is the action
+  // when a release can be installed; the sentence allows for an engine installed but
+  // never linked (issue 839), which reads exactly the same.
+  let detail = "No engine answered on this computer.";
+  if (state.releaseInstallable) {
+    detail += " Download engine to install it, or run scrapex-engine.exe if it is "
+      + "already installed.";
+  } else if (state.releaseState === "offline" || state.releaseState === "unreadable") {
+    detail = "No engine answered on this computer, and the release page could not be "
+      + "reached. Press Check again to retry.";
+  }
+  return { text: "Not detected", tone: "neutral", detail, noEngine: true };
 }
 
 // The glyph the banner wears, one per tone. `material-play-circle` on a running engine
@@ -4241,6 +5094,7 @@ function engineStatusFromState() {
 // carry the same claim rather than a second, contradictory one.
 const ENGINE_TONE_ICON = {
   ok: "material-check", warn: "material-play-circle", danger: "material-close", neutral: "material-dns",
+  busy: "material-sync",
 };
 
 // ONE summary, TWO screens. The catalogue row keeps the badge-and-dot pair and
@@ -4264,10 +5118,13 @@ function updateEngineStatus() {
     badge.classList.add("danger");
     dot.classList.add("off");
   }
-  $("engine-status").textContent = summary.text;
+  // THE ROW'S OWN SHORT FORM where the summary has one: the badge is `nowrap`, and at
+  // 320px "Local helper did not answer" ran under the chevron (#1556).
+  const rowSays = summary.row || summary;
+  $("engine-status").textContent = rowSays.text;
   const detail = $("engine-status-detail");
-  detail.textContent = summary.detail;
-  detail.classList.toggle("hidden", !summary.detail);
+  detail.textContent = rowSays.detail;
+  detail.classList.toggle("hidden", !rowSays.detail);
 
   // THE BANNER IS ScrapeX-ENGINE'S. Every health answer that lands while a
   // candidate's screen is open would otherwise repaint Scrapy's banner with
@@ -4318,16 +5175,20 @@ function engineProtocolText() {
 // source tree it does not have — renders as the mode alone with no verdict, because
 // a verdict there would be a guess dressed as a measurement.
 function engineBuildText(build) {
-  if (!build) return { value: "Not reported", verdict: "", detail: "" };
+  if (!build) return { value: "Not reported by this engine", verdict: "", detail: "" };
   const short = build.commit ? String(build.commit).slice(0, 7) : "";
+  // HIS OWN WORDS FOR THE TWO KINDS (#1556): «التثبيت» and «ملفات المشروع», the
+  // distinction his question was about. An installed build gets no sentence: the
+  // engine's ("this is an installed build; it carries no source tree to compare
+  // against…") was six lines of jargon at 320px and said nothing he can act on.
   if (build.mode === "frozen") {
-    return { value: short ? `installed · ${short}` : "installed build",
-             verdict: "", detail: build.detail || "" };
+    return { value: short ? `Installed build · ${short}` : "Installed build",
+             verdict: "", detail: "" };
   }
   if (build.mode !== "source") {
     return { value: "Unknown", verdict: "", detail: build.detail || "" };
   }
-  const value = short ? `source · ${short}` : "source";
+  const value = short ? `Project files · ${short}` : "Project files";
   // Two different reasons to restart, and the sharper one wins the badge: code
   // this engine LOADED has changed, which is the defect that cost the owner a
   // wrong belief about his data. A checkout that merely moved is a weaker signal
@@ -4344,7 +5205,9 @@ function engineBuildText(build) {
 // is read when it appears. A verdict this panel does not know — a newer engine's —
 // is said to be unrecognised, never guessed at.
 function engineSqliteText(sqlite) {
-  if (!sqlite || !sqlite.version) return { value: "Not reported", verdict: "", detail: "" };
+  if (!sqlite || !sqlite.version) {
+    return { value: "Not reported by this engine", verdict: "", detail: "" };
+  }
   const value = String(sqlite.version);
   if (sqlite.wal_reset_bug === "affected") {
     return { value, verdict: "Affected",
@@ -4364,13 +5227,25 @@ function engineSqliteText(sqlite) {
 // "Not reported" for an engine from before the field, a badge only when it is
 // below, and an answer this panel does not know is said to be unrecognised. A pin
 // the engine could not read is its own answer, and it wears no badge.
-function enginePythonText(python) {
-  if (!python || !python.version) return { value: "Not reported", verdict: "", detail: "" };
+//
+// THE VERDICT IS A FACT, NOT AN ORDER (#1556): "Upgrade needed" told him to do what no
+// control does, and he decided there is no Python control. Only project files can be
+// below the pin -- a release is built on the pinned Python and carries its pin
+// (.github/workflows/release-engine.yml, `python-version-file`) -- so the sentence
+// names them and says what fixes it.
+function enginePythonText(python, buildMode = "") {
+  if (!python || !python.version) {
+    return { value: "Not reported by this engine", verdict: "", detail: "" };
+  }
   const value = String(python.version);
   if (python.verdict === "below") {
-    return { value, verdict: "Upgrade needed",
-             detail: `ScrapeX needs Python ${python.floor} or newer. `
-                     + "Parts of the engine can fail on an older one." };
+    const detail = buildMode === "source"
+      ? `This engine runs Python ${value} from the project files; ScrapeX needs `
+        + `${python.floor} or newer. Parts of the engine can fail until the project `
+        + `files run on ${python.floor}.`
+      : `This engine runs Python ${value}; ScrapeX needs ${python.floor} or newer. `
+        + "Parts of the engine can fail on an older one.";
+    return { value, verdict: "Too old", detail };
   }
   if (python.verdict === "ok") return { value, verdict: "", detail: "" };
   if (python.verdict === "unknown") {
@@ -4411,14 +5286,40 @@ function renderEngineStatusUI() {
   // Amber, the one "attend to this" badge the kit has (see the Build badge above).
   sqliteBadge.className = "badge off";
   sqliteBadge.classList.toggle("hidden", !sqlite.verdict);
-  const python = enginePythonText(state.enginePython);
+  const python = enginePythonText(state.enginePython,
+                                  state.engineBuild && state.engineBuild.mode);
   $("engine-python-value").textContent = python.value;
   $("engine-python-detail").textContent = python.detail;
   const pythonBadge = $("engine-python-verdict");
   pythonBadge.textContent = python.verdict;
-  // Amber, as the SQLite badge is.
-  pythonBadge.className = "badge off";
+  // NEUTRAL, NOT AMBER: amber words on amber are 2.68:1 in light (#1934). The word
+  // carries the state, as the mandate for warning words asks (#1556).
+  pythonBadge.className = "badge";
   pythonBadge.classList.toggle("hidden", !python.verdict);
+  // WHILE NO ENGINE HAS ANSWERED, ONE NOTE STANDS WHERE THE VERSION ROWS WERE
+  // (#1556): five rows of "Not reported" read as five things missing, and he asked
+  // for buttons to install Python and SQLite. With no engine detected the note says
+  // the engine brings both; otherwise only that the versions come with an answer. A
+  // re-check of a running engine keeps its rows (`setEngineChecking` keeps the last
+  // answer's versions), so nothing jumps while Check again asks.
+  if (theInstalledEngineIsOnScreen()) {
+    const noAnswer = !state.engineUp && !state.engineVersion;
+    const noEngine = noEngineDetected();
+    for (const id of ["engine-spec-installed", "engine-spec-build", "engine-spec-python",
+                      "engine-spec-sqlite", "engine-spec-protocol"]) {
+      $(id).classList.toggle("hidden", noAnswer);
+    }
+    $("engine-spec-versions-note").classList.toggle("hidden", !noAnswer);
+    $("engine-versions-note-title").textContent =
+      noEngine ? "Python and SQLite come with the engine" : "";
+    $("engine-versions-note-text").textContent =
+      (noEngine ? "Nothing else has to be installed. " : "")
+      + "Versions show here once the engine answers.";
+    // NOTHING TO RESTART when nothing answered and no check ran out of time: Restart
+    // can only reach a running engine (RestartServerButton.tsx@86c813ec:39, #1095).
+    $("runtime-restart").classList.toggle("hidden", noAnswer && !state.engineReachable
+      && state.engineState !== "timeout" && !restartRunning);
+  }
   // The version beside the name on the catalogue row: shown only when there IS
   // one, because an empty `.tech` chip beside a name reads as a missing value
   // rather than as an engine nobody has installed.
@@ -4429,18 +5330,40 @@ function renderEngineStatusUI() {
   refreshEngineBusy();
 }
 
+// NO VERDICT WITHOUT AN ENGINE THAT ANSWERED (#1556): "Available to install" was a
+// third word for what Download engine already says, and it called a stopped engine
+// uninstalled (#1636). And none for a running engine NEWER than the release: "Up to
+// date" said the published 0.4.67 was current beside a running 0.4.89 (#1637); the
+// version row says "Unreleased" instead (`paintEngineRelease`).
 function engineReleaseVerdict(installed, latest) {
+  if (!installed) return "";
   if (latest.state === "offline" || latest.state === "unreadable") return "Update status unavailable";
-  if (latest.state === "none") return "";
   if (latest.state !== "ok") return "";
-  const hasInstaller = !!latest.installer;
-  if (!installed) return hasInstaller ? "Available to install" : "";
   try {
     if (isOlder(installed, latest.version)) return "Update available";
+    if (isOlder(latest.version, installed)) return "";
     return "Up to date";
   } catch {
     return "";
   }
+}
+
+// THE RUNNING ENGINE IS NEWER THAN THE PUBLISHED ONE: project files ahead of the
+// release, as Studio marks a local build newer than the latest
+// (LocalVersionPopover.tsx@86c813ec:45-46, 61-62).
+function engineIsUnreleased(installed, latest) {
+  if (!installed || latest.state !== "ok") return false;
+  try {
+    return isOlder(latest.version, installed);
+  } catch {
+    return false;
+  }
+}
+
+// NO ENGINE DETECTED: nothing answered and the helper says none is here (or was not
+// asked). The one state where Download engine is the action (#1556).
+function noEngineDetected() {
+  return engineStatusFromState().noEngine === true;
 }
 
 // THE ENGINE'S OWN ANSWER ABOUT ITS OWN UPDATE, and the reason this exists at
@@ -4559,6 +5482,12 @@ function engineUpdateSentence(report) {
   if (!report.update_available) {
     const latest = report.latest || {};
     if (latest.state && latest.state !== "ok") return latest.detail || "";
+    // A RUNNING ENGINE NEWER THAN THE RELEASE is not "the published version": with
+    // project files at 0.4.89 and 0.4.67 published, that sentence was false (#1637).
+    // The version row's "Unreleased" says it (#1556).
+    if (latest.version && report.installed && engineIsUnreleased(report.installed, latest)) {
+      return "";
+    }
     return `${report.installed} is the published version.`;
   }
   if (!report.can_self_update) {
@@ -4624,6 +5553,8 @@ function writeEngineUpdateLine(text) {
 // guard that accepted any 4xx and so recorded a reason it never measured.
 async function startEngineUpdate() {
   const button = $("engine-download");
+  // Held while a check runs (`refreshEngineBusy`): the press waits for the answer.
+  if (button.getAttribute("aria-disabled") === "true") return;
   button.disabled = true;
   writeEngineUpdateLine("Asking the engine to fetch it…");
   let answer;
@@ -4794,18 +5725,38 @@ function paintEngineRelease(latest, installed) {
     : latest.state === "none" ? "No release yet"
     : "Unavailable";
 
-  $("engine-latest-detail").textContent = latest.state === "ok"
-    ? (latest.installer
-        ? ""
-        : "This release has no installer attached, so there is nothing to install yet.")
-    : (latest.detail || "");
+  // WITH NO ENGINE DETECTED THE ROW SAYS WHAT DOWNLOAD BRINGS (#1556): its size and
+  // date, and the one thing it cannot do -- a release cannot open a database a newer
+  // engine has upgraded (scrapex/databases/domain.py, "Needs a newer ScrapeX"). With
+  // no engine at all, "The engine you have keeps working." is not true, and "No engine
+  // has been released yet." would say "No release yet" twice.
+  const none = noEngineDetected();
+  let latestDetail = "";
+  if (latest.state === "ok") {
+    if (!latest.installer) {
+      latestDetail = "This release has no installer attached, so there is nothing to install yet.";
+    } else if (none) {
+      const when = latest.publishedAt
+        ? `, published ${window.ScrapeXTime.format(latest.publishedAt, "date")}` : "";
+      latestDetail = `${fmtMegabytes(latest.installer.bytes || 0)} installer${when}. `
+        + `Version ${latest.version} cannot open a database that a newer version has upgraded.`;
+    }
+  } else if (latest.state === "offline" || latest.state === "unreadable") {
+    latestDetail = !installed ? "Could not reach the release page." : (latest.detail || "");
+  }
+  $("engine-latest-detail").textContent = latestDetail;
+
+  // "UNRELEASED" ON THE RUNNING VERSION, neutral: the amber badge is 2.68:1 (#1934).
+  const unreleased = $("engine-version-verdict");
+  const isUnreleased = engineIsUnreleased(installed, latest);
+  unreleased.textContent = isUnreleased ? "Unreleased" : "";
+  unreleased.classList.toggle("hidden", !isUnreleased);
 
   // A VERDICT IS A BADGE NOW, and it is on both screens: beside the Latest
   // version label on the detail, and beside the state on the catalogue row. An
   // empty verdict is no badge at all rather than an empty pill.
   const verdict = engineReleaseVerdict(installed, latest);
-  const tone = verdict === "Update available" || verdict === "Available to install"
-    ? "badge ok" : "badge";
+  const tone = verdict === "Update available" ? "badge ok" : "badge";
   for (const id of ["engine-release-verdict", "engine-row-verdict"]) {
     const node = $(id);
     node.textContent = verdict;
@@ -4841,12 +5792,6 @@ async function updateEngineReleaseUI(panelLatest) {
   // forget it.
   const report = state.engineUp ? await engineUpdateState() : null;
 
-  // WHAT THE ENGINE SAID, IN ITS OWN WORDS OR NOT AT ALL. An empty sentence is
-  // no line rather than an empty paragraph -- the same idiom as the verdict
-  // badge above. The screen guard lives in the writer, which is where all four
-  // callers of this line now get it from.
-  writeEngineUpdateLine(engineUpdateSentence(report));
-
   // THE ENGINE WINS. HIS RULING, and it settles a contradiction the review
   // found rather than a preference. Two sources answer "what is the newest
   // engine": the panel's own manifest fetch and the engine's report. They can
@@ -4875,6 +5820,27 @@ async function updateEngineReleaseUI(panelLatest) {
   const latest = engineLatest || panelLatest;
   const installed = (report && report.installed) || state.engineVersion || "";
   if (engineLatest) paintEngineRelease(latest, installed);
+
+  // WHAT THE ENGINE SAID, IN ITS OWN WORDS OR NOT AT ALL. An empty sentence is
+  // no line rather than an empty paragraph -- the same idiom as the verdict
+  // badge above. The screen guard lives in the writer, which is where all four
+  // callers of this line now get it from.
+  //
+  // EXCEPT FOR PROJECT FILES BEHIND THE RELEASE (#1556, C10). The engine's own
+  // sentence there names git (`scrapex/update.py`), a terminal he never opens, and
+  // the installer is not their update: switching to it is one-way for the
+  // warehouse, and he decided this page does not offer it. So it says where their
+  // update comes from instead -- and only while the engine reports no work of its own:
+  // a download, a staged file or a failed check is the engine's to say, whatever the
+  // build (THE ENGINE WINS, above).
+  const buildMode = state.engineBuild && state.engineBuild.mode;
+  const engineAtWork = Boolean(report && report.phase && report.phase !== "idle");
+  const projectFilesBehind = buildMode === "source" && !engineAtWork
+    && engineReleaseVerdict(installed, latest) === "Update available";
+  writeEngineUpdateLine(projectFilesBehind
+    ? `${latest.version} is published. These project files are ${installed}; they are `
+      + "updated with the code, not downloaded here."
+    : engineUpdateSentence(report));
 
   const download = $("engine-download");
   const steps = $("engine-install-steps");
@@ -4944,12 +5910,14 @@ async function updateEngineReleaseUI(panelLatest) {
   // Measured: 40% on screen while the engine reported 80%, and no further GETs.
   // `pollEngineUpdate` refuses a second concurrent run, so this cannot stack.
   if (installerDownloadRunning) {
+    download.classList.remove("hidden");
     steps.classList.toggle("hidden", !theInstalledEngineIsOnScreen());
     if (busy) pollEngineUpdate();
     return;
   }
 
   if (engineCanTakeIt || busy || staged) {
+    download.classList.remove("hidden");
     $("engine-download-label").textContent =
       busy ? "Downloading…"
       : staged ? "Downloaded and checked"
@@ -4983,6 +5951,18 @@ async function updateEngineReleaseUI(panelLatest) {
   // explicit `false` is a judgement.
   const engineRefusedTheHost = Boolean(installer)
     && installer.verifiable === false;
+  // DOWNLOAD IS DRAWN WHERE IT CAN BE THE ANSWER (#1556, approved 2026-11-26): a
+  // first install when no engine is detected, and an installed build's update. Not
+  // for a stopped or silent engine (an engine is there), not for one at or past the
+  // release (0.4.67 offered to a running 0.4.89 was a downgrade), not to turn project
+  // files into the installed build, and not for a feed that answered with nothing to
+  // install (CLAUDE.md: a control for a route that 404s is not drawn). A feed that
+  // could not be reached keeps it, held, beside "Press Check again to retry."
+  const offered = noEngineDetected()
+    ? Boolean(installer) || latest.state === "offline" || latest.state === "unreadable"
+    : Boolean(installer) && buildMode !== "source"
+      && engineReleaseVerdict(installed, latest) === "Update available";
+  download.classList.toggle("hidden", !offered);
   download.disabled = !installer || engineRefusedTheHost;
   // AND ONLY WHILE SCRAPEX'S OWN SCREEN IS THE ONE ON SHOW. This renderer is
   // called after two awaits (renderEngines, refreshEngines), so it can land
@@ -4993,7 +5973,8 @@ async function updateEngineReleaseUI(panelLatest) {
   // renderEngineDetail had just set. The other writes above are safe without
   // this because their ancestors are hidden for a candidate; this node's are
   // not. Same guard the two callers below already use.
-  steps.classList.toggle("hidden", !installer || !theInstalledEngineIsOnScreen());
+  // The steps go with Download: instructions for a file nobody is offered are noise.
+  steps.classList.toggle("hidden", !offered || !installer || !theInstalledEngineIsOnScreen());
 
   // The digest is still shown when the host was refused: it is what he would
   // compare against if he fetched the file himself, and hiding it would leave
@@ -5041,6 +6022,8 @@ async function startInstallerDownload(installer) {
   const steps = $("engine-install-steps");
   const label = $("engine-download-label");
   const button = $("engine-download");
+  // Held while a check runs (`refreshEngineBusy`): the press waits for the answer.
+  if (button.getAttribute("aria-disabled") === "true") return;
   steps.open = true;
   if (!chrome?.downloads?.download) {
     window.open(installer.url, "_blank");
@@ -5216,9 +6199,12 @@ function renderEngineDetail(id) {
     ? SCRAPEX_ENGINE.sub : "Candidate backend · not installable yet";
   $("engine-licence").textContent = engine.licence;
 
+  // The versions note is ScrapeX's too; `renderEngineStatusUI`, which `renderEngines`
+  // runs in this same task, then decides between it and the version rows.
   for (const row of ["engine-spec-installed", "engine-spec-build",
                      "engine-spec-python", "engine-spec-sqlite", "engine-spec-latest",
-                     "engine-spec-protocol", "engine-spec-power"]) {
+                     "engine-spec-protocol", "engine-spec-power",
+                     "engine-spec-versions-note"]) {
     $(row).classList.toggle("hidden", !installed);
   }
   for (const row of ["engine-spec-role", "engine-spec-shape"]) {
@@ -5233,8 +6219,10 @@ function renderEngineDetail(id) {
   $("engine-diagnostics-output").classList.toggle("hidden", !installed);
   // The restart report goes with the button that writes it. Without this a
   // sentence about the ScrapeX engine survives onto a candidate backend's
-  // screen, which is the one place the page promises nothing to press.
-  if (!installed) $("engine-restart-note").classList.add("hidden");
+  // screen, which is the one place the page promises nothing to press. Back on
+  // ScrapeX Engine it shows again, with whatever the restart last said there.
+  $("engine-restart-note").classList.toggle(
+    "hidden", !installed || !$("engine-restart-note").textContent);
   if (!installed) $("engine-install-steps").classList.add("hidden");
   // AND THE UPDATE SENTENCE, for exactly the reason above and found the same way.
   // It was added as a sibling of `#engine-detail-actions` and not to this list, so
@@ -5302,12 +6290,30 @@ async function renderEngines() {
   if (!latestRelease) {
     latestRelease = await latestEngineRelease();
   }
+  // THE RELEASE THIS DRAW READ IS THE ONE IT PAINTS. The ask below is an await, and
+  // Check again empties the cache meanwhile (`refreshEngines`): painting from the
+  // cache after it threw on `null` (#2014's gate).
+  const release = latestRelease;
+  noteRelease(release);
+  // NOTHING ANSWERED: the helper says whether an engine is here (#1556's N4), and
+  // Download waits for that answer.
+  if (state.engineState === "unavailable") await askTheHelper();
+  renderEngineStatusUI();
   // THE ENGINE FIRST WHEN IT IS THERE. Its report carries two things the panel
   // cannot compute -- whether this build could replace itself, and what phase an
   // update already in flight has reached -- so it is asked whenever it can
   // answer. `null` when it cannot leaves the panel's own fetch as the whole
   // answer, which is the engine-down case (issue 439).
-  await updateEngineReleaseUI(latestRelease);
+  await updateEngineReleaseUI(release);
+}
+
+// RUN'S START CARD FOLLOWS A CHECK'S ANSWER (#1974's first half), so the Stopped
+// state's "Start engine is on the Run page." is true when he gets there (#1556) --
+// BUT NOT A TIMEOUT. A deadline is not the dark: a slow engine is still serving, and
+// a Start beside it can launch a second one (#1974), the rule the restart's preflight
+// keeps. Check again and Run diagnostics draw it here; `render()` keeps its own.
+function drawRunsStartCard(engine) {
+  if (!engine.timedOut) $("setup").classList.toggle("hidden", engine.running);
 }
 
 async function refreshEngines() {
@@ -5323,11 +6329,24 @@ async function refreshEngines() {
     // same renderer every other answer takes. This used to hand-write the badge,
     // the dot and the words here — a second description of "checking" that the
     // status renderer knew nothing about and could contradict.
-    await updateEngineState();
+    const engine = await updateEngineState();
+    if (!engine.cancelled) {
+      // RUN'S START CARD FOLLOWS THIS ANSWER TOO (#1974's first half). Only
+      // `render()` drew it, so after a Check again here found the engine gone, Run
+      // had no Start.
+      drawRunsStartCard(engine);
+      // AN ENGINE THAT ANSWERED IS ASKED WHICH DATABASE IT HAS OPEN, as
+      // `renderEngines` asks: `setStatus` forgets the path when an engine comes up,
+      // and without this the banner and the DB Browser card had none to show.
+      if (engine.running) askWhichWarehouse();
+    }
     renderEngineStatusUI();
 
     latestRelease = null;
     const latest = await latestEngineRelease();
+    noteRelease(latest);
+    if (state.engineState === "unavailable") await askTheHelper();
+    renderEngineStatusUI();
     await updateEngineReleaseUI(latest);
   } finally {
     // Both in the same synchronous step, deliberately: a reader who sees the
@@ -5348,7 +6367,7 @@ async function copyEngineDetails() {
   const backend = await backendBase();
   const lines = [
     `Status: ${$("engine-status").textContent}`,
-    `Installed version: ${$("engine-installed-version").textContent}`,
+    `Version: ${$("engine-installed-version").textContent}`,
     // THE LINE THAT WOULD HAVE ENDED THE 2026-08-23 INVESTIGATION IN ONE PASTE.
     // This block is what he copies when something looks wrong, and on that
     // morning every line in it was true and none of them said the engine was
@@ -5380,7 +6399,12 @@ async function runEngineDiagnostics() {
   // hang for ever is the one button in the panel that must not.
   const engine = await probeEngine();
   setStatus(engine);
-  renderEngineStatusUI();
+  // THE WHOLE PAGE IS DRAWN AGAIN FROM THIS ANSWER, the way entering it draws it. The
+  // banner alone left the release row, Download and the install steps saying what the
+  // last answer said: "Download engine" beside an engine now running. And the helper
+  // is asked when nothing answered (#2014's gate).
+  renderEngines();
+  drawRunsStartCard(engine);
   out.textContent = engine.protocolMismatch
     ? `The panel and the ScrapeX engine speak different protocol versions ` +
       `(panel ${engine.clientProtocol}, engine ${engine.engineProtocol}). ` +
@@ -5521,16 +6545,99 @@ function refreshRunButton() {
   const n = state.selected.size;
   $("sel-count").textContent = `${n} selected`;
   const refusal = engineRefusal();
+  // A REFUSAL OUTLIVES THE POLL AND NOT THE QUESTION IT ANSWERED. This runs on every tick,
+  // so it clears the engine's last refusal only once the selection or the mode it refused
+  // has changed (#1332, #1656). Before the hint, which reads whether one stands.
+  if (state.refusedFor && state.refusedFor !== runQuestion()) showRunRefused("");
   let blocked = "";
   if (!refusal) {
+    // A SELECTED TENDER SOURCE THAT ALREADY HAS A JOB NOT SETTLED gets that fact and no
+    // promise of a queue: the engine refuses a second tender crawl of it. Asked of every
+    // job not settled, not only the adopted one, so a paused crawl or one queued behind
+    // another job counts; and worded to hold at any of those statuses. A tender source's
+    // only job is its crawl, so "a crawl" is true. Every other source keeps the queue
+    // sentence below, which the engine honours for it: a second price crawl queues, and
+    // an enrichment or an interpretation is not a crawl. Which sources a job holds is the
+    // jobs payload's fact; whether a press is refused stays the engine's.
+    const busy = state.sources.filter((s) => s.kind === "tender"
+      && state.selected.has(s.source_key)
+      && state.activeJobs.some((job) => (job.source_keys || []).includes(s.source_key)));
     if (!n) blocked = "Select at least one site above.";
+    // THE ENGINE'S ANSWER TO THIS SELECTION STANDS IN FOR THE HINT: beside a refusal, a
+    // hint either repeats it or promises the queue it has just refused.
+    else if (state.refusedFor && state.refusalAnswered) blocked = "";
+    else if (busy.length) blocked = `${busy.map((s) => sourceDomain(s.base_url)
+      || s.source_name).join(", ")} ${busy.length === 1 ? "already has a crawl that has"
+      : "already have crawls that have"} not finished.`;
     else if (state.job) blocked = "A job is already running. It will queue behind it.";
   }
   // The refusal disables the button as well as explaining it. A pressable
   // button that always fails is the dead panel with an extra click in it.
-  $("run").disabled = Boolean(refusal) || !n;
+  // A PRESS IN FLIGHT KEEPS IT DISABLED. This runs on every tick, and it re-enabled Start
+  // while the engine was still answering the last press: a second press posted a second
+  // job, and one behind an open cost question took its focus.
+  $("run").disabled = Boolean(refusal) || !n || state.starting;
   $("run-blocked").textContent = blocked;
   renderRefusal("run-refusal", refusal);
+}
+
+/** The selection and mode a press asks about, as one comparable string. */
+function runQuestion() {
+  return [...state.selected].sort().join("\u0000") + "\u0001" + $("run-mode").value;
+}
+
+/** Say what the engine refused on this page, or clear it. It stays until the selection or
+ *  the mode changes after it arrives: the answer to his press is never hidden, even when he
+ *  changed them while the engine answered, and it names the domains it is about. */
+function showRunRefused(text, answered = true) {
+  $("run-refused").textContent = text;
+  state.refusedFor = text ? runQuestion() : "";
+  // A press the engine never answered holds back no hint: the hint may be the truth.
+  state.refusalAnswered = Boolean(text) && answered;
+}
+
+/** The question a run asks before it reads a source it does not hold whole yet.
+ *
+ * Every figure but Time is the engine's 409 answer (`cost`). Time is the panel's own
+ * arithmetic on two of them, and says "at least": download time is not in it. */
+function costQuestion(cost, mode, before = null) {
+  // THE PANEL'S OWN ARITHMETIC, on the engine's two figures: N requests at a pace wait
+  // (N - 1) paces between them. A floor, since download time is not in it.
+  const seconds = Math.max(0, cost.requests - 1) * cost.pace_s;
+  const minutes = Math.floor(seconds / 60);
+  // A FLOOR AT EVERY SIZE. "Under a minute" would be a ceiling the pace cannot promise.
+  const whole = Math.floor(seconds);
+  const time = minutes < 1 ? `at least ${whole} second${whole === 1 ? "" : "s"}`
+    : `at least ${fmtCount(minutes)} minute${minutes === 1 ? "" : "s"}`;
+  return {
+    // The run and the source, named the way a job is (`jobLabel`: kind · source).
+    title: `${MODES[mode][0]} · ${cost.source}`,
+    // TWO SENTENCES, BOTH THE ENGINE'S: what the run reads, and what the figures rest on.
+    // The figures go in rows; a long value squeezes a `.kv` label to a letter a line.
+    // A RE-ASK SAYS WHY IT IS BACK, and names the new figure too: the sentences are the
+    // dialog's description, the only part read out when it opens.
+    copy: `${before ? `The figure changed from about ${fmtCount(before.requests)} to about `
+      + `${requestCount(cost.requests)}. ` : ""}${cost.reads} ${cost.basis}`,
+    facts: [
+      ["Requests", `about ${fmtCount(cost.requests)}`],
+      // NO WAIT TO STATE under a second: "at least 0 seconds" says nothing.
+      ...(seconds < 1 ? [] : [["Time", time]]),
+      ["Pace", `${cost.pace_s}s between requests`],
+      ["Counted on", fmtDay(cost.counted_at)],
+    ],
+    keep: "Cancel", go: `Start ${MODES[mode][0].toLowerCase()}`, tone: "",
+  };
+}
+
+/** `537 requests`, `1 request`. */
+function requestCount(n) {
+  return `${fmtCount(n)} request${n === 1 ? "" : "s"}`;
+}
+
+/** `2026-10-10` as `10 Oct 2026`: a day the source was counted, so the year stays. */
+function fmtDay(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ""));
+  return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}` : String(iso || "");
 }
 
 async function startRun() {
@@ -5555,14 +6662,82 @@ async function startRun() {
       discarding.map((s) => `  ${s.source_key} — ${pageCount(keptPages(s))}`).join("\n") +
       "\n\nResume, on the site's own row, continues from them instead and " +
       "re-fetches none of them.\n\nDiscard them and start from the top?")) return;
+  state.starting = true;
+  // Whether the engine answered this press at all: a refusal is its answer, a request cut
+  // off at its deadline is none (`kind: "http"`, backend.js).
+  let answered = false;
   $("run").disabled = true;
+  showRunRefused("");
+  const body = { source_keys: keys, run_mode: mode };
+  let refused = "";
   try {
-    const r = await post("/api/jobs", { source_keys: keys, run_mode: mode });
+    // A RUN THAT WOULD READ A SOURCE WHOLE STATES ITS SIZE FIRST, as Studio asks before a
+    // large first copy (`PipelineCostDialog.tsx@86c813ec:105-107, 143-146`). The engine
+    // answers 409 with `question: "cost"` and queues nothing; he answers; the request goes
+    // again accepting the figure he was shown. If the engine's figure has moved since,
+    // it asks again with the new one. Every refusal comes before the question, so he is
+    // never asked about a run that cannot start.
+    let r = null;
+    let accepted = null;
+    while (!r) {
+      try {
+        r = await post("/api/jobs", accepted ? { ...body, accept_cost: accepted } : body);
+        answered = true;
+      } catch (e) {
+        answered = e.kind === "http";
+        const cost = e.status === 409 && e.body && e.body.question === "cost" && e.body.cost;
+        if (!cost) throw e;
+        // EVERY PARSE ASSERTS ITS SHAPE: a question missing a figure would draw
+        // "undefined", so it is refused with what it lacks instead.
+        const lacks = ["source", "reads", "basis", "counted_at"]
+          .filter((k) => typeof cost[k] !== "string" || !cost[k])
+          .concat(["requests", "pace_s"].filter((k) => !Number.isFinite(cost[k])));
+        if (lacks.length) {
+          throw new Error(`the engine's cost question has no usable ${lacks.join(", ")}.`);
+        }
+        // THE SAME FIGURE ASKED AGAIN IS A REFUSAL, not a question: re-asking would trap him
+        // in a dialog that returns whatever he answers.
+        if (accepted && accepted.requests === cost.requests) {
+          throw new Error(`the engine asked again about the ${requestCount(cost.requests)} `
+            + "already accepted.");
+        }
+        if (!(await askToConfirm(costQuestion(cost, mode, accepted)))) return;
+        accepted = { requests: cost.requests };
+      }
+    }
     state.jobRef = r.job_ref;
     await pollJob();
   } catch (e) {
-    $("run-blocked").textContent = "Couldn't start: " + e.message;
-  } finally { refreshRunButton(); }
+    // ONLY THE ENGINE'S ANSWER IS A REFUSAL. A request cut off at its deadline, or one that
+    // never reached the engine, says nothing of the outcome, and the engine writes the job
+    // before it answers: so it is said as no answer, it holds back no hint, and the poll is
+    // asked once whether a job appeared.
+    // WHY THERE WAS NO ANSWER, as a clause. Fetch's own TypeError says only "Failed to
+    // fetch", and it comes both before the engine heard the press and after: a connection
+    // that dropped mid-answer may have started the run. A deadline says its own words.
+    const why = e.name === "TypeError" ? "the connection to the engine failed."
+      : `${e.message.charAt(0).toLowerCase()}${e.message.slice(1)}`;
+    refused = answered ? "Couldn't start: " + e.message
+      : `No answer to Start: ${/[.!?]$/.test(why) ? why : `${why}.`} `
+        + "If the engine started the run, Activity shows it.";
+    if (!answered) pollJob();
+  } finally {
+    state.starting = false;
+    // BEFORE THE REFRESH, so the hint is drawn knowing the engine's answer. The refresh
+    // keeps it: it answers the selection on screen (#1332, #1656).
+    if (refused) showRunRefused(refused, answered);
+    refreshRunButton();
+    // FOCUS GOES BACK TO START. Disabling it for the request dropped focus to the body, so
+    // the confirmation had nothing to return it to; and its own button, hidden with it,
+    // still holds focus here until the browser blurs it after this task. NEVER FROM WHERE
+    // HE PUT IT while the engine answered, the Run page included (`tabindex="0"`), and
+    // never out of an open question: another one asked since owns the focus it holds.
+    const at = document.activeElement;
+    const asking = !$("confirm-veil").classList.contains("hidden");
+    if (!asking && (!at || at === document.body || at.closest("#confirm-veil"))) {
+      $("run").focus({ preventScroll: true });
+    }
+  }
 }
 
 // ---- activity + mini-player ------------------------------------------------
@@ -5651,10 +6826,31 @@ function fmtAsOf(iso) {
 //                    estimate) its date
 //   unknown total -> an indeterminate bar and "total not known yet", because a
 //                    first-ever crawl genuinely cannot say
+//   ended job, no request total -> the Jobs row's rule: a still bar at the job's
+//                    own count where it has a total (an interpretation's page pairs),
+//                    and no bar at all where it has none
 function renderProgress(job) {
   const f = job.fetch || {};
   const bar = $("act-bar");
   const label = $("act-progress-label");
+  const block = bar.closest(".act-progress");
+  if (isSettled(job) && !f.expected) {
+    // AN ENDED JOB HAS NO "SO FAR" (#1074). The unknown-total arm below is about a job
+    // that is still asking, and it animated for as long as the card stayed: a crawl
+    // that failed on its first 503 read "3 requests so far · total not known yet" under
+    // a moving bar, measured 2026-10-25, and an 8 s interpretation read "starting…".
+    // The known-total arm is left to an ended job too: its bar is already still, and
+    // its basis and date ("estimate from the last crawl (18 Oct)") are said nowhere
+    // else on Run. Studio moves only a running run's glyph
+    // (PreviousRunsTab.tsx@86c813ec:222-246).
+    const fraction = progressFraction(job);
+    block.classList.toggle("hidden", fraction === null);
+    bar.classList.remove("indeterminate");
+    bar.style.width = fraction === null ? "0%" : `${Math.round(fraction * 100)}%`;
+    label.textContent = fraction === null ? "" : progressLine(job);
+    return;
+  }
+  block.classList.remove("hidden");
   if (f.expected) {
     const pct = Math.min(100, Math.round((f.requests / f.expected) * 100));
     bar.classList.remove("indeterminate");
@@ -5664,6 +6860,9 @@ function renderProgress(job) {
     const tilde = f.basis === "estimate" ? "~" : "";
     const basis = f.basis === "estimate"
       ? ` · estimate from the last crawl${f.as_of ? " (" + fmtAsOf(f.as_of) + ")" : ""}`
+      // WHAT THE TOTAL WAS COUNTED FROM, WHEN THE JOB SAYS. A tender crawl derives its
+      // pages from the Bank's notice totals, which no "page count" of the site states.
+      : f.counted_from ? ` · counted from ${f.counted_from}`
       : f.basis === "declared" ? " · the site's own page count"
       : "";
     label.textContent =
@@ -5705,20 +6904,67 @@ function finishEstimate(job) {
   return `~${about}${fmtDuration(remaining)} left`;
 }
 
+/** The ended job Activity is drawing, or null. Its card is drawn once, at the end, and no
+ *  later poll touches it, so a change of zone rewrites its times from this (#1074). */
+let activityEnded = null;
+
+function drawActivityWhen(job) {
+  $("act-when").textContent = timeLine(job, (v, m) => window.ScrapeXTime.format(v, m));
+}
+
 function renderActivity(job) {
   const box = $("activity");
   if (!job) { box.classList.add("hidden"); return; }
   box.classList.remove("hidden");
-  // BEFORE THE ESTIMATE READS IT. `finishEstimate` divides by the window this fills,
-  // so a draw that skipped it would offer no estimate at all.
-  observeRate(job);
-  const elapsed = fmtElapsed(job.started_at);
-  const left = finishEstimate(job);
-  $("act-elapsed").textContent = [elapsed && `elapsed ${elapsed}`, left]
-    .filter(Boolean).join(" · ");
-  $("act-state").innerHTML =
-    `<span>${esc(job.status.replace(/_/g, " "))}${job.stage ? " · " + esc(job.stage) : ""}</span>` +
-    `<span class="content">${esc(job.current_source_key || "—")}</span>`;
+  const ended = isSettled(job);
+  activityEnded = ended ? job : null;
+  const source = $("act-source");
+  const when = $("act-when");
+  source.classList.toggle("hidden", !ended);
+  when.classList.toggle("hidden", !ended);
+  if (ended) {
+    // AN ENDED JOB IS DRAWN AS IT ENDED, the way the Jobs row draws it (#1074): its
+    // status with a still glyph and its kind, the sources it ran over, then when it
+    // started and ended. "elapsed" counted from now, a finish estimate and the "—" of a
+    // current source belong to a job still running: an interpretation that took 8 s
+    // read "elapsed 429h 37m".
+    $("act-elapsed").textContent = "";
+    const line = document.createElement("div");
+    line.className = "job-line text-xs";
+    line.append(...jobStatusNodes(job));
+    $("act-state").replaceChildren(line);
+    // WHICH JOB ENDED: the panel's one source identity, as the Jobs row names it, on its
+    // own line -- beside the status, a long domain ran into "Completed with errors" at
+    // every width. WRAPPED, his choice D as on Jobs and Schedules (his word, 2026-10-25,
+    // on #1074): under the shared rule `etendering.tenderboard.gov.om` lost ".om" at 320 px.
+    fillJobIdentity(source, job, state.sources);
+    drawActivityWhen(job);
+    // SAID ONCE, IN THE JOBS PAGE'S WORDS. Its own announcer sits in a view that is hidden
+    // while Run is shown, so the end of a job was drawn here and spoken nowhere (WCAG 2.2
+    // SC 4.1.3). Once because this draws once: `pollJobOnce` clears the ref right after.
+    announceIn($("act-announce"), statusChangeLine(job, state.sources));
+  } else {
+    // A NEW LIVE JOB DOES NOT CARRY THE LAST ONE'S END: the announcer is visually hidden,
+    // not `display: none`, so a screen reader would still read "…: failed" in this card.
+    const spoken = $("act-announce");
+    if (spoken.textContent) spoken.textContent = "";
+    // BEFORE THE ESTIMATE READS IT. `finishEstimate` divides by the window this fills,
+    // so a draw that skipped it would offer no estimate at all.
+    observeRate(job);
+    const elapsed = fmtElapsed(job.started_at);
+    const left = finishEstimate(job);
+    $("act-elapsed").textContent = [elapsed && `elapsed ${elapsed}`, left]
+      .filter(Boolean).join(" · ");
+    $("act-state").innerHTML =
+      `<span>${esc(statusWords(job.status))}${job.stage ? " · " + esc(job.stage) : ""}</span>` +
+      `<span class="content">${esc(job.current_source_key || "—")}</span>`;
+  }
+  // WHY IT ENDED, which only the Jobs row said: Activity read `failed` over counters
+  // of 0 and no reason. The Jobs row's rule, so a skip's reason stays muted (#1596).
+  const reason = $("act-error");
+  reason.textContent = job.error_summary || "";
+  reason.className =
+    `${summaryClass(job.status)} job-clamp text-xs${job.error_summary ? "" : " hidden"}`;
   renderProgress(job);
   renderQueue(job);
   $("act-counters").innerHTML = activityCounters(job).map(([k, v, title]) =>
@@ -5733,7 +6979,24 @@ function activityCounters(job) {
   const c = job.counters || {};
   const f = job.fetch || {};
   const source = firstFetchingSource(job) || {};
-  const rows = [
+  // A TENDER CRAWL COUNTS NOTICES, NOT PRODUCTS. It is one source, so "Sites done" would
+  // read 0 / 1 for the whole run. What moves is the engine's own unit (the countries and
+  // regions of the first crawl, the pages of an update's pass over what changed), and
+  // what it keeps is one release per notice that is new or changed.
+  const p = job.progress || {};
+  const unit = String(p.unit || "");
+  const rows = job.job_kind === "tender_crawl" ? [
+    // A SHORT LABEL AND A SHORT FIGURE: `.kv` lets either side shrink below a word
+    // (`app.css:34`), so a long one broke "12 / 143" or the label itself at 320 px. The
+    // engine's unit is one word ("areas", "pages"); no-break spaces keep the fraction whole.
+    [unit ? `${unit.charAt(0).toUpperCase()}${unit.slice(1)} read` : "Read",
+     p.total ? `${fmtCount(p.done)} / ${fmtCount(p.total)}` : fmtCount(p.done)],
+    ["Requests", fmtCount(f.requests)],
+    ["Notices read", fmtCount(c.notices)],
+    ["New or changed", fmtCount(c.releases_new)],
+    ["Unchanged", fmtCount(c.releases_unchanged)],
+    ["Errors", fmtCount(c.errors)],
+  ] : [
     ["Sites done", `${job.progress.done} / ${job.progress.total}`],
     ["Requests", fmtCount(f.requests)],
     ["New data rows", fmtCount(c.observations)],
@@ -5803,15 +7066,31 @@ function logSignatureOf(entries) {
   return entries.map((e) => `${e.level}\u0000${e.message}`).join("\u0001");
 }
 
-function renderLogs(entries, meta) {
+function renderLogs(entries, meta, live = true) {
   const box = $("logbox");
+  // Say what is shown out of what exists — the caption that used to read
+  // "Last 200 log entries" is now the truth, whatever the count. Written BEFORE the
+  // unchanged-log return below: a job set_control settles (a cancel it was not holding)
+  // ends with no new line, and returning first left it captioned "Live log" (#1074).
+  const total = meta && meta.total != null ? meta.total : entries.length;
+  const name = live ? "Live log" : "Log";
+  const caption = $("log-caption");
+  const said = total
+    ? `${name} · ${fmtCount(total)} entr${total === 1 ? "y" : "ies"}, all shown`
+    : name;
+  // Written only when it changed, as `jobsText` does: this runs every 1.5 s tick.
+  if (caption.textContent !== said) caption.textContent = said;
   // Rewriting innerHTML destroys the selection inside it, and this runs on a
   // 1.5s poll — so an owner trying to copy an error message out of the log had
   // the highlight taken away from them every 1.5 seconds, whether or not a
   // single line had changed. A crawl is mostly quiet: the entries are usually
   // identical to the ones already on screen, and the cheapest correct fix is to
   // notice that and leave the DOM alone.
-  const signature = logSignatureOf(entries);
+  // AN EMPTY LOG SAYS WHETHER LINES CAN STILL COME: "yet" only while the job is live.
+  // A job cancelled before it started ends with no log at all, and kept "No log entries
+  // yet." (#1074). Only the EMPTY box carries liveness: a non-empty one looks the same
+  // live or ended, and redrawing it at the end would take away a line he had selected.
+  const signature = entries.length ? logSignatureOf(entries) : (live ? "live" : "ended");
   // childElementCount guards the other direction: a view switch can empty this
   // box, and a signature that still matched would then leave it empty forever.
   if (signature === state.logSignature && box.childElementCount) return;
@@ -5825,14 +7104,10 @@ function renderLogs(entries, meta) {
   box.innerHTML = entries.map((e) =>
     `<div class="logline"><span class="lvl muted">${esc(e.level)}</span>` +
     `<span class="content">${esc(e.message)}</span></div>`).join("") ||
-    `<span class="muted">No log entries yet.</span>`;
+    // "YET" ONLY WHILE IT CAN STILL COME: a job cancelled before it started ends with no
+    // log at all (set_control settles it without one), and will never write a line.
+    `<span class="muted">${live ? "No log entries yet." : NO_LOG_LINE}</span>`;
   if (wasAtBottom) box.scrollTop = box.scrollHeight;
-  // Say what is shown out of what exists — the caption that used to read
-  // "Last 200 log entries" is now the truth, whatever the count.
-  const total = meta && meta.total != null ? meta.total : entries.length;
-  $("log-caption").textContent = total
-    ? `Live log · ${fmtCount(total)} entr${total === 1 ? "y" : "ies"}, all shown`
-    : "Live log";
 }
 
 // The mini-player's own progress figure, drawn from the SAME fetch progress the
@@ -5880,7 +7155,7 @@ function renderMiniplayer(job, queued) {
   // ONE NAME FOR ONE JOB (#1542): the same `jobLabel` the Jobs row and the cancel
   // question use, from the Sources identity -- "3 sites" named none of them.
   const named = jobLabel(job, state.sources);
-  $("mini-title").textContent = `${named} — ${job.status.replace(/_/g, " ")}`;
+  $("mini-title").textContent = `${named} — ${statusWords(job.status)}`;
   const prog = miniProgress(job);
   $("mini-pct").textContent = prog.text;
   $("mini-bar").style.width = prog.pct + "%";
@@ -5967,6 +7242,7 @@ async function pollJobOnce() {
   // 620/938, and he read the panel as nothing working. `liveJob` ranks by status.
   const job = liveJob(jobs);
   state.job = job;
+  state.activeJobs = jobs;
   if (job) {
     await sourcesForJobNames();
     // A HANDOFF IS NOT A CONTINUATION, and until a crawl queued its own interpretation
@@ -6016,10 +7292,13 @@ async function pollJobOnce() {
     // stay in it. This is the one path where drawing the outgoing job is durable, which
     // is why the handoff above refreshes the cards and draws nothing.
     try {
+      // THE NAME FIRST, as the live branch above reads it: this card is drawn once and
+      // never again, so a slow /api/sources left it naming the job by its key for good.
+      await sourcesForJobNames();
       const done = await api(`/api/jobs/${state.jobRef}`);
       renderActivity(done);
       const log = await api(`/api/jobs/${state.jobRef}/logs`);
-      renderLogs(log.entries, log);
+      renderLogs(log.entries, log, !isSettled(done));
     } catch (_) {}
     state.jobRef = null;
     await redrawWhatTheJobChanged();
@@ -6148,14 +7427,16 @@ let confirmReturnFocus = null;
 let confirmSettle = null;
 
 /**
- * Ask one irreversible question in `#confirm-veil` and resolve to his answer.
+ * Ask one question before a press in `#confirm-veil`, and resolve to his answer: an
+ * irreversible one in the `danger` tone, or one with a cost he should see first, in the
+ * primary tone, with the figures it rests on as labelled `facts` rows.
  *
  * NOT `window.confirm`, whose two buttons are the browser's: on the one control named
  * Cancel its "Cancel" meant KEEP. Focus opens on the choice that changes nothing, Tab
  * stays inside, and Escape or a click on the veil answers no -- the alertdialog pattern
  * (WAI-ARIA APG). Focus goes back to whatever he pressed.
  */
-function askToConfirm({ title, named = "", copy, keep, go, tone = "danger" }) {
+function askToConfirm({ title, named = "", copy, facts = [], keep, go, tone = "danger" }) {
   if (confirmSettle) confirmSettle(false);
   confirmReturnFocus = document.activeElement;
   $("confirm-title").textContent = title;
@@ -6167,12 +7448,51 @@ function askToConfirm({ title, named = "", copy, keep, go, tone = "danger" }) {
     body.append(who, document.createElement("br"));
   }
   body.append(document.createTextNode(copy));
+  // THE FIGURES AS LABELLED PAIRS, the way Studio lays out an estimate (a label and its
+  // value, `PipelineCostDialog.tsx@86c813ec:213-228`), in a list of their own AFTER the
+  // sentences. Not in `#confirm-copy`, the dialog's description: a screen reader reads a
+  // description as one string, and the APG Dialog (Modal) pattern keeps structured
+  // content out of it, as Supabase's atom does (`ConfirmationModal.tsx@86c813ec:110`).
+  const list = $("confirm-facts");
+  list.textContent = "";
+  for (const [label, value] of facts) {
+    const row = document.createElement("div");
+    row.className = "kv";
+    const name = document.createElement("dt");
+    name.textContent = label;
+    const figure = document.createElement("dd");
+    figure.className = "tech";
+    figure.textContent = value;
+    row.append(name, figure);
+    list.append(row);
+  }
+  list.hidden = !facts.length;
   $("confirm-keep").textContent = keep;
   $("confirm-go").textContent = go;
   // danger, warning, or "" for primary: the button variant the question needs.
   $("confirm-go").className = tone;
   $("confirm-veil").classList.remove("hidden");
-  $("confirm-keep").focus({ preventScroll: true });
+  // EVERY QUESTION OPENS AT ITS TOP. The card stays in the page between questions, and
+  // kept the scroll the last one was left at, with the new one's title out of view.
+  const card = $("confirm-dialog");
+  card.scrollTop = 0;
+  // FOCUS OPENS ON THE CHOICE THAT CHANGES NOTHING, unless reaching it would scroll the
+  // start of the question out of view: then the WAI-ARIA APG Dialog (Modal) pattern puts
+  // focus on the start of the content instead, its title. Its condition, measured: how far
+  // Cancel lies below what the card shows, against how far the title lies below the
+  // card's top. A Cancel clipped by less than that is scrolled into view and takes focus.
+  // CANCEL'S FOCUS RING COUNTS, by the reach `.modal-actions button` keeps in view below
+  // its border (`scroll-margin-block-end`), read back so the two cannot disagree.
+  const cancel = $("confirm-keep");
+  const ring = parseFloat(getComputedStyle(cancel).scrollMarginBottom) || 0;
+  const top = card.getBoundingClientRect().top + card.clientTop;
+  const below = cancel.getBoundingClientRect().bottom + ring - (top + card.clientHeight);
+  if (below > $("confirm-title").getBoundingClientRect().top - top) {
+    $("confirm-title").focus({ preventScroll: true });
+  } else {
+    cancel.focus({ preventScroll: true });
+    if (below > 0) cancel.scrollIntoView({ block: "nearest" });
+  }
   return new Promise((resolve) => { confirmSettle = resolve; });
 }
 
@@ -6205,6 +7525,9 @@ function trapConfirmFocus(event) {
   const next = event.shiftKey ? (at <= 0 ? choices.length - 1 : at - 1)
     : (at + 1) % choices.length;
   choices[next].focus({ preventScroll: true });
+  // INTO VIEW INSIDE THE CARD, which scrolls when its copy is taller than a short panel:
+  // focus on a button below the fold is focus he cannot see (WCAG 2.2 SC 2.4.11).
+  choices[next].scrollIntoView({ block: "nearest" });
 }
 
 async function controlJob(control) {
@@ -6247,9 +7570,21 @@ async function loadDatasets() {
   const box = $("datasets");
   try {
     const { sources } = await api("/api/sources");
-    const cards = sources.filter((s) => s.observations > 0 || storedNotRows(s));
+    // NO LINK UNTIL A PAGE CAN SHOW TENDERS. A dataset card opens `/source/<key>`, which
+    // reads a dataset, and a tender source keeps OCDS tables instead: the link would open
+    // a dead page. So it is drawn with the identity every card has, its count, and no link
+    // and no menu.
+    const cards = sources.filter((s) => s.kind !== "tender"
+      && (s.observations > 0 || storedNotRows(s)));
+    const held = sources.filter((s) => s.kind === "tender" && s.observations > 0)
+      .map((s) => `<article class="card dataset-card">
+        <div><div class="dataset-identity-line">${sourceIdentity(
+          s, false, fmtCount(s.observations), "Tenders")}</div>
+          <div class="n muted">No page shows tenders yet.</div></div>
+      </article>`).join("");
     if (!cards.length) {
-      box.innerHTML = `<div class="card"><span class="muted">No data yet. Run a crawl from the Run tab.</span></div>`;
+      box.innerHTML = held ||
+        `<div class="card"><span class="muted">No data yet. Run a crawl from the Run tab.</span></div>`;
       return;
     }
     // A CARD IS A LINK ONLY WHEN IT HAS ROWS TO OPEN. `openDataset` goes to
@@ -6271,7 +7606,7 @@ async function loadDatasets() {
           <div class="n muted">${freshnessLine(s)}</div>` : ""}
           ${waitingLine(s)}</div>
       </article>`;
-    }).join("");
+    }).join("") + held;
     box.querySelectorAll(".dataset-card .split-button").forEach((root) => {
       const card = root.closest("[data-open]");
       window.ScrapeXSplitButton.wire(
@@ -6649,9 +7984,6 @@ const SOURCE_ACTIONS = [
   {action: "table", label: "Open the data table",
    why: "This source's rows, in a page that ships with the extension.",
    route: "GET /api/table/{key}", proof: RESOLVES_A_DATASET},
-  {action: "enrich", label: "Enrich organizations",
-   why: "Create or update a linked organization enrichment dataset.",
-   route: "GET /api/enrichment/sources/{key}", proof: RESOLVES_A_DATASET},
   // THE WORKSPACE'S CHANGES PAGE FOR THIS SOURCE. It opened `/source/{key}#changes`,
   // and no element on that page has the id (#380). The page renders for any key, and
   // for a dataset key it lists nothing: `change_event` is the price path. Excluded on
@@ -6689,7 +8021,7 @@ const EDIT_SCHEDULE = {action: "schedule", label: "Edit schedule",
  * that decides what a dataset is.
  *
  * A dataset keeps the actions whose route was MEASURED to resolve a dataset key.
- * Those are the data table and organization enrichment today. The previous rule
+ * Those are the data table and, offered below, organization enrichment. The previous rule
  * — no menu at all — was right about the manifest-only actions and wrong about
  * these routes, and it stayed wrong because
  * nothing tested it: `tools/panel_harness.py` carried no dataset-kind source, so
@@ -6846,8 +8178,17 @@ function sourceActions(source) {
   // opens it there instead of switching the source off from here.
   const scheduled = scheduleSwitchOn()
     ? base.map((item) => (item.action === "pause" ? EDIT_SCHEDULE : item)) : base;
-  return [...scheduled, ...crawlable, ...continuable, ...interpretable, ...profiles,
-          ...covered];
+  // ORGANIZATION ENRICHMENT, ON A DATASET CARD ONLY. Its route reads the dataset catalogue
+  // and nothing else (`enrichment/service.py` `_dataset`), so it answers 404 for a price
+  // key and the row opened a page that could only say so. His ruling, 2026-10-31: a price
+  // source does not offer it. A directory holds no dataset yet, so the same 404 applies.
+  const enrichable = source.kind === "dataset" ? [
+    {action: "enrich", label: "Enrich organizations",
+     why: "Create or update a linked organization enrichment dataset.",
+     route: "GET /api/enrichment/sources/{key}", proof: RESOLVES_A_DATASET},
+  ] : [];
+  return [...scheduled, ...enrichable, ...crawlable, ...continuable, ...interpretable,
+          ...profiles, ...covered];
 }
 
 function sourceMenu(source) {
@@ -7200,8 +8541,12 @@ function renderSelected() {
   box.innerHTML = `<h2 class="flush">Selected (${chosen.length})</h2>` + chosen.map((s) => {
     const detail = compact ? "" : `
       <div class="kv"><span class="muted">Engine</span><span class="tech">${esc(s.family)}</span></div>
-      <div class="kv"><span class="muted">Dataset</span><span>${
-        Number(s.observations || 0).toLocaleString()} records</span></div>
+      ${s.kind === "tender"
+        // A TENDER SOURCE HAS NO DATASET; its rows are the tenders compiled from notices.
+        ? `<div class="kv"><span class="muted">Tenders</span><span>${
+            fmtCount(s.observations || 0)}</span></div>`
+        : `<div class="kv"><span class="muted">Dataset</span><span>${
+            Number(s.observations || 0).toLocaleString()} records</span></div>`}
       <div class="kv"><span class="muted">Status</span><span>${
         s.implemented ? "Ready" : "Not supported yet"}</span></div>`;
     return `<div class="card">
@@ -7750,9 +9095,14 @@ async function restoreSnapshot() {
     // somebody who pressed a destructive button with no idea whether it
     // happened -- and the engine's own refusals are the useful half here: a
     // failed health check, too little free space, a file that moved.
-    $("restore-dialog-copy").textContent =
-      `The restore did not happen: ${(error && error.message) || "the engine did not answer"}. `
-      + "Nothing has been changed.";
+    //
+    // ONE FULL STOP AND ONE "NOTHING CHANGED" (#2035). The engine's refusals end in
+    // their own full stop, and most say themselves that nothing was changed; this added
+    // a second of each: "... Nothing was changed.. Nothing has been changed."
+    const said = ((error && error.message) || "the engine did not answer").trim();
+    $("restore-dialog-copy").textContent = `The restore did not happen: ${said}`
+      + (/[.!?]$/.test(said) ? "" : ".")
+      + (/nothing (?:was|has been) changed/i.test(said) ? "" : " Nothing has been changed.");
   } finally {
     confirm.disabled = false;
     cancel.disabled = false;
@@ -7806,10 +9156,19 @@ let jobsReadOrder = 0;     // one counter for both reads: later-issued wins, per
 let jobsReadSeq = 0;       // the latest history read issued; only it may draw
 
 function jobsAnnounce(text) {
-  const node = $("jobs-announce");
+  announceIn($("jobs-announce"), text);
+}
+
+/** Speak `text` through a polite status node. Jobs and Activity each own one, in their
+ *  own view, and a hidden view speaks nowhere: on Data, Sources, Schedules, Settings or
+ *  Engine a job's end is not announced at all (one announcer outside the views is
+ *  #1074's question). */
+function announceIn(node, text) {
   node.textContent = "";
-  // A fresh text node each time, so the same sentence twice is still spoken twice.
-  setTimeout(() => { node.textContent = text; }, 30);
+  // A fresh text node each time, so the same sentence twice is still spoken twice. Every
+  // sentence lands: jobs that change in one read each say so. A caller that holds one
+  // sentence at a time cancels its own pending one with the timer this returns.
+  return setTimeout(() => { node.textContent = text; }, 30);
 }
 
 function jobsHolding() {
@@ -7840,7 +9199,7 @@ function jobsTake(jobs, seq, { history = false } = {}) {
     }
   }
   for (const job of changed) {
-    jobsAnnounce(`${jobLabel(job, state.sources)}: ${statusWords(job.status)}`);
+    jobsAnnounce(statusChangeLine(job, state.sources));
   }
 }
 
@@ -7891,8 +9250,9 @@ function jobsTick(jobs, order) {
  *  anything else is no answer, and "not running" is said only once the probe agrees. */
 function jobsFailed(from, error) {
   const http = Boolean(error && error.kind === "http");
-  // A FAILED START STAYS SAID until something answers. The reads that follow it fail
-  // too, with the engine still down, and each would otherwise put "Start the engine"
+  // A FAILED START STAYS SAID until something answers, or a restart ends: that press has
+  // cleared the card those words point at (`wireRuntimeRepair`). The reads that follow it
+  // fail too, with the engine still down, and each would otherwise put "Start the engine"
   // back over "The engine did not start" within a tick (#1608's second gate pass).
   const startFailed = Boolean(error && error.startFailed)
     || Boolean(!http && jobsPage.failure && jobsPage.failure.startFailed);
@@ -8010,6 +9370,15 @@ function jobsBanner(failure, listShown) {
       ? `Showing the jobs as read at ${read}. The engine answered: ${failure.message}`
       : failure.message;
     if (!listShown) action = ["Try again", () => loadJobs()];
+  } else if (restartRunning) {
+    // NO START WHILE A RESTART RUNS (#1517, from #1810's review): its own successor is being
+    // launched, and a Start beside it is a second engine. Said in the restart's own
+    // words, and sent to the Engine page, where its outcome is written.
+    box.className = "banner";
+    title.textContent = RESTART_UNDER_WAY;
+    copy.textContent = (listShown ? `Showing the jobs as read at ${read}. ` : "")
+      + RESTART_SEE_THE_ENGINE_PAGE;
+    action = ["Open Engine", () => openEngineDetail(SCRAPEX_ENGINE.id)];
   } else if (!state.engineUp) {
     box.className = "banner";
     title.textContent = listShown ? "Engine stopped answering" : "Engine not running";
@@ -8070,7 +9439,7 @@ function jobsState(box, failure, listShown = false, empty = "") {
   const narrowed = empty === "results"
     ? noResultsLine({ term: jobsPage.term, statuses: jobsPage.statuses.size }) : "";
   const drawn = JSON.stringify([failure, listShown, empty, narrowed, state.engineUp,
-    jobsPage.readAt, jobsPage.starting, window.ScrapeXTime.zone()]);
+    restartRunning, jobsPage.readAt, jobsPage.starting, window.ScrapeXTime.zone()]);
   if (box.dataset.drawn === drawn) return;
   box.dataset.drawn = drawn;
   // A REDRAW HE CAUSED -- Start engine becoming Starting… -- replaces the button he
@@ -8119,6 +9488,47 @@ function jobsSetNarrowing({ term = jobsPage.term, statuses = jobsPage.statuses }
 }
 
 // ---- one row ---------------------------------------------------------------------
+
+/** Which sources a job ran over, as the panel names a job: the panel's one source
+ *  identity (sourceIdentity, components.css:814-931) for the source it leads with, its own
+ *  keys in the footer, and "and N others" above it. The Jobs row and Activity's ended job
+ *  both draw it (#1074), wrapped by his choice D, which Jobs, Schedules and Activity take. */
+function fillJobIdentity(box, job, sources) {
+  const lead = jobLead(job);
+  const source = sourceOf(lead, sources);
+  // A key Sources does not list stands as its own name.
+  box.innerHTML = sourceIdentity(source || { source_key: lead }, false, null, "Row",
+    { wrap: true });
+  // THE JOB'S OWN KEYS, for every job (#1624): the footer would name the matched Sources
+  // entry, a dataset key where `sourceOf` matched a `site_key`.
+  box.querySelector(".source-identity-key").textContent = (job.source_keys || []).join(", ");
+  const more = othersLine(job);
+  if (more) {
+    const others = document.createElement("span");
+    others.className = "job-more text-xs muted";
+    others.textContent = more;
+    box.querySelector(".source-identity-footer").before(others);
+  }
+}
+
+/** A job's status as the Jobs row draws it: the engine's word with its glyph and tone,
+ *  then its kind. Activity draws an ended job from the same nodes (#1074), so one job
+ *  never reads two ways on two screens. */
+function jobStatusNodes(job) {
+  const look = statusLook(job.status);
+  const status = document.createElement("span");
+  status.className = `job-status job-tone-${look.tone}`;
+  status.append(jobsSvg(look.glyph), document.createTextNode(look.word));
+  const sep = document.createElement("span");
+  sep.className = "muted";
+  sep.textContent = " ·";
+  const lead = document.createElement("span");
+  lead.append(status, sep);
+  const kind = document.createElement("span");
+  kind.className = "muted";
+  kind.textContent = jobLabel({ job_kind: job.job_kind });
+  return [lead, kind];
+}
 
 function jobsSvg(id) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -8203,50 +9613,25 @@ function jobsText(node, text) {
 function fillJobRow(row, job, { down = false } = {}) {
   const ref = job.job_ref;
   const sources = state.sources;
-  // IDENTITY: the panel's one source identity (sourceIdentity, components.css:779-860).
+  // IDENTITY: the panel's one source identity (sourceIdentity, components.css:814-931).
   // Several sources name the one it leads with and count the rest.
   const identity = jobsPart(row, "identity");
   const lead = jobLead(job);
   const source = sourceOf(lead, sources);
-  const more = othersLine(job);
   const drawnAs = JSON.stringify([lead, job.source_keys || [], source?.base_url,
     source?.source_name, source?.source_name_ar]);
   if (identity.dataset.drawn !== drawnAs) {
     identity.dataset.drawn = drawnAs;
-    // THE PANEL'S ONE SOURCE IDENTITY, the same builder every page uses; a key Sources
-    // does not list stands as its own name. Several sources: the lead, and the count.
-    identity.innerHTML = sourceIdentity(source || { source_key: lead }, false, null, "Row",
-      { wrap: true });
-    // THE JOB'S OWN KEYS, as his choice D drew them, for every job (#1624): the footer
-    // would name the matched Sources entry, a dataset key where `sourceOf` matched a
-    // `site_key`. Several sources also count the others above the footer.
-    identity.querySelector(".source-identity-key").textContent =
-      (job.source_keys || []).join(", ");
-    if (more) {
-      const others = document.createElement("span");
-      others.className = "job-more text-xs muted";
-      others.textContent = more;
-      identity.querySelector(".source-identity-footer").before(others);
-    }
+    // WRAPPED (his choice D, as Schedules is): the domain and the keys tell one row from
+    // another.
+    fillJobIdentity(identity, job, sources);
   }
 
   // STATUS: the engine's word, its glyph and tone; then the kind.
-  const look = statusLook(job.status);
   const line = jobsPart(row, "statusline");
   if (line.dataset.drawn !== `${job.status} ${job.job_kind}`) {
     line.dataset.drawn = `${job.status} ${job.job_kind}`;
-    const status = document.createElement("span");
-    status.className = `job-status job-tone-${look.tone}`;
-    status.append(jobsSvg(look.glyph), document.createTextNode(look.word));
-    const sep = document.createElement("span");
-    sep.className = "muted";
-    sep.textContent = " ·";
-    const lead2 = document.createElement("span");
-    lead2.append(status, sep);
-    const kind = document.createElement("span");
-    kind.className = "muted";
-    kind.textContent = jobLabel({ job_kind: job.job_kind });
-    line.replaceChildren(lead2, kind);
+    line.replaceChildren(...jobStatusNodes(job));
   }
 
   // THE ONE ACTION, AND ITS STATE IN FLIGHT: aria-disabled, so focus stays on it.
@@ -8480,7 +9865,7 @@ async function openJobLog(ref) {
       ? entries.map((entry) => [window.ScrapeXTime.format(entry.logged_at, "short"),
         entry.level || "", entry.source_key || "", entry.message || ""]
         .filter(Boolean).join("  ")).join("\n")
-      : "This job wrote no log.");
+      : NO_LOG_LINE);
   } catch (error) {
     if (!jobsPage.openLogs.has(ref)) return;
     jobsPage.logs.set(ref, `The log could not be read: ${error.message}`);
@@ -8554,6 +9939,7 @@ async function loadDatabase() {
     // a different file where the engine is looking — so the engine status picks
     // both up from here rather than asking the route a second time.
     noteWarehouse(s);
+    paintDbBrowserCard("known");
 
     const schema = s.schema || {};
     const at = schema.version;
@@ -8575,7 +9961,7 @@ async function loadDatabase() {
     }
     // Not while one runs: re-entering this page mid-upgrade turned it back on,
     // and the press was swallowed by the one-at-a-time guard without a word.
-    if (upgrade) upgrade.disabled = upgradeRunning || pending.length === 0;
+    if (upgrade) upgrade.disabled = upgradeRunning || restartRunning || pending.length === 0;
 
     const health = s.health || {};
     $("db-health-status").textContent = health.status || "unknown";
@@ -8630,7 +10016,7 @@ async function loadDatabase() {
     // refuses anything that is not merely behind, backs up first without exception, and
     // says what it did. Offering it here asks that path the question rather than
     // answering it from a page that just failed to read anything.
-    if (upgrade) upgrade.disabled = upgradeRunning;
+    if (upgrade) upgrade.disabled = upgradeRunning || restartRunning;
     // AND THE SCAN CANNOT BE ASKED FOR WITHOUT THE ENGINE, unlike the upgrade above:
     // `POST /api/storage/integrity` has no native fallback because the native host does
     // not read the warehouse. A button that cannot work is worse than no button.
@@ -8640,15 +10026,57 @@ async function loadDatabase() {
     out("db-integrity-note", "The engine did not answer, so it cannot be checked.",
         "muted");
     $("db-schema-version").textContent = "unreadable";
+    // NOT WHILE A RESTART RUNS, which holds that button down two lines up.
     $("db-schema-detail").textContent =
-      "The engine did not answer, so the version could not be read. Upgrade database "
-      + "still works: it goes through the native host, which does not need the engine.";
+      "The engine did not answer, so the version could not be read."
+      + (restartRunning ? "" : " Upgrade database still works: it goes through the "
+        + "native host, which does not need the engine.");
     // AND THE COPIES ARE CLEARED, not left standing. Rows from an earlier read
     // still offer a restore, and `restore` refuses a path it can no longer list --
     // so a stale row is a button that looks live and cannot work.
     renderSnapshots([], { detail: (error && error.message) || "the engine did not answer" });
     renderBundles([], { detail: "The engine did not answer, so the folder could not be read." });
     out("db-msg", esc((error && error.message) || "Couldn't read the database."), "err");
+    paintDbBrowserCard("failed");
+  }
+}
+
+// ---- DB Browser for SQLite (#1556: placement D, option O1, approved 2026-11-26) ------
+//
+// SHOWN WHILE AN ENGINE RUNS: the warning and the download page need no path, and an
+// engine that is down has nothing open to look at. COPY DATABASE PATH IS DRAWN ONLY
+// WITH A PATH, the one `state.warehousePath` holds (the read this page just made).
+// When the read failed it says so in the card's live region, where the next result
+// goes too. The region is reserved with &nbsp; so a result does not move the page.
+function paintDbBrowserCard(read) {
+  const card = $("db-browser");
+  if (!card) return;
+  card.classList.toggle("hidden", !state.engineUp);
+  const failed = read === "failed";
+  $("db-browser-copy").classList.toggle("hidden", failed || !state.warehousePath);
+  if (failed) {
+    sayDbBrowserResult("Could not ask the engine which database is open. "
+      + "Open this page again to retry.");
+  } else if (read === "known") {
+    sayDbBrowserResult("");
+  }
+}
+
+function sayDbBrowserResult(text) {
+  $("db-browser-result").textContent = text || " ";
+}
+
+// THE PATH ITSELF, NEVER A SENTENCE ABOUT IT: he pastes it into DB Browser's file
+// dialog. A refusal is said, with the way round it (CLAUDE.md: no silent failure).
+async function copyDatabasePath() {
+  const path = state.warehousePath;
+  if (!path) return;
+  try {
+    await navigator.clipboard.writeText(path);
+    sayDbBrowserResult("Database path copied.");
+  } catch (error) {
+    markStartup("db-browser-copy-refused", {message: (error && error.message) || ""});
+    sayDbBrowserResult("Could not copy. Select the path at the top of this page and copy it.");
   }
 }
 
@@ -8814,6 +10242,11 @@ function scheduleBanner() {
       copy: listShown ? `${shown}The engine answered: ${failure.message}` : failure.message,
       action: listShown ? null : ["Try again", () => loadSchedulesPage()] };
   }
+  if (restartRunning) {
+    // No Start while a restart runs, as on Jobs (`jobsBanner`).
+    return { tone: "banner", title: RESTART_UNDER_WAY, copy: `${shown}${RESTART_SEE_THE_ENGINE_PAGE}`,
+      action: ["Open Engine", () => openEngineDetail(SCRAPEX_ENGINE.id)] };
+  }
   if (!state.engineUp) {
     const title = listShown ? "Engine stopped answering" : "Engine not running";
     if (page.startFailed) {
@@ -8929,11 +10362,21 @@ function drawSchedules() {
   if (page.writesOff || atLimit) $("sched-create").setAttribute("aria-disabled", "true");
   else $("sched-create").removeAttribute("aria-disabled");
   $("sched-limit").hidden = !atLimit;
-  const directories = schedulesSources().filter((source) => source.kind === "directory");
-  $("sched-dir-note").classList.toggle("hidden", !directories.length);
-  $("sched-dir-note").textContent = directories.length ? `Directory sources (${
-    directories.map((source) => sourceDomain(source.base_url)).join(", ")
-  }) can't be scheduled yet. Run them from the Run page.` : "";
+  // EVERY KIND THE LIST LEAVES OUT IS NAMED, or a source he can run is missing here with no
+  // sentence. A directory's key and a tender source's both answer 404 on POST
+  // /api/schedules, and a tender run asks its cost before it starts (#1701, round six's h).
+  const byHand = (kind) => schedulesSources().filter((source) => source.kind === kind)
+    .map((source) => sourceDomain(source.base_url));
+  const directories = byHand("directory");
+  const tenders = byHand("tender");
+  const named = [
+    directories.length ? `Directory sources (${directories.join(", ")})` : "",
+    tenders.length ? `${directories.length ? "tender" : "Tender"} sources (${
+      tenders.join(", ")})` : "",
+  ].filter(Boolean);
+  $("sched-dir-note").classList.toggle("hidden", !named.length);
+  $("sched-dir-note").textContent = named.length ? `${named.join(" and ")
+  } can't be scheduled yet. Run them from the Run page.` : "";
   $("sched-engine-note").textContent = page.note;
   drawScheduleBanner(box);
   // ONLY AN ENGINE KNOWN TO LACK THE SWITCH is told so, in its version as of this draw,
@@ -10144,6 +11587,15 @@ async function startEngineFromPanel() {
     $("engine-note").textContent = "Upgrading the database…";
     return;
   }
+  // NOR WHILE A RESTART RUNS, its whole wait included (#1517, from #1810's review). Its own
+  // successor is being launched, and a second launch beside it is a second engine on
+  // the same file (#1810's review). The restart takes Run's Start and the banners
+  // offer none while it runs; this is the one place every Start passes through, so a
+  // control it did not take -- a banner drawn the moment before -- is refused too.
+  if (restartRunning) {
+    $("engine-note").textContent = RESTART_UNDER_WAY;
+    return;
+  }
   const button = $("engine-start");
   const note = $("engine-note");
   button.disabled = true;
@@ -10399,6 +11851,36 @@ async function render() {
 // is always the one that gives up first and can say why.
 const RESTART_CONFIRM_ATTEMPTS = 125;
 
+// WHAT A RESTART SAYS WHILE IT WAITS, in one place: the Engine page's note, and the
+// Jobs and Schedules banners that offer Open Engine instead of Start while it runs
+// (#1517; the words are on the Engine page's study, #1556). EACH STATE OF THE WAIT SAYS
+// ITS OWN SENTENCE, his word at that study's stage 6: one sentence for all of them was
+// false in one or another. The banners are not redrawn as it moves, so theirs is true
+// of every state.
+const RESTART_UNDER_WAY = "Restarting the engine…";
+const RESTART_OLD_ENGINE_ANSWERS = "The current engine is still answering.";
+const RESTART_NO_ENGINE_ANSWERS = "Waiting for the new engine to start.";
+const RESTART_AN_ENGINE_ANSWERS = "An engine is answering, but it is not confirmed as the new one.";
+const RESTART_SEE_THE_ENGINE_PAGE = "See the Engine page for the restart's progress.";
+
+// HOW RECENT AN ANSWER MUST BE FOR THE RESTART'S NOTE AND ITS TWO-MINUTE ENDING TO SAY
+// AN ENGINE "IS STILL ANSWERING" (#1517). One probe running out of its deadline is a
+// busy engine -- his `/api/health` measured 1.92-2.21 s against `engineHealth`'s
+// 2.5 s before #1770 cut it to about 0.2 s (#1764), and an engine busy with other
+// work can be slow again -- and must not turn two minutes of answers into "has
+// not answered". Four deadlines without an answer is an engine that has stopped
+// answering, and the ending asks the database check instead.
+const RESTART_ANSWER_STILL_FRESH_MS = 4 * STARTUP_DEADLINES.engineHealth;
+
+// WHEN THE PROCESS ANSWERING `/api/health` STARTED SERVING, which is what tells
+// one engine from the next across a restart (#1517): a successor seals later.
+// `null` for an engine too old to report it, and for the one whose provenance
+// check failed (scrapex/provenance.py `report`).
+function sealedAtOf(health) {
+  const stamp = health && health.build && health.build.sealed_at;
+  return typeof stamp === "string" && stamp ? stamp : null;
+}
+
 // THE UPDATE POLL, BOUNDED BY THE ENGINE'S OWN NUMBER AND NOT BY A GUESS.
 // `scrapex/release.py` sets `DOWNLOAD_TIMEOUT_S = 900.0` and says why in its own
 // words -- "~70 MB over somebody's home connection, and failing a real download
@@ -10474,6 +11956,15 @@ const UPGRADE_NO_ANSWER = ["timeout", "crashed"];
 // Settings, and every press copies the whole warehouse before it waits for the
 // write lock -- for up to five minutes of waiting now, not five seconds.
 let upgradeRunning = false;
+// AND NONE WHILE A RESTART RUNS (#1517) -- no upgrade and no Start, a protection #1810's
+// review demonstrated with real processes (issuecomment-6413387526), which he kept as
+// one on #1556: one flag for the restart's whole wait, the database check after its two
+// minutes included. The wait now lasts until a different engine answers, about 50 s on his
+// machine (#1793), and the successor's launch upgrades a database that is only behind
+// on its way up (`cli._cmd_ui`). Re-entering the Database page in that wait turned
+// Upgrade database back on, and Check again in its dark draws the Start buttons:
+// either pressed then is a second writer, or a second engine, on the same file.
+let restartRunning = false;
 
 async function upgradeDatabaseFromPanel() {
   if (upgradeRunning) return;
@@ -10638,21 +12129,64 @@ function wireRuntimeRepair() {
   //
   // Unhidden as it is filled: an empty status line under the actions reads as a
   // control that did nothing.
-  const say = (text, reason = "") => {
+  //
+  // AND RUN'S LINE, beside the Start a restart now holds for its whole wait, as an
+  // upgrade does (`tell`); without it a refusal or an ending was nowhere on Run, and
+  // what it last said outlived the restart. Run's line sits above Run's own issue
+  // card, so it takes the form that carries its reason -- except where a sentence
+  // names Restart, which is on the Engine page and not on Run (`run`).
+  const say = (text, reason = "", run = reason || text) => {
     note.textContent = text;
+    const line = $("engine-note");
+    if (line) line.textContent = run;
     const here = $("engine-restart-note");
     if (!here) return;
     here.textContent = reason || text;
-    here.classList.toggle("hidden", !(reason || text));
+    // AND ONLY ON SCRAPEX ENGINE'S OWN SCREEN. Every engine shares this view, and
+    // the outcome now waits for the successor -- up to two minutes and more -- so
+    // a reader can have opened a candidate by then, whose screen has no Restart
+    // to press. Reopening ScrapeX Engine shows it (`renderEngineDetail`).
+    here.classList.toggle("hidden", !(reason || text) || !theInstalledEngineIsOnScreen());
   };
 
   upgrade.addEventListener("click", upgradeDatabaseFromPanel);
 
   restart.addEventListener("click", async () => {
+    restartRunning = true;
+    updateEngineStatus();
     [restart, upgrade, $("runtime-check-action")].filter(Boolean)
       .forEach((button) => { button.disabled = true; });
-    const release = () => [restart, upgrade, $("runtime-check-action")]
-      .filter(Boolean).forEach((button) => { button.disabled = false; });
+    // AND START AND CHECK AGAIN, as an upgrade holds them (`upgradeDatabaseFromPanel`):
+    // a Start in the wait is a second engine beside the successor, and Check again in
+    // the dark draws one (#1810's review). And the Engine page's Run
+    // diagnostics, the twin of the Settings button held above: in the dark it says
+    // "Start the engine", and its output stays standing above the outcome. Only what
+    // is live now, so the ending gives back only what this took.
+    const held = [$("engine-start"), $("setup-recheck"), $("engine-recheck"),
+      $("engine-diagnostics")].filter((button) => button && !button.disabled);
+    held.forEach((button) => { button.disabled = true; });
+    // EVERY ENDING GOES THROUGH HERE, so the flag that keeps Start and Upgrade
+    // database down while the restart runs cannot outlive it.
+    const release = () => {
+      restartRunning = false;
+      updateEngineStatus();
+      [restart, upgrade, $("runtime-check-action"), ...held].filter(Boolean)
+        .forEach((button) => { button.disabled = false; });
+      // WHAT FAILED IN THE DARK GOES FIRST, on screen or off: with the flag down, these
+      // pages would draw it as "The engine did not answer", a false alert at a good
+      // ending, until their next read says otherwise.
+      jobsPage.failure = null;
+      schedulesPage.failure = null;
+      // AND THE PAGES WHOSE WORDS READ THE FLAG read again, now that it has ended -- the
+      // way entering them reads (`showView`). Jobs and Schedules offered Open Engine
+      // instead of Start. The Database page held Upgrade database down and stopped
+      // promising it, and the button given back above may have nothing to apply: the
+      // successor may just have upgraded the schema.
+      const open = currentViewName();
+      if (open === "jobs") loadJobs();
+      if (open === "schedules") schedulesPage.loading = loadSchedulesPage({ sourcesToo: true });
+      if (open === "database") loadDatabase();
+    };
     say("Checking the database before restarting…");
     clearRuntimeIssue();
     // IS THERE AN ENGINE TO RESTART AT ALL. The POST below cannot tell: a
@@ -10664,7 +12198,31 @@ function wireRuntimeRepair() {
     try {
       await raw("/api/health", {cache: "no-store"});
     } catch (probeError) {
-      say(isTimeoutError(probeError)
+      // THE SCREEN SAYS SO TOO. Nothing has read the engine since it went, so the ending
+      // would draw a green "Running" from `state` over this note. A refused engine is
+      // gone: the screen is drawn as the failed ending draws it, which draws the Start
+      // this note points at (#1861). A DEADLINE IS NOT THE DARK: a slow engine is still
+      // serving, so only the status is read again. `render()` would take it for gone, and
+      // offer a Start beside its job runner and stop polling its jobs -- unless that read
+      // finds it gone, as it can 2.5 s later. GONE IS A REFUSED CONNECTION, as it is the
+      // dark for the poll below; an engine that answers at all, even refusing, is
+      // `reachable` (engine.js), and a cancelled read is read again like a slow one. A
+      // redraw that fails must not keep back the buttons.
+      let gone = probeError instanceof TypeError;
+      try {
+        if (!gone) {
+          const engine = await updateEngineState();
+          gone = !engine.cancelled && !engine.timedOut && !engine.reachable;
+        }
+        if (gone) {
+          await render();
+          await renderEngines();
+        }
+      } catch (error) {
+        markStartup("restart-redraw-failed",
+                    {message: (error && error.message) || "unknown"});
+      }
+      say(!gone
         ? "The engine did not answer, so Restart was not sent. Press Check again to ask it."
         : "No engine is running, so there is nothing to restart. Start it on the Run page.");
       release();
@@ -10674,7 +12232,9 @@ function wireRuntimeRepair() {
     // process to leave. Without this gate, a newer process could die during
     // startup and the panel would only be able to say "two minutes".
     const checking = Date.now();
-    let before = "Restarting — the engine goes quiet for a few seconds.";
+    // NO DURATION. "A few seconds" was about 50 on his machine (#1793). This opens the
+    // note, and the poll adds what it finds to it, one sentence for each state.
+    let before = RESTART_UNDER_WAY;
     try {
       await checkStartup();
     } catch (startupError) {
@@ -10695,6 +12255,27 @@ function wireRuntimeRepair() {
         : "Native helper unavailable — restarting through the engine.";
     }
     say(before);
+    // WHICH ENGINE IS ASKED TO LEAVE, read just before it is asked (#1517). It
+    // answers the POST below and goes on answering for 1.5 s after it (`bow_out`,
+    // scrapex/webui/app.py), and the poll asks after one -- so the first answer
+    // the poll gets is the leaving engine's. Taking it for its successor's said
+    // "The engine is back." about the engine that was leaving, and painted what
+    // that engine said. `build.sealed_at` is the moment a process started serving
+    // (scrapex/provenance.py), so the successor is the answer whose value differs.
+    // Read HERE and not from the probe above, because the database check between
+    // them can take minutes. `null` -- an engine too old to report it, or no
+    // answer -- leaves the poll to wait until it has seen the engine go dark.
+    let leaving = null;
+    try {
+      const asked = await raw("/api/health", {cache: "no-store"});
+      if (!asked.ok) throw new Error(`HTTP ${asked.status}`);
+      leaving = sealedAtOf(await asked.json());
+    } catch (error) {
+      // NOT SWALLOWED: the poll falls back to the weaker test, the dark, and the
+      // trace says why -- the same record `askWhichWarehouse` leaves.
+      markStartup("restart-identity-unknown",
+                  {message: (error && error.message) || "unknown"});
+    }
     // A thrown fetch is the SUCCESS path — the engine exits mid-answer and the
     // socket dies. An answered fetch that is not ok is the opposite, and the
     // first version of this treated both the same: it looked only for 404 and
@@ -10720,8 +12301,7 @@ function wireRuntimeRepair() {
       setRuntimeIssue(error);
       say("Restart was refused. The reason is shown above.",
           "Restart was refused. " + refused);
-      [restart, upgrade, $("runtime-check-action")].filter(Boolean)
-        .forEach((button) => { button.disabled = false; });
+      release();
       return;
     }
     // Poll until it answers again, then re-render so every version and status
@@ -10731,8 +12311,28 @@ function wireRuntimeRepair() {
     // 2 s here), so ticks overlap, and each one that finished after the last
     // ran the whole ending: up to three two-minute scans at once. One ends it.
     let settled = false;
+    // WHAT THE POLL HAS SEEN, for the two questions `leaving` cannot answer alone.
+    // `wentDark`: a probe was refused, so the port closed and the engine asked to
+    // leave has left -- the only proof there is when either side reports no
+    // `sealed_at`. A probe that ran out of time is NOT that: a busy engine is
+    // slow, not gone. `lastAnswer`: the latest answer read, for the two-minute
+    // ending -- `same` only when its `sealed_at` was the leaving engine's own, the
+    // one proof that the restart did not happen -- and when it came. A refused
+    // probe or a refusing answer ends it; a probe that ran out of time does not,
+    // and age does (`RESTART_ANSWER_STILL_FRESH_MS`).
+    let wentDark = false;
+    let lastAnswer = null;
+    // WHAT THE NOTE ADDS FOR WHAT THE POLL LAST FOUND. A sentence that says an engine is
+    // answering stands only while `stillAnswering()` says so, below every tick.
+    // Written only when it changes, so a screen reader hears a change and not a tick.
+    let found = "";
+    let said = "";
+    // WHETHER AN ENGINE IS STILL ANSWERING, decided once for the note and the ending.
+    const stillAnswering = () => lastAnswer !== null
+      && Date.now() - lastAnswer.at <= RESTART_ANSWER_STILL_FRESH_MS;
     const timer = setInterval(async () => {
       attempts += 1;
+      let successor = false;
       try {
         // `/api/health`, NOT the engine-scoped one. That route is mounted only
         // when the engine was started with a registry; started against an
@@ -10743,32 +12343,118 @@ function wireRuntimeRepair() {
         // asks until it answers -- so the status must not throw. What it gains is
         // a deadline it never had, on the one screen where a person is waiting.
         const probe = await raw("/api/health", {cache: "no-store"});
-        if (settled) return;
         if (probe.ok) {
-          settled = true;
-          clearInterval(timer);
-          [restart, upgrade, $("runtime-check-action")].filter(Boolean)
-            .forEach((button) => { button.disabled = false; });
-          say("The engine is back.");
-          // A RESTART IS THE ONE THING THAT CAN CHANGE WHICH WAREHOUSE IS OPEN
-          // while this panel stays up, and `setStatus` never sees the engine go
-          // down here — the wait above polls `/api/health` directly. So the held
-          // path is dropped by hand, and the `render()` below asks the successor
-          // rather than repeating what its predecessor said.
+          const answered = sealedAtOf(await probe.json());
+          successor = leaving && answered ? answered !== leaving : wentDark;
+          lastAnswer = {same: leaving !== null && answered === leaving, at: Date.now()};
+          found = lastAnswer.same ? RESTART_OLD_ENGINE_ANSWERS : RESTART_AN_ENGINE_ANSWERS;
+        } else {
+          lastAnswer = null;
+        }
+      } catch (error) {
+        // A refused connection is the one failure fetch reports as a TypeError
+        // (the Fetch standard's "network error"); a deadline is a TimeoutError
+        // and a body that is not JSON is a SyntaxError, and neither is the dark.
+        if (error instanceof TypeError) {
+          wentDark = true;
+          lastAnswer = null;
+          found = RESTART_NO_ENGINE_ANSWERS;
+        } else if (!isTimeoutError(error)) {
+          // NOT SWALLOWED: a body that is not JSON, or a request cancelled under
+          // the poll, is neither the dark nor a slow engine. The trace keeps it,
+          // as it keeps `restart-identity-unknown`.
+          markStartup("restart-probe-unread",
+                      {message: (error && error.message) || "unknown"});
+        }
+      }
+      // NOTHING IS STILL ANSWERING -- a refusing answer, a slow probe past four deadlines
+      // -- so the sentence that says one is goes, by the rule the ending reads, and the
+      // note says only that the restart is under way. "Waiting for the new engine" names
+      // no answer, so it stands.
+      if (found !== RESTART_NO_ENGINE_ANSWERS && !stillAnswering()) found = "";
+      if (settled) return;
+      if (found !== said) {
+        said = found;
+        say(found ? `${before} ${found}` : before);
+      }
+      if (successor) {
+        settled = true;
+        clearInterval(timer);
+        release();
+        say("The engine is back.");
+        // A RESTART IS THE ONE THING THAT CAN CHANGE WHICH WAREHOUSE IS OPEN
+        // while this panel stays up, and `setStatus` never sees the engine go
+        // down here — the wait above polls `/api/health` directly. So the held
+        // path is dropped by hand, and the `render()` below asks the successor
+        // rather than repeating what its predecessor said.
+        try {
           forgetWarehouse();
           await render();
-          return;
+          // AND THE ENGINE SCREEN IS DRAWN THE WAY ENTERING IT DRAWS IT. `render()`
+          // repaints the status and the versions and nothing else, so the Database
+          // line dropped just above stayed blank -- only `renderEngines` asks for
+          // it again -- and the release row went on judging the engine that left.
+          await renderEngines();
+        } catch (error) {
+          markStartup("restart-redraw-failed",
+                      {message: (error && error.message) || "unknown"});
         }
-      } catch (_) { /* still down, which is expected */ }
-      if (settled) return;
+        return;
+      }
       if (attempts >= RESTART_CONFIRM_ATTEMPTS) {
         settled = true;
         clearInterval(timer);
+        // AN ENGINE IS STILL ANSWERING, so no successor stopped during startup:
+        // the database check below explains that case, and here it would explain
+        // nothing -- by scanning the whole file, on a host older than #1793's
+        // identity-only check (extension/transport.js). "The same engine" is said only where
+        // `sealed_at` proves it. Without that -- either side reports none, and no
+        // refused probe was seen -- the answer may be a successor whose start the
+        // poll missed, so only what is known is said.
+        if (stillAnswering() && lastAnswer.same) {
+          const elsewhere = "Unable to restart the engine: the same engine is still "
+            + "answering after two minutes. Press Restart engine on the Engine page to "
+            + "try again.";
+          say(elsewhere,
+              "Unable to restart the engine: the same engine is still answering after "
+              + "two minutes. Press Restart engine to try again.",
+              elsewhere);
+          release();
+          return;
+        }
+        if (stillAnswering()) {
+          const elsewhere = "Unable to confirm the restart: no new engine was detected "
+            + "in two minutes. Press Restart engine on the Engine page to try again.";
+          say(elsewhere,
+              "Unable to confirm the restart: no new engine was detected in two "
+              + "minutes. Press Restart engine to try again.",
+              elsewhere);
+          release();
+          return;
+        }
         // The process may have failed before it could expose /api/health. Ask
         // the native host for the same current-build preflight so a schema
         // error, missing registry, or other startup blocker is not lost. It
         // scans the whole file, so it is said, and the buttons stay down, until
         // it answers.
+        //
+        // THE SCREEN SAYS SO TOO. Nothing redrew it since the press, so the release
+        // row went on offering an update to the engine that left. It is drawn from
+        // what answers now, the way entering the screen draws it, as the successful
+        // ending does above. The banner goes on saying "Restarting" over this, and
+        // `release` draws it from what these reads found.
+        // A redraw that fails is recorded, and must not keep back the buttons this
+        // ending gives back.
+        try {
+          await render();
+          await renderEngines();
+          if (currentViewName() === "database") await loadDatabase();
+        } catch (error) {
+          markStartup("restart-redraw-failed",
+                      {message: (error && error.message) || "unknown"});
+        }
+        // SAID AFTER THE REDRAW, which writes Run's line from the engine check --
+        // "Start it or check again", about a Start this restart still holds.
         say("The engine has not answered in two minutes. Checking the database…");
         try {
           await checkStartup();
@@ -10807,23 +12493,31 @@ let deferredControlsWired = false;
 function wireStartupShell() {
   if (startupControlsWired) return;
   startupControlsWired = true;
-  $("signin").addEventListener("click", async () => {
+  // One press, from the card or from under the loader: one button, moved (#1544).
+  const pressSignIn = async () => {
     const btn = $("signin");
-    const status = $("signin-status");
-    btn.disabled = true;
+    // A press in flight is aria-disabled, not disabled (#1542), so the guard is here.
+    if (btn.getAttribute("aria-busy") === "true") return;
+    const fromLoader = hideCheckingHelp();
+    setChecking(false);
+    if (fromLoader) btn.focus({preventScroll: true});
+    btn.setAttribute("aria-disabled", "true");
     btn.setAttribute("aria-busy", "true");
-    status.textContent = "Signing in…";
-    status.classList.remove("hidden");
+    // Stale feedback goes when he retries (connect-interstitials.mdx).
+    $("signin-problem-box").classList.add("hidden");
+    $("signin-blocked").classList.add("hidden");
+    const status = $("signin-status");
+    sayStatus(status, SIGNIN_WORDS.signingIn);
     try {
       await loadAccount({ interactive: true });
       if (state.token) focusAccountSummary();
     } finally {
-      btn.disabled = false;
+      btn.removeAttribute("aria-disabled");
       btn.setAttribute("aria-busy", "false");
-      status.classList.add("hidden");
-      status.textContent = "";
+      sayStatus(status, "");
     }
-  });
+  };
+  $("signin").addEventListener("click", pressSignIn);
   $("signout").addEventListener("click", async () => {
     const btn = $("signout");
     btn.disabled = true;
@@ -10836,6 +12530,7 @@ function wireStartupShell() {
       // the grant standing in the owner's Google account, so the next sign-in
       // was instant, silent, and locked to the same account and the same
       // scopes. Signing out has to mean he can come back as someone else.
+      const fromChrome = Boolean(state.tokenFromChrome);
       const ended = await revokeToken(state.token);
       state.token = "";
       state.account = null;
@@ -10848,9 +12543,9 @@ function wireStartupShell() {
         // Said out loud rather than swallowed: this browser has forgotten the
         // account, and Google has not. The difference matters on a shared
         // machine, and the owner can finish the job himself.
-        ? { tokenProblem: { state: "signed-out-locally", detail: ended.detail
-              + " This browser has forgotten the account, but Google still lists"
-              + " ScrapeX under your account's permissions." } }
+        ? { tokenProblem: { state: "signed-out-locally", title: ended.title,
+              detail: [ended.detail, SIGNIN_WORDS.endAccessYours,
+                       fromChrome ? SIGNIN_WORDS.reopenSignsIn : ""].join(" ").trim() } }
         : {});
       focusSignin();
     } finally {
@@ -11623,8 +13318,13 @@ async function pickExistingSpreadsheet() {
   let token = "";
   try {
     const fresh = await getToken({interactive: false});
-    token = (fresh && fresh.token) || "";
-    if (token) state.token = token;
+    token = signsIn(fresh) ? fresh.token : "";
+    // Chrome's token now, wherever the last one came from, so a failed sign-out says
+    // the next open signs him in again (#2015's merge gate; the swap itself is #2052).
+    if (token) {
+      state.token = token;
+      state.tokenFromChrome = true;
+    }
   } catch {
     token = "";
   }
@@ -11864,6 +13564,7 @@ function wireDeferredControls() {
 
   wireRuntimeRepair();
   $("db-integrity-check").addEventListener("click", checkIntegrityFromPanel);
+  $("db-browser-copy").addEventListener("click", copyDatabasePath);
   wireSourceColumns();
   $("setup-recheck").addEventListener("click", render);
   $("engine-start").addEventListener("click", startEngineFromPanel);
@@ -11983,6 +13684,12 @@ function wireDeferredControls() {
   runModeSelectUi = setupRunModeSelect();
   $("run-mode").addEventListener("change", refreshMode);
   $("run").addEventListener("click", startRun);
+  // A PRESS ON THE DISABLED START MOVES NO FOCUS. Chrome sends it `pointerdown` and then
+  // gives focus to what contains it, the Run page (`tabindex="0"`), and a question the
+  // press finds open would return focus there instead of to Start.
+  $("run").addEventListener("pointerdown", (event) => {
+    if ($("run").disabled) event.preventDefault();
+  });
 
   // ONE split button (the shared component the dataset Export uses), no more
   // "Pause auto-scroll" — the primary copies what is on screen, the menu
@@ -12057,6 +13764,59 @@ function wireDeferredControls() {
   $("google_finance_auto_refresh").addEventListener("change", renderFinanceSaveState);
   $("google_finance_refresh_hours").addEventListener("input", renderFinanceSaveState);
   $("finance-refresh").addEventListener("click", refreshGoogleFinance);
+  $("fx-sheet-create").addEventListener("click", () =>
+    runExchangeRateSheet({recreate: Boolean(fxSheet.stored.id)}));
+  $("fx-sheet-update").addEventListener("click", () => runExchangeRateSheet());
+  $("fx-sheet-restore").addEventListener("click", restoreExchangeRateSheet);
+  $("fx-sheet-copy").addEventListener("click", pressExchangeRateSheetLink);
+  $("fx-sheet-tsv").addEventListener("input", editExchangeRateSheetLink);
+  $("fx-sheet-tsv").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if ($("fx-sheet-copy").dataset.mode === "save" && !$("fx-sheet-copy").disabled) {
+      saveExchangeRateSheetLink();
+    }
+  });
+  $("fx-sheet-auto").addEventListener("change", switchExchangeRateSheet);
+  $("ds-sheet-create").addEventListener("click", () => askDieselWorker("create"));
+  $("ds-sheet-update").addEventListener("click", () => askDieselWorker("update"));
+  $("ds-sheet-restore").addEventListener("click", () => askDieselWorker("restore"));
+  $("ds-sheet-save").addEventListener("click", saveDieselSheetLink);
+  $("ds-sheet-tsv").addEventListener("input", editDieselSheetLink);
+  $("ds-sheet-tsv").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if (!$("ds-sheet-save").disabled) saveDieselSheetLink();
+  });
+  $("ds-sheet-auto").addEventListener("change", switchDieselSheet);
+  // The worker writes while the card is open, and the card follows it (#2204).
+  if (chrome.storage.onChanged) {
+    const dieselKeys = [DS_STORE_KEY, DS_ENGINE_KEY, DS_AUTO_KEY, DS_LINK_KEY, DS_CHECK_KEY];
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || !dieselKeys.some((key) => key in changes)) return;
+      loadDieselSheet({peek: false});
+    });
+  }
+  // The hourly check writes from the service worker; an open card follows it.
+  if (chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || fxSheet.busy) return;
+      if (!(STORE_KEY in changes || LINK_KEY in changes || CHECK_KEY in changes)) return;
+      const sheet = changes[STORE_KEY];
+      if (sheet && (sheet.oldValue || {}).running && !(sheet.newValue || {}).running) {
+        loadExchangeRateSheet({askGoogle: false});
+        return;
+      }
+      // The record, the saved link and its check are three keys (#2196): read them as one.
+      readStored().then((stored) => {
+        fxSheet.stored = stored;
+        renderExchangeRateSheet();
+      }, (err) => {
+        fxSheet.readError = String((err && err.message) || err);
+        renderExchangeRateSheet();
+      });
+    });
+  }
   $("finance-converter-amount").addEventListener("input", updateFinanceConverter);
   $("finance-converter-currency").addEventListener("change", updateFinanceConverter);
   $("finance-dataset").addEventListener("click", () => openTab("/data/google-finance"));
@@ -12065,6 +13825,9 @@ function wireDeferredControls() {
   window.ScrapeXTime.subscribe(() => {
     if (timeZoneControlReady) timeZoneEffect();
     if (state.financeStatus) renderGoogleFinanceStatus(state.financeStatus);
+    // An ended job's start and end, in the new zone. Only those: a redraw of the whole card
+    // would take away whatever he had selected on it, for one line's sake.
+    if (activityEnded) drawActivityWhen(activityEnded);
   });
 
   refreshMode();

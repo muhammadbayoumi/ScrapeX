@@ -1,4 +1,4 @@
-# Chrome Web Store listing — ScrapeX 0.3.14
+# Chrome Web Store listing — ScrapeX 0.3.19
 
 Draft for the owner to review, edit and paste. Every claim here is checked
 against what the extension actually declares — the permissions and scopes below
@@ -132,6 +132,16 @@ connection that is a button that appears to do nothing.
 > Remembers the user's own settings — the sites they added, crawl pacing,
 > display preferences, time zone and backup schedule — between sessions. No
 > collected data is kept here; that lives in the local database.
+
+### `alarms`
+
+> Used only by two switches the user turns on: the Finance page's "Keep the
+> sheet up to date" and the Console's "Keep the diesel sheet up to date". While
+> Chrome is open, the first wakes ScrapeX once an hour to write any new
+> central-bank exchange rates, and the second once a day to write any changed
+> diesel prices, from the user's own local engine into the Google Sheet ScrapeX
+> created for them. Off by default; turning a
+> switch off removes its alarm.
 
 ### `sidePanel`
 
