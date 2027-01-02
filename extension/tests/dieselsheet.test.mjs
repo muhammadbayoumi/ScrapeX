@@ -5,8 +5,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { sheetHash } from "../sheets.js";
 import {
-  DS_ALARM, DS_AUTO_KEY, DS_CHECK_KEY, DS_ENGINE_KEY, DS_LINK_GRACE_MINUTES, DS_LINK_KEY, DS_MESSAGE,
+  DS_ALARM, DS_AUTO_KEY, DS_CHECK_KEY, DS_ENGINE_KEY, DS_LINK_KEY, DS_MESSAGE,
   DS_PERIOD_MINUTES, DS_PIECE, DS_STORE_KEY, checkDieselLink, dieselDay, dieselLinkNeedsAttention, dieselLinkText,
   dieselRefusalText, dieselStatus, judgeDieselLink, readDieselEngine, readDieselStored,
   saveDieselLink, writeDieselRecord, writeDieselSheet,
@@ -101,7 +102,7 @@ class FakeGoogle {
       if (method === "PATCH") { file.trashed = body.trashed; return reply(200, {id: m[1]}); }
       return reply(200, {id: m[1], trashed: file.trashed, webViewLink: `https://docs.google.com/${m[1]}`});
     }
-    m = /^\/v4\/spreadsheets\/([^/:]+)(:batchUpdate|\/values\/'([^']+)'!A(\d+))?$/.exec(path);
+    m = /^\/v4\/spreadsheets\/([^/:]+)(:batchUpdate|\/values\/'([^']+)'(?:!A(\d+))?)?$/.exec(path);
     assert.ok(m, `an unexpected call: ${method} ${path}`);
     const file = this.file(m[1]);
     if (!m[2]) {
@@ -117,6 +118,13 @@ class FakeGoogle {
       return reply(200, {});
     }
     assert.equal(m[3], file.tabName);
+    if (method === "GET" && !m[4]) {
+      return reply(200, {values: file.tab.map((row) => {
+        const cells = [...row];
+        while (cells.at(-1) === "") cells.pop();
+        return cells;
+      })});
+    }
     const at = Number(m[4]);
     const last = at - 1 + body.values.length;
     if (last > file.grid) {
@@ -162,6 +170,8 @@ test("a first write makes the sheet, grows its grid, and writes the header and e
   const list = rows(2 * DS_PIECE + 1);
   const {record, saves} = await write(google, list);
   const file = google.file(record.id);
+  assert.deepEqual(record.shown, {at: record.writtenAt, hash: await sheetHash(file.tab)});
+  assert.ok(saves.every((s) => s.shown === null));
   assert.equal(file.title, "mbi-lab Diesel Prices");
   assert.deepEqual(file.tab, [HEADER, ...list]);
   assert.equal(file.grid, list.length + 1, "the grid holds exactly the header and the rows");
@@ -193,7 +203,8 @@ test("a rewrite with fewer rows drops the rest last, and the tab is never empty"
   assert.equal(record.id, first.record.id, "the same sheet, so its link is kept");
   assert.deepEqual(google.file(record.id).tab, [HEADER, ...fewer]);
   assert.equal(google.file(record.id).grid, 13);
-  assert.equal(google.log.at(-1), `POST /v4/spreadsheets/${record.id}:batchUpdate`,
+  assert.equal(google.log.at(-1), `GET /v4/spreadsheets/${record.id}/values/'${TAB}'`);
+  assert.equal(google.log.at(-2), `POST /v4/spreadsheets/${record.id}:batchUpdate`,
                "the rows past the new end are taken away after the last piece");
   assert.equal(google.everEmpty, false);
 });
@@ -286,33 +297,32 @@ test("each key has one writer, and a link saved for another sheet is not this on
 // ---- the add-in's link ------------------------------------------------------------
 
 const WRITTEN = {id: "s1", header: HEADER, rows: 3, writtenAt: "2026-12-19T09:00:00.000Z"};
-const read = (header, n) => ({status: 200, header, keys: Array(n).fill("EGY"), rows: n});
+WRITTEN.shown = {at: WRITTEN.writtenAt, hash: await sheetHash([HEADER, ...rows(3)])};
 
-test("a link is judged by its header, then by the rows the last write left", () => {
-  const at = "2026-12-19T09:05:00.000Z";
-  assert.deepEqual(judgeDieselLink({unreachable: true}, WRITTEN, {at}), {result: "unreachable"});
-  assert.deepEqual(judgeDieselLink({status: 401}, WRITTEN, {at}), {result: "status", status: 401});
-  assert.deepEqual(judgeDieselLink(read(["RATE_KEY"], 3), WRITTEN, {at}), {result: "header"});
-  assert.deepEqual(judgeDieselLink(read([...HEADER, "extra"], 3), WRITTEN, {at}), {result: "header"});
-  assert.deepEqual(judgeDieselLink(read(HEADER, 0), {id: "s1"}, {at}), {result: "basic"});
-  assert.deepEqual(judgeDieselLink(read(["CountryKey"], 0), {id: "s1"}, {at}), {result: "basic"});
-  assert.deepEqual(judgeDieselLink(read(HEADER, 3), WRITTEN, {at}), {result: "pass"});
-  assert.deepEqual(judgeDieselLink(read(HEADER, 2), WRITTEN, {at}),
-                   {result: "behind", writtenAt: WRITTEN.writtenAt});
-  assert.deepEqual(judgeDieselLink(read(HEADER, 4), WRITTEN, {at}),
-                   {result: "behind", writtenAt: WRITTEN.writtenAt}, "more rows is behind too");
+test("the diesel header comes before the fingerprint, even on an older sheet", () => {
+  assert.deepEqual(judgeDieselLink({unreachable: true}, WRITTEN), {result: "unreachable"});
+  assert.deepEqual(judgeDieselLink({status: 401}, WRITTEN), {result: "status", status: 401});
+  const read = {status: 200, header: HEADER, rows: 3, hash: WRITTEN.shown.hash};
+  assert.deepEqual(judgeDieselLink({...read, header: ["RATE_KEY"]}, {}), {result: "header"});
+  assert.deepEqual(judgeDieselLink({...read, header: [...HEADER, "extra"]}, WRITTEN),
+                   {result: "header"});
+  assert.deepEqual(judgeDieselLink(read, {id: "s1"}), {result: "basic"});
+  assert.deepEqual(judgeDieselLink(read, {...WRITTEN, shown: undefined}), {result: "basic"});
+  assert.deepEqual(judgeDieselLink(read, WRITTEN), {result: "pass"});
 });
 
-test("a row count still short is late only in a later run and past the grace", () => {
-  const late = new Date(Date.parse(WRITTEN.writtenAt) + DS_LINK_GRACE_MINUTES * 60_000).toISOString();
-  const soon = new Date(Date.parse(late) - 60_000).toISOString();
-  const after = "2026-12-19T09:30:00.000Z";
-  const judge = (at, opts) => judgeDieselLink(read(HEADER, 2), WRITTEN, {at, ...opts}).result;
-  assert.equal(judge(late, {runStartedAt: after}), "late");
-  assert.equal(judge(soon, {runStartedAt: after}), "behind", "within the grace");
-  assert.equal(judge(late, {runStartedAt: WRITTEN.writtenAt}), "behind", "the same run");
-  assert.equal(judge(late, {runStartedAt: ""}), "behind", "no run");
-  assert.equal(judge(late, {runStartedAt: after, atSave: true}), "behind", "never at Save");
+test("old, mixed and short diesel copies are behind until the caller says late", async () => {
+  const old = rows(3);
+  old[0][4] = old[1][4] = "1";
+  const mixed = [rows(1)[0], ...old.slice(1)];
+  const stored = {...WRITTEN, writtenAt: "earlier"};
+  for (const copy of [old, mixed, rows(2), rows(4)]) {
+    const read = {status: 200, header: HEADER, rows: copy.length,
+                  hash: await sheetHash([HEADER, ...copy])};
+    assert.deepEqual(judgeDieselLink(read, stored), {result: "behind", writtenAt: stored.shown.at});
+    assert.deepEqual(judgeDieselLink(read, stored, {late: true}),
+                     {result: "late", writtenAt: stored.shown.at});
+  }
 });
 
 test("Save keeps a link Google publishes, and refuses one that is not the diesel tab", async () => {
@@ -343,16 +353,31 @@ test("the saved link is checked again; no link, no check", async () => {
                            checkedAt: "2026-12-19T10:02:00.000Z", result: "pass"});
 });
 
+test("an unfinished write hides a bad check only once the lock is released", async () => {
+  const when = (iso) => iso;
+  const stored = {id: "s1", shown: null, link: {url: LINK, checkedAt: "c", result: "late"}};
+  let reads = 0;
+  const fetchImpl = async () => { reads++; return reply(404, {}); };
+  assert.equal(await checkDieselLink(stored, {fetchImpl}), null);
+  assert.equal(reads, 0);
+  assert.equal(dieselLinkNeedsAttention(stored), false);
+  assert.equal(dieselLinkText(stored, {when}),
+               "The last write did not finish, so the link was not checked.");
+  const running = {at: new Date().toISOString()};
+  assert.equal(dieselLinkText({...stored, running}, {when}),
+               "Link checked c: Google still shows the previous rows.");
+});
+
 test("every link result and refusal has its words, and an unknown one throws", () => {
   const when = (iso) => `@${iso}`;
   const link = (result, extra = {}) => ({id: "s1", auto: true,
                                          link: {checkedAt: "c", result, writtenAt: "w", ...extra}});
   assert.equal(dieselLinkText(link("pass"), {when}), "Link checked @c: it shows every row.");
   assert.match(dieselLinkText(link("basic"), {when}), /answers with the diesel header/);
-  assert.equal(dieselLinkText(link("behind"), {when}),
-               "Link checked @c: Google has not republished the rows written @w yet. The card checks again in a day.");
-  assert.match(dieselLinkText({...link("behind"), auto: false}, {when}), /Update now checks it again\.$/);
-  assert.match(dieselLinkText(link("late"), {when}), /rows written @w are still missing/);
+  for (const result of ["behind", "late"]) {
+    assert.equal(dieselLinkText(link(result), {when}),
+                 "Link checked @c: Google still shows the previous rows.");
+  }
   assert.match(dieselLinkText(link("status", {status: 403}), {when}), /Google answered 403/);
   assert.match(dieselLinkText(link("header"), {when}), /Publish T_DIESEL as \.tsv\.$/);
   assert.match(dieselLinkText(link("unreachable"), {when}), /could not reach Google/);
@@ -514,6 +539,76 @@ test("Update now writes the sheet once, then writes nothing while the rows are t
   assert.ok(!google.log.slice(before).some((c) => c.startsWith("PUT") || c.endsWith(":batchUpdate")),
             "an unchanged digest writes nothing");
   assert.ok(storage.held[DS_STORE_KEY].checkedAt > kept.checkedAt);
+  assert.deepEqual(storage.held[DS_STORE_KEY].shown, kept.shown);
+  assert.equal(google.log.slice(before).filter((c) => c.endsWith(`/values/'${TAB}'`)).length, 1);
+  const tab = google.file(kept.id).tab;
+  tab[1][4] = "11.5";
+  const at = "2026-12-19T11:00:00.000Z";
+  assert.equal(await dieselUpdate({...worker(google, sheet, {storage}), now: () => at}), "unchanged");
+  assert.deepEqual(storage.held[DS_STORE_KEY].shown, {at, hash: await sheetHash(tab)});
+  assert.equal(storage.held[DS_STORE_KEY].writtenAt, kept.writtenAt);
+});
+
+test("the daily check reads an older sheet once and rewrites an unfinished one", async () => {
+  const google = new FakeGoogle();
+  const storage = memoryStorage({[DS_AUTO_KEY]: true});
+  const sheet = sheetOf(rows(3));
+  const w = worker(google, sheet, {storage});
+  await dieselUpdate(w);
+  const {id, writtenAt} = storage.held[DS_STORE_KEY];
+  delete storage.held[DS_STORE_KEY].shown;
+  google.log.length = 0;
+  assert.equal(await dieselAutomatic(w), "unchanged");
+  assert.deepEqual(google.log.filter((c) => c.includes("/v4/")),
+                   [`GET /v4/spreadsheets/${id}/values/'${TAB}'`]);
+  const tab = google.file(id).tab;
+  assert.deepEqual(storage.held[DS_STORE_KEY].shown, {at: writtenAt, hash: await sheetHash(tab)});
+  google.log.length = 0;
+  assert.equal(await dieselAutomatic(w), "unchanged");
+  assert.deepEqual(google.log, []);
+  storage.held[DS_STORE_KEY].shown = null;
+  tab[1][4] = "wrong";
+  assert.equal(await dieselAutomatic(w), "written");
+  assert.deepEqual(tab, [HEADER, ...sheet.rows]);
+  assert.equal(google.log.filter((c) => c.startsWith("PUT")).length, 2);
+  assert.equal(storage.held[DS_STORE_KEY].shown.hash, await sheetHash(tab));
+});
+
+test("the diesel lock and null are saved before the grid grows", async () => {
+  const google = new FakeGoogle();
+  const storage = memoryStorage();
+  await dieselUpdate(worker(google, sheetOf(rows(2)), {storage}));
+  let before;
+  google.fail = (method, path) => {
+    if (!path.endsWith(":batchUpdate")) return null;
+    before = storage.held[DS_STORE_KEY];
+    return reply(429, {error: {message: "Quota"}});
+  };
+  assert.equal(await dieselUpdate(worker(google, sheetOf(rows(4)), {storage})), "failed");
+  assert.equal(before.running.phase, "writing");
+  assert.equal(before.shown, null);
+  assert.equal(storage.held[DS_STORE_KEY].shown, null);
+});
+
+test("a refused diesel read-back fails the write after the last piece", async () => {
+  const google = new FakeGoogle();
+  const storage = memoryStorage();
+  const sheet = sheetOf(rows(2));
+  let before;
+  google.fail = (method, path) => {
+    if (method !== "GET" || !path.endsWith(`/values/'${TAB}'`)) return null;
+    before = storage.held[DS_STORE_KEY];
+    return reply(503, {error: {message: "Unavailable"}});
+  };
+  assert.equal(await dieselUpdate(worker(google, sheet, {storage})), "failed");
+  assert.equal(before.running.phase, "writing");
+  assert.equal(before.shown, null);
+  const kept = storage.held[DS_STORE_KEY];
+  assert.deepEqual(google.file(kept.id).tab, [HEADER, ...sheet.rows]);
+  assert.equal(kept.shown, null);
+  assert.equal(kept.outcome.ok, false);
+  assert.equal(kept.outcome.status, 503);
+  assert.equal(kept.running, undefined);
 });
 
 test("a write records what failed, for the card, and never leaves the lock", async () => {
@@ -751,8 +846,8 @@ test("the writer records the header a later link check is judged by", async () =
   const google = new FakeGoogle();
   const {record} = await write(google, rows(3));
   assert.deepEqual(record.header, HEADER);
-  const stale = read(HEADER.slice(0, 5), 3);
-  assert.deepEqual(judgeDieselLink(stale, record, {at: record.writtenAt}), {result: "header"},
+  const stale = {status: 200, header: HEADER.slice(0, 5)};
+  assert.deepEqual(judgeDieselLink(stale, record), {result: "header"},
                    "a published tab with an older column set is the wrong header");
 });
 
@@ -794,6 +889,7 @@ test("a write that fails partway through leaves no lock, and the next press writ
             "the failure came after the lock was stored");
   assert.equal(storage.held[DS_STORE_KEY].running, undefined);
   assert.equal(storage.held[DS_STORE_KEY].outcome.status, 429);
+  assert.equal(storage.held[DS_STORE_KEY].shown, null);
   google.fail = null;
   assert.equal(await dieselUpdate(worker(google, sheetOf(rows(5)), {storage})), "written");
 });
@@ -811,7 +907,7 @@ test("an update that finds the engine down records the engine as down, for the c
   assert.equal(status.title, "The engine is not running");
 });
 
-test("a daily check that finds the rows unchanged checks the link, and can find it late", async () => {
+test("a daily check that finds the rows unchanged checks the link and finds it behind", async () => {
   const google = new FakeGoogle();
   const storage = memoryStorage({[DS_AUTO_KEY]: true});
   await dieselUpdate(worker(google, sheetOf(rows(3)), {storage}));
@@ -825,7 +921,7 @@ test("a daily check that finds the rows unchanged checks the link, and can find 
   assert.deepEqual(w.asked, ["/api/diesel/sheet?peek=true"]);
   const check = storage.held[DS_CHECK_KEY];
   assert.ok(check, "the unchanged daily check checked the link");
-  assert.equal(check.result, "late", "a run an hour after the write, past the grace");
+  assert.equal(check.result, "behind");
   assert.equal(check.writtenAt, writtenAt);
 });
 

@@ -171,7 +171,17 @@ def test_a_late_link_turns_the_card_red(open_panel):
     tone, title, detail = _state(page)
     assert (tone, title) == ("error", "The add-in's link needs attention")
     assert detail.startswith("Sheet written ")
-    assert "still missing" in text_of(page, "#ds-sheet-save-result")
+    assert text_of(page, "#ds-sheet-save-result").endswith(
+        ": Google still shows the previous rows.")
+
+
+def test_an_unfinished_write_replaces_the_last_link_error(open_panel):
+    page = _open(open_panel, {STORE: {**WRITTEN, "shown": None}, ENGINE: UP,
+                              LINK: {**SAVED, "result": "late"}})
+    assert text_of(page, "#ds-sheet-save-result") == (
+        "The last write did not finish, so the link was not checked.")
+    assert "err" not in page.get_attribute("#ds-sheet-save-result", "class")
+    assert _state(page)[0] != "error"
 
 
 def test_the_trash_offers_restore_and_no_update(open_panel):

@@ -4,11 +4,11 @@
 // and draws what lands in storage. The worker asks the engine, writes Google, and records
 // each outcome under dieselsheet.js's keys. The daily check runs only while the card's
 // switch is on and the sheet exists: it peeks first (no rows), and writes only when the
-// engine's digest differs from the last one written. The token is Chrome's silent one, so
+// engine's digest changed or the previous write was interrupted. The token is silent, so
 // nothing here opens a sign-in; a refusal is recorded, never retried in a loop.
 
 import { getBackend } from "./engine.js";
-import { isLocked, outcomeOf, silentSheetToken } from "./ratesheet.js";
+import { isLocked, outcomeOf, readShown, silentSheetToken } from "./ratesheet.js";
 import { fileState, restoreFile, SheetsError } from "./sheets.js";
 import {
   DS_ALARM, DS_MESSAGE, checkDieselLink, readDieselEngine, readDieselStored,
@@ -51,7 +51,6 @@ export async function dieselUpdate({automatic = false, recreate = false, restore
   const first = await readDieselStored(storage);
   if (dieselRunning || isLocked(first, Date.parse(now()))) return "busy";
   dieselRunning = true;
-  const startedAt = now();
   let done;
   try {
     done = await dieselWriteOnce(first, {automatic, recreate, restore, storage, identity,
@@ -59,8 +58,7 @@ export async function dieselUpdate({automatic = false, recreate = false, restore
   } finally {
     dieselRunning = false;
   }
-  const check = await checkDieselLink(await readDieselStored(storage),
-                                      {fetchImpl, runStartedAt: startedAt, now});
+  const check = await checkDieselLink(await readDieselStored(storage), {fetchImpl, now});
   if (check) await writeDieselCheck(check, storage);
   return done;
 }
@@ -78,7 +76,10 @@ async function dieselWriteOnce(stored, {automatic, recreate, restore, storage, i
     await writeDieselEngine({at: now(), up: true, digest: sheet.digest, summary: sheet.summary},
                             storage);
     const {running: _r, file: _f, ...kept} = stored;
-    if (stored.id && !recreate && sheet.digest === stored.digest) {
+    if (stored.id && !recreate && sheet.digest === stored.digest && stored.shown !== null) {
+      if (!automatic || !stored.shown) {
+        kept.shown = await readShown(token, stored, {tab: sheet.tab, fetchImpl, now});
+      }
       await writeDieselRecord({...kept, checkedAt: now(),
                                outcome: {at: now(), ok: true, automatic}}, storage);
       return "unchanged";
@@ -104,14 +105,14 @@ async function dieselWriteOnce(stored, {automatic, recreate, restore, storage, i
   }
 }
 
-/** The daily check: a peek, and a write only when the rows changed. */
+/** A peek suffices only if the last write finished and the rows are unchanged. */
 export async function dieselAutomatic(deps = {}) {
   const all = {...dieselDefaults(), ...deps};
   const stored = await readDieselStored(all.storage);
   if (!stored.auto || !stored.id) return "off";
   if (dieselRunning || isLocked(stored, Date.parse(all.now()))) return "busy";
   const engine = await dieselPeek(all);
-  if (!engine.up || engine.refused || engine.digest !== stored.digest) {
+  if (!engine.up || engine.refused || engine.digest !== stored.digest || !stored.shown) {
     // Down or refused, the write records it as the automatic update that failed.
     return dieselUpdate({...all, automatic: true});
   }
@@ -127,8 +128,7 @@ export async function dieselAutomatic(deps = {}) {
     await writeDieselRecord({...latest, checkedAt: at, outcome: {at, ok: true, automatic: true}},
                             all.storage);
   }
-  const check = await checkDieselLink(stored, {fetchImpl: all.fetchImpl, now: all.now,
-                                               runStartedAt: all.now()});
+  const check = await checkDieselLink(latest, {fetchImpl: all.fetchImpl, now: all.now});
   if (check) await writeDieselCheck(check, all.storage);
   return "unchanged";
 }

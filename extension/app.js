@@ -1798,7 +1798,7 @@ async function runExchangeRateSheet({recreate = false} = {}) {
   try {
     const base = await backendBase();
     const {record} = await updateSheet(state.token, {
-      stored: await readStored(), account, recreate, startedAt,
+      stored: await readStored(), account, recreate, startedAt, readBack: true,
       readPage: (afterId) => readEnginePage(afterId, {base}),
       save: async (record) => {
         await writeStored(record);
@@ -1819,10 +1819,11 @@ async function runExchangeRateSheet({recreate = false} = {}) {
     const gone = err.kind === "trashed" || err.kind === "missing";
     await writeStored(gone ? latest : {...latest, outcome: outcomeOf(err)});
   }
-  // Update now checks the saved link too, whatever the write did (#2196).
+  // An interrupted write leaves no finished copy to check.
   try {
-    const checked = await checkSavedLink(await readStored(), {runStartedAt: startedAt});
-    if (checked.link) await writeCheck(checked.link);
+    const latest = await readStored();
+    const checked = await checkSavedLink(latest);
+    if (checked !== latest) await writeCheck(checked.link);
   } finally {
     fxSheet.busy = "";
     await loadExchangeRateSheet({askGoogle: false});

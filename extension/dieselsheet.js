@@ -2,9 +2,8 @@
 //
 // One Google spreadsheet, "mbi-lab Diesel Prices", tab T_DIESEL: one row per country per
 // price change, as the engine states it (`GET /api/diesel/sheet`, scrapex/dieselsheet.py).
-// The tab is rewritten whole, and only when the engine's digest differs from the one last
-// written: a back-filled date can change the next row's previous_price, so appending is
-// not safe here as it is for the exchange rates.
+// A back-filled date can change the next row's previous_price. Rewrite the whole tab
+// when the digest changes or the previous write was interrupted.
 //
 // The service worker writes it (dieselalarm.js); the Console's card reads chrome.storage
 // only and never calls the engine (console.js:4, the owner's ruling, kept on 2026-12-19).
@@ -19,8 +18,9 @@
 // Every top-level name here starts with ds or diesel: the panel harness flattens the
 // modules into one script, where a second `count` is a SyntaxError.
 
-import { isLocked, failedStatus, parsePublishLink, readPublished, sameHeader, withLink }
-  from "./ratesheet.js";
+import {
+  isLocked, failedStatus, parsePublishLink, readPublished, readShown, sameHeader, withLink,
+} from "./ratesheet.js";
 import { createSpreadsheet, putRows, setTabRowCount, SheetsError, tabRowCount }
   from "./sheets.js";
 
@@ -119,7 +119,7 @@ export async function writeDieselSheet(token, {
   now = () => new Date().toISOString(),
 }) {
   const {running: _running, file: _file, ...kept} = stored;
-  let record = kept;
+  let record = {...kept, shown: null};
   const total = sheet.rows.length;
   if (!record.id || recreate) {
     await save({...record, running: {phase: "creating", at: now()}});
@@ -133,50 +133,43 @@ export async function writeDieselSheet(token, {
     await save({...record, running: {phase: "creating", at: now()}});
   }
   const grid = await tabRowCount(token, record.id, {gid: record.gid, fetchImpl});
+  // Growing the grid or replacing the header can already change the published tab.
+  await save({...record, running: {phase: "writing", done: 0, total, at: now()}});
   if (grid < total + 1) {
     await setTabRowCount(token, record.id, {gid: record.gid, rows: total + 1, fetchImpl});
   }
   await putRows(token, record.id, {tab: sheet.tab, row: 1, rows: [sheet.header], fetchImpl});
   for (let done = 0; done < total; done += DS_PIECE) {
-    await save({...record, running: {phase: "writing", done, total, at: now()}});
+    if (done) await save({...record, running: {phase: "writing", done, total, at: now()}});
     await putRows(token, record.id, {tab: sheet.tab, row: done + 2,
                                      rows: sheet.rows.slice(done, done + DS_PIECE), fetchImpl});
   }
   if (grid > total + 1) {
     await setTabRowCount(token, record.id, {gid: record.gid, rows: total + 1, fetchImpl});
   }
-  const at = now();
+  const shown = await readShown(token, record, {tab: sheet.tab, fetchImpl, now});
   return {...record, header: sheet.header, digest: sheet.digest, rows: total,
-          countries: sheet.summary.countries, writtenAt: at, checkedAt: at};
+          countries: sheet.summary.countries, shown, writtenAt: shown.at, checkedAt: shown.at};
 }
 
 // ---- the add-in's link -----------------------------------------------------------------
 //
 // As the exchange-rate card's (#2196): kept only after a read with no cookies answers 200
-// with the diesel header. The tab is rewritten whole, so a check compares the row count
-// with the last write's instead of looking for the newest key.
-
-//: A row count still short this long after the write is Google not republishing.
-export const DS_LINK_GRACE_MINUTES = 15;
+// with the diesel header. The fingerprint covers every cell, including corrected prices.
 
 /** What one read of the link says against the last write: as ratesheet.js judgeLink. */
-export function judgeDieselLink(read, stored, {at, atSave = false, runStartedAt = ""} = {}) {
+export function judgeDieselLink(read, stored, {late = false} = {}) {
   if (read.unreachable) return {result: "unreachable"};
   if (read.status !== 200) return {result: "status", status: read.status};
   if (stored.header ? !sameHeader(read.header, stored.header) : read.header[0] !== "CountryKey") {
     return {result: "header"};
   }
-  if (!stored.writtenAt) return {result: "basic"};
-  if (read.rows !== stored.rows) {
-    const written = Date.parse(stored.writtenAt);
-    const later = Boolean(runStartedAt) && Date.parse(runStartedAt) > written;
-    const long = Date.parse(at) - written >= DS_LINK_GRACE_MINUTES * 60_000;
-    return {result: !atSave && later && long ? "late" : "behind", writtenAt: stored.writtenAt};
-  }
-  return {result: "pass"};
+  if (!stored.shown?.hash) return {result: "basic"};
+  if (read.hash === stored.shown.hash) return {result: "pass"};
+  return {result: late ? "late" : "behind", writtenAt: stored.shown.at};
 }
 
-//: A Save keeps the link unless the read refused it; a row count still behind is Google's.
+//: A Save keeps the link unless the read refused it; a copy still behind is Google's.
 const DS_REFUSED = new Set(["unreachable", "status", "header"]);
 const DS_ATTENTION = new Set(["late", "status", "header"]);
 
@@ -190,24 +183,23 @@ export async function saveDieselLink(text, stored, {fetchImpl = fetch,
     return {refused: {result: "shape"}};
   }
   const at = now();
-  const judged = judgeDieselLink(await readPublished(url, {fetchImpl}), stored,
-                                 {at, atSave: true});
+  const judged = judgeDieselLink(await readPublished(url, {fetchImpl}), stored);
   if (DS_REFUSED.has(judged.result)) return {refused: judged};
   return {link: {url, sheetId: stored.id, savedAt: at, checkedAt: at, ...judged}};
 }
 
 /** The saved link checked again after a write run: a check to keep with writeDieselCheck. */
-export async function checkDieselLink(stored, {fetchImpl = fetch, runStartedAt = "",
+export async function checkDieselLink(stored, {fetchImpl = fetch,
                                                now = () => new Date().toISOString()} = {}) {
-  if (!stored.id || !stored.link || !stored.link.url) return null;
+  if (stored.shown === null || !stored.id || !stored.link || !stored.link.url) return null;
   const at = now();
-  const judged = judgeDieselLink(await readPublished(stored.link.url, {fetchImpl}), stored,
-                                 {at, runStartedAt});
+  const judged = judgeDieselLink(await readPublished(stored.link.url, {fetchImpl}), stored);
   return {url: stored.link.url, sheetId: stored.id, savedAt: stored.link.savedAt,
           checkedAt: at, ...judged};
 }
 
 export function dieselLinkNeedsAttention(stored) {
+  if (stored.shown === null && !isLocked(stored)) return false;
   return Boolean(stored.id && stored.link && DS_ATTENTION.has(stored.link.result));
 }
 
@@ -245,6 +237,9 @@ export function dieselRefusalText(refused) {
 
 /** The saved link's last check, as the line under the field says it. */
 export function dieselLinkText(stored, {when}) {
+  if (stored.shown === null && !isLocked(stored)) {
+    return "The last write did not finish, so the link was not checked.";
+  }
   const link = stored.link;
   const again = stored.auto ? "The card checks again in a day." : "Update now checks it again.";
   const head = `Link checked ${when(link.checkedAt)}: `;
@@ -255,12 +250,8 @@ export function dieselLinkText(stored, {when}) {
       return `${head}it answers with the diesel header. The card checks the rows after the ` +
         "next write.";
     case "behind":
-      return `${head}Google has not republished the rows written ${when(link.writtenAt)} ` +
-        `yet. ${again}`;
     case "late":
-      return `${head}the rows written ${when(link.writtenAt)} are still missing. In the ` +
-        "sheet's Publish to web dialog, check that “Automatically republish when changes " +
-        "are made” is ticked.";
+      return `${head}Google still shows the previous rows.`;
     case "unreachable":
       return `${head}could not reach Google. ${again}`;
     case "status":
