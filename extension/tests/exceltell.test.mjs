@@ -477,18 +477,20 @@ for (const change of ["lock", "hash", "at", "save", "url"]) {
 
 test("two calls queue across sheets and a rejection releases the queue", async t => {
   const g = await google(t);
-  const gate = Promise.withResolvers();
-  const started = Promise.withResolvers();
-  g.reading = () => { started.resolve(); return gate.promise; };
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let begin;
+  const started = new Promise(resolve => { begin = resolve; });
+  g.reading = () => { begin(); return gate; };
   const first = g.look();
-  await started.promise;
+  await started;
   const second = excelLook("rates", g.deps);
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(g.held[EXCEL_KEYS.rates], undefined);
   g.saved = change => {
     if (change[EXCEL_SHEETS.diesel.checkKey]) throw new Error("lost worker");
   };
-  gate.resolve();
+  release();
   await assert.rejects(first, /lost worker/);
   await second;
   assert.equal(g.record().wake, true);
