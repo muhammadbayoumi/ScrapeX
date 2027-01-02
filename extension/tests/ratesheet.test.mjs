@@ -6,12 +6,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  addInLink, ALARM, checkSavedLink, isLocked, judgeLink, LINK_GRACE_MINUTES, linkNeedsAttention,
+  addInLink, ALARM, isLocked, judgeLink, linkNeedsAttention,
   linkText, LOCK_MINUTES, NO_LINK, outcomeOf, parsePublishLink, readEnginePage, readPublished,
   LINK_KEY, readStored, refusalText, saveLink, sheetNote, sheetStatus, STORE_KEY, updateSheet,
-  CHECK_KEY, withLink, writeCheck, writeLink, writeStored,
+  CHECK_KEY, readPublishedCells, withLink, writeLink, writeStored,
 } from "../ratesheet.js";
-import { appendRows, SheetsError } from "../sheets.js";
+import { EXCEL_KEYS } from "../excelline.js";
+import { excelLook } from "../exceltell.js";
+import { appendRows, sheetHash, SheetsError } from "../sheets.js";
 import { listen, runAutomatic } from "../ratealarm.js";
 
 const HEADER = ["RATE_KEY", "RATE_DATE", "FROM_CCY", "TO_CCY", "RATE", "RATE_TYPE",
@@ -106,6 +108,13 @@ class FakeGoogle {
     }
     const tab = file.tabs[m[2]];
     const where = m[3];
+    if (method === "GET" && !where) {
+      return reply(200, {values: tab.map((row) => {
+        const cells = [...row];
+        while (cells.at(-1) === "") cells.pop();
+        return cells;
+      })});
+    }
     if (where === "!A:A") return reply(200, tab.length ? {values: [tab.map((r) => r[0])]} : {});
     if (where === ":clear") { tab.length = 0; return reply(200, {}); }
     if (where === "!A1:append") {
@@ -180,6 +189,9 @@ test("a first write makes the sheet in the root, its header, history and latest"
   assert.equal(record.running, undefined);
   assert.ok(record.writtenAt && record.writtenAt === record.checkedAt);
   assert.equal(saves[0].running.phase, "creating");
+  assert.ok(saves.every((s) => s.shown === null));
+  assert.deepEqual(record.shown, {at: record.writtenAt, hash: await sheetHash(google.tab(record.id, H))});
+  assert.equal(google.calls.at(-1), `GET /v4/spreadsheets/${record.id}/values/'${H}'`);
   assert.ok(saves.some((s) => s.running && s.running.phase === "history"));
   // Nothing goes through a folder: the add-in looks for the sheet by its name in the root.
   assert.ok(!google.calls.some((c) => c.includes("/drive/v3/files?")));
@@ -215,11 +227,33 @@ test("a write with nothing new keeps the written time and still checks", async (
   const google = new FakeGoogle();
   const rows = [[1, row("2026-12-16", "0.3101")]];
   const first = await write(google, rows);
+  google.calls.length = 0;
   const again = await write(google, rows, first.record);
   assert.equal(again.wrote, 0);
+  assert.deepEqual(again.record.shown, first.record.shown);
+  assert.ok(again.saves.every((s) => s.shown?.hash === first.record.shown.hash));
+  assert.ok(!google.calls.some((c) => c.endsWith(`/values/'${H}'`)));
   assert.equal(again.record.writtenAt, first.record.writtenAt);
   assert.notEqual(again.record.checkedAt, first.record.checkedAt);
   assert.ok(!google.calls.slice(-6).some((c) => c.includes(":append")));
+});
+
+test("an old history gains its write time and a press notices only a changed cell", async () => {
+  const google = new FakeGoogle();
+  const rows = [[1, row("2026-12-16", "0.3101")]];
+  const {record} = await write(google, rows);
+  delete record.shown;
+  const tab = google.tab(record.id, H);
+  const first = await write(google, rows, record);
+  assert.deepEqual(first.record.shown, {at: record.writtenAt, hash: await sheetHash(tab)});
+  const press = {readBack: true, now: () => "2026-12-18T11:00:00.000Z"};
+  const same = await write(google, rows, first.record, press);
+  assert.deepEqual(same.record.shown, first.record.shown);
+  tab[1][4] = "0.3107";
+  const changed = await write(google, rows, same.record, press);
+  assert.deepEqual(changed.record.shown, {at: press.now(), hash: await sheetHash(tab)});
+  assert.equal(changed.record.writtenAt, record.writtenAt);
+  assert.equal(google.calls.filter((c) => c.endsWith(`/values/'${H}'`)).length, 4);
 });
 
 test("a long history goes in pieces, and lastId is saved after each piece Google took", async () => {
@@ -252,6 +286,7 @@ test("a piece Google refuses leaves lastId at the last piece it took", async () 
                         save: async (r) => { saves.push(structuredClone(r)); }}),
     (err) => err.status === 429 && err.reason === "rateLimitExceeded");
   assert.equal(saves.at(-1).lastId, 2);
+  assert.equal(saves.at(-1).shown, null);
 });
 
 test("a trashed sheet stops the write: it is restored by the owner, never replaced", async () => {
@@ -294,6 +329,24 @@ test("an emptied history tab gets its header back before the rows", async () => 
   rows.push([2, row("2026-12-17", "0.3102")]);
   await write(google, rows, first.record);
   assert.deepEqual(google.tab(first.record.id, H), [HEADER, rows[1][1]]);
+});
+
+test("restoring only the history header invalidates the old hash before the PUT", async () => {
+  const google = new FakeGoogle();
+  const rows = [[1, row("2026-12-16", "0.3101")]];
+  const {record} = await write(google, rows);
+  google.tab(record.id, H).length = 0;
+  let saved;
+  let before;
+  google.fail = (method, path) => {
+    if (method === "PUT" && path.endsWith(`'${H}'!A1`)) before = saved;
+    return null;
+  };
+  const again = await write(google, rows, record, {save: async (r) => { saved = r; }});
+  assert.equal(before.shown, null);
+  assert.equal(before.running.phase, "updating");
+  assert.equal(again.wrote, 0);
+  assert.deepEqual(again.record.shown, {at: again.record.writtenAt, hash: await sheetHash([HEADER])});
 });
 
 test("an appended range is read for its first row, and an unexplained one is refused", async () => {
@@ -472,12 +525,16 @@ test("a failure's record keeps Google's status, its word and the kind", () => {
 
 function memoryStorage(initial = {}) {
   const held = structuredClone(initial);
-  return {held, get: async (key) => (key in held ? {[key]: held[key]} : {}),
+  return {held, get: async (key) => {
+            if (Array.isArray(key)) return Object.fromEntries(key.map(k => [k, held[k]]));
+            return key in held ? {[key]: held[key]} : {};
+          },
           set: async (patch) => { Object.assign(held, structuredClone(patch)); }};
 }
 
 function chromeIdentity(token) {
   return {
+    alarms: {get() {}, create() {}, clear() {}},
     identity: {getAuthToken(options, done) {
       assert.equal(options.interactive, false, "the hourly check never opens a sign-in");
       done(token, token ? ["https://www.googleapis.com/auth/userinfo.email",
@@ -520,17 +577,63 @@ test("the hourly check writes like Update now and records that it went well", as
   const first = await write(google, rows);
   rows.push([2, row("2026-12-17", "0.3102")]);
   const storage = memoryStorage({[STORE_KEY]: {...first.record, auto: true}});
-  const answer = await runAutomatic({
+  google.publishTab(LINK, first.record.id, H);
+  storage.held[LINK_KEY] = {url: LINK, sheetId: first.record.id, savedAt: "s"};
+  const run = () => runAutomatic({
     storage, ...chromeIdentity("tok"), fetchImpl: automaticFetch(google, rows),
     backend: async () => "http://engine", now: () => "2026-12-18T07:00:00.000Z",
   });
-  assert.equal(answer, "written");
+  assert.equal(await run(), "written");
+  assert.equal(storage.held[CHECK_KEY].result, "behind");
+  assert.equal(storage.held[EXCEL_KEYS.rates].looks, 1);
+  google.publishTab(LINK, first.record.id, H);
+  assert.equal(await run(), "written", "the hourly run with no new rows");
+  assert.equal(storage.held[CHECK_KEY].result, "pass");
+  assert.equal(storage.held[EXCEL_KEYS.rates].wake, false);
+  // An hourly run looks again even where the alarm has nothing left to do.
+  Object.assign(storage.held[EXCEL_KEYS.rates], {stage: "done", fault: null});
+  google.published.set(LINK, google.published.get(LINK).split("\n").slice(0, 2).join("\n"));
+  await run();
+  assert.equal(storage.held[EXCEL_KEYS.rates].stage, "sheet");
   const kept = storage.held[STORE_KEY];
   assert.deepEqual(kept.outcome, {at: "2026-12-18T07:00:00.000Z", ok: true, automatic: true});
   assert.equal(kept.lastId, 2);
   assert.equal(kept.auto, true);
   assert.equal(kept.running, undefined);
   assert.equal(google.tab(first.record.id, H).length, 3);
+});
+
+test("a refused history read-back leaves the write unfinished until a run with no rows", async () => {
+  const google = new FakeGoogle();
+  const rows = [[1, row("2026-12-16", "0.3101")]];
+  const {record} = await write(google, rows);
+  const storage = memoryStorage({[STORE_KEY]: {...record, auto: true}});
+  rows.push([2, row("2026-12-17", "0.3102")]);
+  const run = () => runAutomatic({
+    storage, ...chromeIdentity("tok"), fetchImpl: automaticFetch(google, rows),
+    backend: async () => "http://engine", now: () => "2026-12-18T07:00:00.000Z",
+  });
+  const reads = [];
+  google.fail = (method, path) => {
+    if (method !== "GET" || !path.endsWith(`/values/'${H}'`)) return null;
+    reads.push(storage.held[STORE_KEY]);
+    return reads.length === 1 ? reply(503, {error: {message: "Unavailable"}}) : null;
+  };
+  assert.equal(await run(), "failed");
+  const failed = storage.held[STORE_KEY];
+  assert.equal(failed.lastId, 2);
+  assert.equal(failed.shown, null);
+  assert.equal(failed.outcome.ok, false);
+  assert.equal(failed.outcome.status, 503);
+  assert.equal(failed.running, undefined);
+  google.calls.length = 0;
+  assert.equal(await run(), "written");
+  assert.equal(reads.length, 2);
+  assert.ok(reads.every((r) => r.running && r.shown === null));
+  assert.ok(!google.calls.some((c) => c.endsWith(":append")));
+  const kept = storage.held[STORE_KEY];
+  assert.equal(kept.writtenAt, kept.checkedAt);
+  assert.deepEqual(kept.shown, {at: kept.writtenAt, hash: await sheetHash(google.tab(record.id, H))});
 });
 
 test("the hourly check records a refusal for the card instead of failing silently", async () => {
@@ -594,6 +697,12 @@ test("only a Publish-to-web TSV link on docs.google.com is taken, trimmed", () =
   }
 });
 
+test("readPublishedCells preserves every cell and drops only one final empty line", async () => {
+  const fetchImpl = async () => textReply(200, "a\tb\r\n\tc\t\r\n\r\n");
+  assert.deepEqual(await readPublishedCells(LINK, {fetchImpl}),
+                   {status: 200, cells: [["a", "b"], ["", "c", ""], [""]]});
+});
+
 test("a published link is read with no cookies, its rows counted with an empty key", async () => {
   const seen = [];
   const answer = (status, text) => async (url, init) => {
@@ -601,8 +710,10 @@ test("a published link is read with no cookies, its rows counted with an empty k
     return textReply(status, text);
   };
   const tsv = `${HEADER.join("\t")}\r\na|1\t2026-12-16\r\n\t\r\nb|2\t2026-12-17\r\n`;
+  const hash = await sheetHash([HEADER, ["a|1", "2026-12-16"], ["", ""],
+                                ["b|2", "2026-12-17"]]);
   assert.deepEqual(await readPublished(LINK, {fetchImpl: answer(200, tsv)}),
-                   {status: 200, header: HEADER, keys: ["a|1", "", "b|2"], rows: 3});
+                   {status: 200, header: HEADER, keys: ["a|1", "", "b|2"], rows: 3, hash});
   assert.deepEqual(seen[0], {credentials: "omit", cache: "no-store"});
   assert.deepEqual(await readPublished(LINK, {fetchImpl: answer(401, "<html>")}), {status: 401});
   assert.deepEqual(await readPublished(LINK, {fetchImpl: async () => { throw new TypeError(); }}),
@@ -612,57 +723,36 @@ test("a published link is read with no cookies, its rows counted with an empty k
       throw new TypeError("reset"); }})}),
     {status: null, unreachable: true});
   assert.deepEqual(await readPublished(LINK, {fetchImpl: answer(200, "")}),
-                   {status: 200, header: [""], keys: [], rows: 0});
+                   {status: 200, header: [""], keys: [], rows: 0, hash: await sheetHash([])});
 });
 
-const WRITTEN = "2026-12-18T09:02:00.000Z";
-const KEPT = {id: "s1", header: HEADER, newestKey: "k3", historyRowsAfter: 3,
-              newestWrittenAt: WRITTEN, auto: true};
-const READ = {status: 200, header: HEADER, keys: ["k1", "k2", "k3"], rows: 3};
 const SAVED_AT = "2026-12-18T08:00:00.000Z";
-const minutes = (n) => new Date(Date.parse(WRITTEN) + n * 60_000).toISOString();
 
-test("a read is judged in #2196's order: refusal, header, newest key, then the rows", () => {
-  const judge = (read, stored = KEPT, opts = {}) => judgeLink(read, stored, {at: minutes(1), ...opts});
-  assert.deepEqual(judge({status: null, unreachable: true}), {result: "unreachable"});
-  assert.deepEqual(judge({status: 401}), {result: "status", status: 401});
-  assert.deepEqual(judge({status: 404}), {result: "status", status: 404});
-  // No header on record yet (a sheet no write of this build reached): the first cell decides.
-  assert.deepEqual(judge({...READ, header: ["RATE_KEY", "OTHER"]}, {...KEPT, header: undefined}),
-                   {result: "basic"});
-  assert.deepEqual(judge({...READ, header: ["DATE"]}, {...KEPT, header: undefined}),
-                   {result: "header"});
-  assert.deepEqual(judge({...READ, header: ["DATE"]}), {result: "header"});
-  assert.deepEqual(judge({...READ, header: [...HEADER, "EXTRA"]}), {result: "header"});
-  assert.deepEqual(judge(READ, {...KEPT, newestKey: ""}), {result: "basic"});
-  assert.deepEqual(judge(READ), {result: "pass"});
-  // The latest tab: the newest key, too few rows.
-  assert.deepEqual(judge({...READ, keys: ["k3"], rows: 1}),
-                   {result: "rows", rows: 1, expected: 3});
-  // A copy missing the newest key is Google behind, whatever its row count.
-  assert.equal(judge({...READ, keys: ["k1"], rows: 1}).result, "behind");
+test("the rates header comes before the fingerprint, even on an older sheet", () => {
+  const stored = {header: HEADER, newestKey: "k3", historyRowsAfter: 3};
+  const read = {status: 200, header: HEADER, keys: ["k3"], rows: 1, hash: "same"};
+  assert.deepEqual(judgeLink({unreachable: true}, stored), {result: "unreachable"});
+  for (const status of [401, 404]) {
+    assert.deepEqual(judgeLink({status}, stored), {result: "status", status});
+  }
+  assert.deepEqual(judgeLink({...read, header: ["RATE_KEY", "OTHER"]}, {}), {result: "basic"});
+  assert.deepEqual(judgeLink({...read, header: ["DATE"]}, {}), {result: "header"});
+  assert.deepEqual(judgeLink({...read, header: [...HEADER, "EXTRA"]}, stored), {result: "header"});
+  assert.deepEqual(judgeLink(read, stored), {result: "basic"});
+  assert.deepEqual(judgeLink(read, {...stored, shown: {hash: "same"}}), {result: "pass"});
 });
 
-test("a missing newest key turns red only in a later run and 15 minutes after the write", () => {
-  const old = {...READ, keys: ["k1", "k2"], rows: 2};
-  const judge = (at, opts) => judgeLink(old, KEPT, {at, ...opts}).result;
-  assert.equal(LINK_GRACE_MINUTES, 15);
-  // At Save, whenever: neutral, and the next run decides.
-  assert.equal(judge(minutes(300), {atSave: true}), "behind");
-  // The run that wrote the rows checks a minute later: Google is still republishing.
-  assert.equal(judge(minutes(1), {runStartedAt: WRITTEN}), "behind");
-  // A long run that wrote the rows is still that run, however late its check.
-  assert.equal(judge(minutes(40), {runStartedAt: WRITTEN}), "behind");
-  // Update now pressed soon after: a later run, but inside the grace.
-  assert.equal(judge(minutes(14.99), {runStartedAt: minutes(14)}), "behind");
-  assert.equal(judge(minutes(15), {runStartedAt: minutes(14)}), "late");
-  // The next hourly run.
-  assert.equal(judge(minutes(60), {runStartedAt: minutes(59.9)}), "late");
-  assert.deepEqual(judgeLink(old, KEPT, {at: minutes(60), runStartedAt: minutes(59)}),
-                   {result: "late", writtenAt: WRITTEN});
-  // A record with no write time never turns red.
-  assert.equal(judgeLink(old, {...KEPT, newestWrittenAt: ""},
-                         {at: minutes(60), runStartedAt: minutes(59)}).result, "behind");
+test("old, mixed and short histories are behind until the caller says late", async () => {
+  const rows = [row("2026-12-16", "0.3101"), row("2026-12-17", "0.3102")];
+  const old = [row("2026-12-16", "0.3105"), row("2026-12-17", "0.3106")];
+  const shown = {at: SAVED_AT, hash: await sheetHash([HEADER, ...rows])};
+  const stored = {header: HEADER, newestKey: rows[1][0], historyRowsAfter: 2, shown};
+  for (const copy of [old, [rows[0], old[1]], rows.slice(0, 1)]) {
+    const read = {status: 200, header: HEADER, rows: copy.length, keys: copy.map((r) => r[0]),
+                  hash: await sheetHash([HEADER, ...copy])};
+    assert.deepEqual(judgeLink(read, stored), {result: "behind", writtenAt: shown.at});
+    assert.deepEqual(judgeLink(read, stored, {late: true}), {result: "late", writtenAt: shown.at});
+  }
 });
 
 test("Save keeps a link only once it answered, and a link Google refuses is not kept", async () => {
@@ -700,8 +790,8 @@ test("a link to the latest tab is refused once the history outgrows it", async (
   const first = await write(google, rows);
   google.publishTab(LATEST_LINK, first.record.id, L);
   // Day one: both tabs hold the same rows, so this link passes (#2196's known gap).
-  assert.equal((await saveLink(LATEST_LINK, first.record, {fetchImpl: google.fetch})).record
-    .link.result, "pass");
+  const saved = await saveLink(LATEST_LINK, first.record, {fetchImpl: google.fetch});
+  assert.equal(saved.record.link.result, "pass");
   rows.push([3, row("2026-12-17", "0.3102", "USD", "KWD")],
             [4, row("2026-12-17", "0.0029", "JPY", "KWD")]);
   const second = await write(google, rows, first.record);
@@ -709,6 +799,12 @@ test("a link to the latest tab is refused once the history outgrows it", async (
   google.publishTab(LATEST_LINK, first.record.id, L);
   const refused = await saveLink(LATEST_LINK, second.record, {fetchImpl: google.fetch});
   assert.deepEqual(refused, {refused: {result: "rows", rows: 2, expected: 4}});
+  const storage = memoryStorage({[STORE_KEY]: second.record, [LINK_KEY]: saved.record.link});
+  await excelLook("rates", {storage, ...chromeIdentity("tok"), fetchImpl: google.fetch});
+  const checked = await readStored(storage);
+  assert.equal(checked.link.result, "rows");
+  assert.equal(checked.link.rows, 2);
+  assert.equal(checked.link.expected, 4);
   assert.equal(refusalText(refused.refused),
                "This link shows 2 rows; T_EXCHANGE_RATES holds 4 rows. Publish T_EXCHANGE_RATES.");
 });
@@ -729,13 +825,16 @@ test("each write keeps what the link check needs, piece by piece, with lastId", 
   assert.equal(record.historyRowsAfter, 5);
 });
 
-test("a run that only rewrites rows keeps the newest key and its time", async () => {
+test("a corrected rate changes the hash and keeps the newest key and its time", async () => {
   const google = new FakeGoogle();
   const rows = [[1, row("2026-12-16", "0.3101")], [2, row("2026-12-17", "0.3102")]];
   const first = await write(google, rows, {}, {startedAt: "2026-12-18T05:00:00.000Z"});
   rows.push([3, row("2026-12-16", "0.3109")]);
   const second = await write(google, rows, first.record, {startedAt: "2026-12-18T06:00:00.000Z"});
   assert.equal(second.wrote, 1);
+  assert.equal(second.saves[0].shown, null);
+  assert.notEqual(second.record.shown.hash, first.record.shown.hash);
+  assert.equal(second.record.shown.hash, await sheetHash(google.tab(first.record.id, H)));
   assert.equal(second.record.newestKey, rows[1][1][0]);
   assert.equal(second.record.newestWrittenAt, "2026-12-18T05:00:00.000Z");
   assert.equal(second.record.historyRowsAfter, 2);
@@ -775,29 +874,39 @@ test("an emptied history counts only the rows written back, and a new sheet drop
   assert.equal(made.record.historyRowsAfter, 2);
 });
 
-test("Google republishing late shows neutral, then red in a later run, then passes", async () => {
+test("the link stays neutral until Google republishes, then passes", async () => {
   const google = new FakeGoogle();
   const rows = [[1, row("2026-12-16", "0.3101")]];
-  const first = await write(google, rows, {}, {startedAt: minutes(-60)});
+  const first = await write(google, rows);
   google.publishTab(LINK, first.record.id, H);
   const saved = (await saveLink(LINK, first.record, {fetchImpl: google.fetch})).record;
   rows.push([2, row("2026-12-17", "0.3102")]);
-  const second = await write(google, rows, saved, {startedAt: WRITTEN});
-  const check = (stored, at, runStartedAt) => checkSavedLink(stored, {
-    fetchImpl: google.fetch, runStartedAt, now: () => at});
-  const same = await check(second.record, minutes(1), WRITTEN);
+  const second = await write(google, rows, saved);
+  const storage = memoryStorage({[STORE_KEY]: second.record, [LINK_KEY]: saved.link});
+  const check = () => excelLook("rates", {storage, ...chromeIdentity("tok"), fetchImpl: google.fetch});
+  await check();
+  const same = await readStored(storage);
   assert.equal(same.link.result, "behind");
   assert.equal(linkNeedsAttention(same), false);
-  const later = await check(same, minutes(60), minutes(59.5));
-  assert.equal(later.link.result, "late");
-  assert.equal(linkNeedsAttention(later), true);
   google.publishTab(LINK, first.record.id, H);
-  const caught = await check(later, minutes(120), minutes(119.5));
+  await check();
+  const caught = await readStored(storage);
   assert.equal(caught.link.result, "pass");
-  // No saved link: nothing is read.
   const before = google.calls.length;
-  assert.equal(await check(first.record, minutes(1), WRITTEN), first.record);
+  delete storage.held[LINK_KEY];
+  assert.equal(await check(), "no-link");
   assert.equal(google.calls.length, before);
+});
+
+test("an unfinished write hides a bad check only once the lock is released", () => {
+  const when = (iso) => iso;
+  const stored = {id: "s1", shown: null, link: {url: LINK, checkedAt: "c", result: "late"}};
+  assert.equal(linkNeedsAttention(stored), false);
+  assert.equal(linkText(stored, {when}),
+               "The last write did not finish, so the link was not checked.");
+  const running = {at: new Date().toISOString()};
+  assert.equal(linkText({...stored, running}, {when}),
+               "Link checked c: Google still shows the previous rows.");
 });
 
 test("the link's trouble is said after a failure and pending rows, before up to date", () => {
@@ -826,12 +935,9 @@ test("every result has its words, and who checks next follows the switch", () =>
   assert.equal(text({result: "pass"}), "Link checked <c>: it shows the newest rows.");
   assert.equal(text({result: "basic"}), "Link checked <c>: it answers with the rates header. " +
                "The card checks the rows after the next write.");
-  assert.equal(text({result: "behind", writtenAt: "w"}), "Link checked <c>: Google has not " +
-               "republished the rows written <w> yet. The card checks again in an hour.");
-  assert.equal(text({result: "behind", writtenAt: "w"}, false), "Link checked <c>: Google has " +
-               "not republished the rows written <w> yet. Update now checks it again.");
-  assert.match(text({result: "late", writtenAt: "w"}),
-               /the rows written <w> are still missing\. .*“Automatically republish when changes are made” is ticked\.$/);
+  for (const result of ["behind", "late"]) {
+    assert.equal(text({result}), "Link checked <c>: Google still shows the previous rows.");
+  }
   assert.equal(text({result: "unreachable"}, false),
                "Link checked <c>: could not reach Google. Update now checks it again.");
   assert.equal(text({result: "status", status: 404}), "Link checked <c>: Google answered 404. " +
@@ -852,7 +958,7 @@ test("every result has its words, and who checks next follows the switch", () =>
   assert.equal(NO_LINK, "No link saved for the add-in.");
 });
 
-test("the hourly check reads the saved link whatever the write did", async () => {
+test("the hourly check reads the saved link when a failure precedes the write", async () => {
   const google = new FakeGoogle();
   const rows = [[1, row("2026-12-16", "0.3101")]];
   const first = await write(google, rows);
@@ -868,6 +974,7 @@ test("the hourly check reads the saved link whatever the write did", async () =>
                                    now: () => "2026-12-18T09:00:00.000Z"}), "failed");
   const kept = storage.held[STORE_KEY];
   assert.equal(kept.outcome.kind, "engine-down");
+  assert.equal(storage.held[EXCEL_KEYS.rates].looks, 1);
   assert.deepEqual((await readStored(storage)).link, {url: LINK, sheetId: first.record.id,
                                                       savedAt: SAVED_AT,
                                             checkedAt: "2026-12-18T09:00:00.000Z",
@@ -882,25 +989,6 @@ test("the hourly check reads the saved link whatever the write did", async () =>
                                    now: () => "2026-12-18T09:00:00.000Z"}), "failed");
   assert.equal((await readStored(signedOut)).link.result, "pass");
   assert.equal(signedOut.held[LINK_KEY].checkedAt, SAVED_AT, "a check never writes Save's key");
-});
-
-test("the hourly check turns a link red that still lacks an earlier run's rows", async () => {
-  const google = new FakeGoogle();
-  const rows = [[1, row("2026-12-16", "0.3101")]];
-  const first = await write(google, rows);
-  google.publishTab(LINK, first.record.id, H);
-  const saved = (await saveLink(LINK, first.record, {fetchImpl: google.fetch,
-                                                     now: () => SAVED_AT})).record;
-  // The last write, two hours before this run, left a key Google has not republished.
-  const storage = memoryStorage({[STORE_KEY]: {
-    ...saved, auto: true, newestKey: "2026-12-18|USD|KWD|OFFICIAL",
-    newestWrittenAt: "2026-12-18T07:00:00.000Z"}, [LINK_KEY]: saved.link});
-  const engineDown = async (url, init) => (url.startsWith("http://engine")
-    ? Promise.reject(new TypeError("refused")) : automaticFetch(google, rows)(url, init));
-  await runAutomatic({storage, ...chromeIdentity("tok"), fetchImpl: engineDown,
-                      backend: async () => "http://engine",
-                      now: () => "2026-12-18T09:00:00.000Z"});
-  assert.equal((await readStored(storage)).link.result, "late");
 });
 
 test("a link saved while a write runs survives the write's saves of the record", async () => {
@@ -938,19 +1026,18 @@ test("a check that ends after a newer Save never shows, whatever it read", async
   // A check of that save begins; he saves again (the same link) and Google now answers.
   const stale = {...first, checkedAt: "t3", result: "status", status: 404};
   await writeLink({...first, savedAt: "t2", checkedAt: "t2"}, storage);
-  await writeCheck(stale, storage);
+  await storage.set({[CHECK_KEY]: stale});
   assert.equal((await readStored(storage)).link.result, "pass", "the stale 404 is not shown");
   assert.equal(storage.held[LINK_KEY].savedAt, "t2", "and Save's key is untouched");
   // A check of the current save shows, and an older one than Save's own does not.
-  await writeCheck({...first, savedAt: "t2", checkedAt: "t4", result: "late"}, storage);
+  await storage.set({[CHECK_KEY]: {...first, savedAt: "t2", checkedAt: "t4", result: "late"}});
   assert.equal((await readStored(storage)).link.result, "late");
-  await writeCheck({...first, savedAt: "t2", checkedAt: "t1", result: "status"}, storage);
+  await storage.set({[CHECK_KEY]: {...first, savedAt: "t2", checkedAt: "t1", result: "status"}});
   assert.equal((await readStored(storage)).link.result, "pass");
   // A check of another link or another sheet never shows.
-  await writeCheck({...first, url: "old", savedAt: "t2", checkedAt: "t5", result: "late"}, storage);
+  await storage.set({[CHECK_KEY]: {...first, url: "old", savedAt: "t2", checkedAt: "t5", result: "late"}});
   assert.equal((await readStored(storage)).link.url, "same");
-  await writeCheck({...first, sheetId: "s0", savedAt: "t2", checkedAt: "t5", result: "late"},
-                   storage);
+  await storage.set({[CHECK_KEY]: {...first, sheetId: "s0", savedAt: "t2", checkedAt: "t5", result: "late"}});
   assert.equal((await readStored(storage)).link.result, "pass");
   assert.ok(CHECK_KEY !== LINK_KEY);
 });

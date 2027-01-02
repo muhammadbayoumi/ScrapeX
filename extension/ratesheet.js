@@ -10,7 +10,7 @@
 // What is kept between writes lives in chrome.storage.local under STORE_KEY: the
 // spreadsheet's id and link, the account that made it, the tabs' gids, the last stored
 // row written (`lastId`), when it was written and checked, what the last write left in
-// the history (its header, its row count, its newest key and when that key was written),
+// the history (its fingerprint, header, row count, newest key and that key's write time),
 // the switch, the last outcome, and a lock while a write runs. The link the owner pasted
 // for the add-in and its last check live apart, under LINK_KEY (#2196): a write run
 // writes STORE_KEY back after every piece from the copy it read when it started, so a
@@ -18,8 +18,8 @@
 
 import { accountFor, getToken } from "./identity.js";
 import {
-  appendRows, createSpreadsheet, fileState, putRows, readColumn, SheetsError, updateRows,
-  writeTab,
+  appendRows, createSpreadsheet, fileState, putRows, readColumn, readTab, sheetHash, SheetsError,
+  updateRows, writeTab,
 } from "./sheets.js";
 
 export const STORE_KEY = "exchangeRateSheet";
@@ -35,8 +35,8 @@ export const PERIOD_MINUTES = 60;
 //: the longest write measured is the first, a piece of 20,000 rows at a time.
 export const LOCK_MINUTES = 15;
 
-const RATE_LIMITED = new Set(["rateLimitExceeded", "userRateLimitExceeded",
-                              "RESOURCE_EXHAUSTED"]);
+export const RATE_LIMITED = new Set(["rateLimitExceeded", "userRateLimitExceeded",
+                                     "RESOURCE_EXHAUSTED"]);
 const SIGN_IN_AGAIN = new Set(["insufficientPermissions", "forbidden", "PERMISSION_DENIED",
                                "authError", "UNAUTHENTICATED"]);
 
@@ -104,11 +104,6 @@ export async function writeLink(link, storage = chrome.storage.local) {
   await storage.set({[LINK_KEY]: link});
 }
 
-/** Keep a later check of the saved link, under its own key; `withLink` decides if it shows. */
-export async function writeCheck(link, storage = chrome.storage.local) {
-  await storage.set({[CHECK_KEY]: link});
-}
-
 /**
  * Chrome's silent token for a sheet's own account, for a write with no window (both sheets'
  * workers). No token, or a token for another account than the one that made the sheet, is a
@@ -147,10 +142,6 @@ export function addInLink(stored) {
 // add-in does: no cookies, 200, the rates header first, and the rows the last write left.
 // Google's answers carry Access-Control-Allow-Origin, so this needs no host permission.
 
-//: A miss of the newest rows turns red only in a later run and this long after the write:
-//: Google republishes within minutes, so a sooner miss is Google still working.
-export const LINK_GRACE_MINUTES = 15;
-
 const PUBLISH_PATH = /^\/spreadsheets\/d\/e\/2PACX-[\w-]+\/pub$/;
 
 /** The pasted text as a Publish-to-web TSV link, or a `shape` SheetsError. */
@@ -169,12 +160,8 @@ export function parsePublishLink(text) {
   return url.href;
 }
 
-/**
- * Read a published link with no cookies, as the add-in does. Answers `{unreachable}`,
- * `{status}` for a refusal, or `{status: 200, header, keys, rows}`: the first row's cells,
- * the first cell of every row under it, and how many rows that is, an empty key included.
- */
-export async function readPublished(url, {fetchImpl = fetch} = {}) {
+/** Read the published cells with no cookies, as the add-in does. */
+export async function readPublishedCells(url, {fetchImpl = fetch} = {}) {
   let response;
   try {
     response = await fetchImpl(url, {credentials: "omit", cache: "no-store"});
@@ -190,23 +177,34 @@ export async function readPublished(url, {fetchImpl = fetch} = {}) {
   }
   const lines = body.split(/\r?\n/);
   if (lines.length && lines[lines.length - 1] === "") lines.pop();
-  const header = (lines[0] || "").split("\t");
-  const keys = lines.slice(1).map((line) => line.split("\t")[0]);
-  return {status: 200, header, keys, rows: keys.length};
+  return {status: 200, cells: lines.map((line) => line.split("\t"))};
+}
+
+/**
+ * A sheet from an older build keeps its write time. A new write or a manual edit
+ * gets the time we first saw the displayed cells Google now returns.
+ */
+export async function readShown(token, stored, {tab, fetchImpl, now}) {
+  const hash = await sheetHash(await readTab(token, stored.id, {tab, fetchImpl}));
+  if (stored.shown?.hash === hash) return stored.shown;
+  return {at: stored.shown === undefined ? stored.writtenAt : now(), hash};
+}
+
+/** The link check counts every data row, even one whose first cell is empty. */
+export async function readPublished(url, {fetchImpl = fetch} = {}) {
+  const read = await readPublishedCells(url, {fetchImpl});
+  if (read.status !== 200) return read;
+  const {cells} = read;
+  const header = cells[0] || [""];
+  const keys = cells.slice(1).map((row) => row[0]);
+  return {status: 200, header, keys, rows: keys.length, hash: await sheetHash(cells)};
 }
 
 export const sameHeader = (a, b) => Array.isArray(b) && a.length === b.length
   && a.every((cell, index) => cell === b[index]);
 
-/**
- * What one read of the link says, against what the last write left (`stored`).
- *
- * `atSave` is the owner's Save; `runStartedAt` is the start of the write run that checks.
- * The order is #2196's: a refusal, then the newest key, then the row count. A miss of the
- * newest key never reads as the wrong tab, because rows are appended in order: a copy that
- * holds the newest key holds the whole write.
- */
-export function judgeLink(read, stored, {at, atSave = false, runStartedAt = ""} = {}) {
+/** A short copy with the newest key can be the latest tab published instead of history. */
+export function judgeLink(read, stored, {late = false} = {}) {
   if (read.unreachable) return {result: "unreachable"};
   if (read.status !== 200) return {result: "status", status: read.status};
   // A sheet no write of this build has reached keeps no header yet; the owner's rule for
@@ -214,20 +212,13 @@ export function judgeLink(read, stored, {at, atSave = false, runStartedAt = ""} 
   if (stored.header ? !sameHeader(read.header, stored.header) : read.header[0] !== "RATE_KEY") {
     return {result: "header"};
   }
-  if (!stored.header || !stored.newestKey) return {result: "basic"};
-  if (!read.keys.includes(stored.newestKey)) {
-    const written = Date.parse(stored.newestWrittenAt || "");
-    const later = Boolean(runStartedAt) && Number.isFinite(written)
-      && Date.parse(runStartedAt) > written;
-    const long = Number.isFinite(written)
-      && Date.parse(at) - written >= LINK_GRACE_MINUTES * 60_000;
-    return {result: !atSave && later && long ? "late" : "behind",
-            writtenAt: stored.newestWrittenAt};
-  }
-  if (read.rows < (stored.historyRowsAfter || 0)) {
+  if (!stored.shown?.hash) return {result: "basic"};
+  if (read.hash === stored.shown.hash) return {result: "pass"};
+  if (stored.newestKey && read.rows < stored.historyRowsAfter
+      && read.keys.includes(stored.newestKey)) {
     return {result: "rows", rows: read.rows, expected: stored.historyRowsAfter};
   }
-  return {result: "pass"};
+  return {result: late ? "late" : "behind", writtenAt: stored.shown.at};
 }
 
 //: Results that refuse a link at Save; at a later check the link is kept and they show.
@@ -251,27 +242,10 @@ export async function saveLink(text, stored, {fetchImpl = fetch,
     return {refused: {result: "shape"}};
   }
   const at = now();
-  const judged = judgeLink(await readPublished(url, {fetchImpl}), stored, {at, atSave: true});
+  const judged = judgeLink(await readPublished(url, {fetchImpl}), stored);
   if (REFUSED.has(judged.result)) return {refused: judged};
   return {record: {...stored,
                    link: {url, sheetId: stored.id, savedAt: at, checkedAt: at, ...judged}}};
-}
-
-/**
- * Check the saved link again, after a write run, whatever the write's outcome. Answers the
- * record with the new check as `link`; the caller keeps it with `writeCheck`, and it shows
- * only while it is the check of the save it read; `withLink` drops it
- * if a newer Save replaced the link meanwhile.
- */
-export async function checkSavedLink(stored, {fetchImpl = fetch, runStartedAt = "",
-                                              now = () => new Date().toISOString()} = {}) {
-  const url = addInLink(stored);
-  if (!url) return stored;
-  const at = now();
-  const judged = judgeLink(await readPublished(url, {fetchImpl}), stored,
-                           {at, runStartedAt});
-  return {...stored, link: {url, sheetId: stored.id, savedAt: stored.link.savedAt,
-                            checkedAt: at, ...judged}};
 }
 
 /**
@@ -279,6 +253,7 @@ export async function checkSavedLink(stored, {fetchImpl = fetch, runStartedAt = 
  * result line under the field reads red.
  */
 export function linkNeedsAttention(stored) {
+  if (stored.shown === null && !isLocked(stored)) return false;
   return Boolean(addInLink(stored) && NEEDS_ATTENTION.has(stored.link.result));
 }
 
@@ -325,6 +300,9 @@ export function refusalText(refused) {
  * its day; the switch decides who checks next.
  */
 export function linkText(stored, {when}) {
+  if (stored.shown === null && !isLocked(stored)) {
+    return "The last write did not finish, so the link was not checked.";
+  }
   const link = stored.link;
   const again = stored.auto ? "The card checks again in an hour." : "Update now checks it again.";
   const head = `Link checked ${when(link.checkedAt)}: `;
@@ -335,12 +313,8 @@ export function linkText(stored, {when}) {
       return `${head}it answers with the rates header. The card checks the rows after the ` +
         "next write.";
     case "behind":
-      return `${head}Google has not republished the rows written ${when(link.writtenAt)} ` +
-        `yet. ${again}`;
     case "late":
-      return `${head}the rows written ${when(link.writtenAt)} are still missing. In the ` +
-        "sheet's Publish to web dialog, check that “Automatically republish when changes " +
-        "are made” is ticked.";
+      return `${head}Google still shows the previous rows.`;
     case "unreachable":
       return `${head}could not reach Google. ${again}`;
     case "status":
@@ -367,7 +341,7 @@ export function linkText(stored, {when}) {
  * `recreate` is the owner's Create the sheet after Google lost the old one.
  */
 export async function updateSheet(token, {
-  stored, account, readPage, save, recreate = false, fetchImpl = fetch,
+  stored, account, readPage, save, recreate = false, readBack = false, fetchImpl = fetch,
   now = () => new Date().toISOString(), startedAt = now(),
 }) {
   let record = {...stored};
@@ -387,6 +361,7 @@ export async function updateSheet(token, {
   const creating = !record.id || recreate;
   let page = await readPage(creating ? 0 : record.lastId || 0);
   if (creating) {
+    record.shown = null;
     await progress({phase: "creating"});
     const made = await createSpreadsheet(token, {
       title: page.title, tabs: [page.history_tab, page.latest_tab], fetchImpl,
@@ -404,6 +379,7 @@ export async function updateSheet(token, {
   }
 
   const first = page.pending;
+  const phase = creating || !record.lastId ? "history" : "updating";
   const rowOf = new Map();
   // What the history holds after each piece, for the link check (#2196): its data rows
   // (the header excluded) and its newest key. Rows are only ever appended, in order.
@@ -418,6 +394,8 @@ export async function updateSheet(token, {
         null, "shape");
     }
     if (!keys.length) {
+      record.shown = null;
+      await progress({phase, done: 0, total: first});
       await putRows(token, record.id, {tab: page.history_tab, row: 1, rows: [page.header],
                                        fetchImpl});
     }
@@ -427,10 +405,10 @@ export async function updateSheet(token, {
   }
   record = {...record, header: page.header, historyRowsAfter: dataRows, newestKey,
             newestWrittenAt: record.newestWrittenAt || record.writtenAt || ""};
-  const phase = creating || !record.lastId ? "history" : "updating";
   let wrote = 0;
   for (;;) {
     if (page.history.length) {
+      record = {...record, shown: null};
       await progress({phase, done: first - page.pending, total: first});
       const updates = [];
       const appends = [];
@@ -454,7 +432,12 @@ export async function updateSheet(token, {
       wrote += page.history.length;
     }
     record = {...record, lastId: page.last_id};
-    await save(record);
+    // A retry can have no history rows left, yet still need the lock for the read-back.
+    if (!record.running && (!record.shown || readBack)) {
+      await progress({phase, done: 0, total: first});
+    } else {
+      await save(record);
+    }
     if (!page.more) break;
     page = await readPage(record.lastId);
   }
@@ -463,11 +446,14 @@ export async function updateSheet(token, {
     tab: page.latest_tab, header: page.header, rows: page.latest, fetchImpl,
   });
 
-  const at = now();
+  const finishedWrite = record.shown === null;
+  const shown = !record.shown || readBack
+    ? await readShown(token, record, {tab: page.history_tab, fetchImpl, now})
+    : record.shown;
   record = {
-    ...record,
-    checkedAt: at,
-    writtenAt: wrote || creating ? at : record.writtenAt,
+    ...record, shown,
+    checkedAt: finishedWrite ? shown.at : now(),
+    writtenAt: finishedWrite ? shown.at : record.writtenAt,
     summary: page.summary,
     latestRows: page.latest.length,
     pending: 0,
@@ -487,7 +473,7 @@ export function outcomeOf(error, {automatic = false, at = new Date().toISOString
   };
 }
 
-function googleTitle(outcome) {
+export function googleTitle(outcome) {
   return `Google returned ${outcome.status}: ${outcome.reason || outcome.message}`;
 }
 

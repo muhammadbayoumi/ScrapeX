@@ -10,7 +10,7 @@ import {readFileSync} from "node:fs";
 
 import {
   ensureFolder, ensureSpreadsheet, openChosen, tabsOf, writeTab,
-  MAX_EXPORT_ROWS,
+  MAX_EXPORT_ROWS, putCell, readTab, sheetHash,
 } from "../sheets.js";
 
 function reply(status, {body = null} = {}) {
@@ -42,6 +42,72 @@ const isSearch = (url, init) =>
 const isCreate = (url, init) =>
   url.startsWith("https://www.googleapis.com/drive/v3/files?") &&
   init.method === "POST";
+
+test("readTab asks for formatted rows and keeps short rows as strings", async () => {
+  const fetchImpl = scripted([
+    [() => true, () => reply(200, {body: {values: [["key", "value"], [], [1, false]]}})],
+  ]);
+  assert.deepEqual(await readTab("tok", "a/b", {tab: "My Tab", fetchImpl}),
+                   [["key", "value"], [], ["1", "false"]]);
+  assert.equal(fetchImpl.calls.length, 1);
+  const {method, url, init} = fetchImpl.calls[0];
+  assert.equal(method, "GET");
+  assert.equal(url, "https://sheets.googleapis.com/v4/spreadsheets/a%2Fb/values/'My%20Tab'" +
+                    "?majorDimension=ROWS&valueRenderOption=FORMATTED_VALUE");
+  assert.deepEqual(init.headers, {Authorization: "Bearer tok"});
+});
+
+test("readTab returns no rows for an empty tab and passes on a refusal", async () => {
+  const read = (status) => readTab("tok", "id", {
+    tab: "Data", fetchImpl: async () => reply(status, {body: {}}),
+  });
+  assert.deepEqual(await read(200), []);
+  await assert.rejects(read(403), {name: "SheetsError", status: 403, kind: "not-ours"});
+});
+
+test("readTab refuses a malformed row instead of treating it as an empty tab", async () => {
+  for (const values of [{}, ["not a row"]]) {
+    const fetchImpl = async () => reply(200, {body: {values}});
+    await assert.rejects(readTab("tok", "id", {tab: "Data", fetchImpl}),
+                         {name: "SheetsError", kind: "shape"});
+  }
+});
+
+test("putCell sends one RAW value to just the named cell", async () => {
+  const fetchImpl = scripted([[() => true, () => reply(200)]]);
+  await putCell("tok", "id", {tab: "My Tab", cell: "F12", value: "=1+2", fetchImpl});
+  assert.equal(fetchImpl.calls.length, 1);
+  const {url, method, init} = fetchImpl.calls[0];
+  assert.equal(method, "PUT");
+  assert.equal(url, "https://sheets.googleapis.com/v4/spreadsheets/id/values/'My%20Tab'!F12" +
+                    "?valueInputOption=RAW");
+  assert.deepEqual(init.headers, {Authorization: "Bearer tok", "Content-Type": "application/json"});
+  assert.deepEqual(JSON.parse(init.body), {values: [["=1+2"]]});
+});
+
+test("sheetHash agrees across runs of ordinary whitespace and empty tails", async () => {
+  assert.equal(await sheetHash([["a", "b  c", "", ""]]), await sheetHash([["a", "b c"]]));
+  for (const cell of ["x\ny", "x\t \r\ny", "x\ry"]) {
+    assert.equal(await sheetHash([[cell]]), await sheetHash([["x y"]]));
+  }
+  assert.equal(await sheetHash([["x"], [], ["", ""]]), await sheetHash([["x"]]));
+});
+
+test("sheetHash keeps digits, row order, interior rows, edge spaces and no-break spaces", async () => {
+  const hash = await sheetHash([["1"], ["2"]]);
+  assert.notEqual(hash, await sheetHash([["1"], ["3"]]));
+  assert.notEqual(hash, await sheetHash([["2"], ["1"]]));
+  assert.notEqual(hash, await sheetHash([["1"], [""], ["2"]]));
+  for (const cell of ["x ", " x"]) {
+    assert.notEqual(await sheetHash([[cell]]), await sheetHash([["x"]]));
+  }
+  assert.notEqual(await sheetHash([["x\u00a0y"]]), await sheetHash([["x y"]]));
+});
+
+test("sheetHash is the lower-case SHA-256 of the UTF-8 text key\\tvalue\\nس\\t12", async () => {
+  assert.equal(await sheetHash([["key", "value"], ["س", "12"]]),
+               "5f5b1e75535b9e2a3d94ab53b1434981970d8d3e28d19d720ab6801a61bc28b1");
+});
 
 
 test("a spreadsheet is made once and found afterwards", async () => {

@@ -7,6 +7,7 @@
 
 import { getToken, signsIn } from "./identity.js";
 import { chooseSpreadsheet } from "./picker.js";
+import { CONFIG_KEY as REMEMBERED, CONFIG_TAB as SOURCES } from "./addinconfig.js";
 import { TAB_NAMES, parseWorkbook, inspect, vocabularies, SHEETS } from "./workbook.js";
 import { KNOWN_VOCABULARIES, SHEET_GIDS, LICENSE_TIERS, ENTITY_TYPES,
          STORAGE_STRATEGIES, BUSINESS_DOMAINS, VIEW_MODES, DATA_TYPES,
@@ -29,12 +30,6 @@ import { checkRibbonControlRow, rendersNowhere, buildsAMenu,
 const $ = (id) => document.getElementById(id);
 const SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets";
 
-//: Where the chosen workbook is remembered. storage.local, not session: this is
-//: a decision about which file the add-in reads, not a passing choice, and
-//: making the owner find it again every morning would be its own defect.
-const REMEMBERED = "scrapexConfigWorkbook";
-
-const SOURCES = "3.DataSource";
 const state = {token: "", fileId: "", name: "", workbook: null, editing: null};
 
 function say(id, text, tone = "") {
@@ -1334,7 +1329,7 @@ function renderBuildPicker(workbook) {
 
 // ---- the flow ---------------------------------------------------------------
 
-async function show(fileId) {
+async function show(fileId, chosenAt) {
   say("workbook-state", "Reading the workbook…");
   $("sheets-card").classList.add("hidden");
   $("editor-card").classList.add("hidden");
@@ -1378,7 +1373,11 @@ async function show(fileId) {
     return;
   }
 
-  await chrome.storage.local.set({[REMEMBERED]: {fileId, name: identity.title}});
+  // Reopening or checking the workbook must not look like another choice.
+  if (chosenAt === undefined) {
+    chosenAt = (await chrome.storage.local.get(REMEMBERED))[REMEMBERED]?.chosenAt;
+  }
+  await chrome.storage.local.set({[REMEMBERED]: {fileId, name: identity.title, chosenAt}});
   state.workbook = workbook;
   say("workbook-state",
       "This is the workbook the add-in reads — all six tabs match.", "ok");
@@ -1409,7 +1408,7 @@ async function pick() {
       return;
     }
     state.fileId = picked.fileId;
-    await show(picked.fileId);
+    await show(picked.fileId, new Date().toISOString());
   } catch (error) {
     say("workbook-state", error.message || "The chooser could not be opened.", "err");
   } finally {

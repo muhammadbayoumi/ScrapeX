@@ -367,13 +367,17 @@ _SECOND_FORMATTER = [
      'swapping the ISO "T" for a space by hand'),
 ]
 
-# The one written value that legitimately wears the truncation shape. Named
-# rather than pattern-matched, so the exemption is a decision on the record.
+# The written values that legitimately wear the truncation shape. Named rather
+# than pattern-matched, so each exemption is a decision on the record.
 _SLICE_EXEMPT = {
     # The CSV/JSON export FILENAME stamp. A written value, not a rendering, and
     # a filename dated in a display zone would disagree with the UTC inside the
     # file it names.
     ("grid.js", "toISOString"),
+    # VERSION_TAG in the add-in's config sheet (#2262). A written value: Excel
+    # compares it, no surface shows it, and it must advance, which a display
+    # zone's clock does not do when it is changed or set back.
+    ("addinconfig.js", "const utcMinute ="),
 }
 
 

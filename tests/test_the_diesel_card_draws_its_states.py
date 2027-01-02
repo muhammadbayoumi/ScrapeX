@@ -15,7 +15,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from tests.test_panel_dom import (  # noqa: F401  the fixtures
-    AN_OWNER, _google_publishes, browser, open_panel, text_of)
+    AN_OWNER, _google_publishes, browser, open_panel, settle_view, text_of)
 
 # Guards the extension's panel; see tests/test_the_extension_gate_is_complete.py.
 pytestmark = pytest.mark.extension
@@ -122,6 +122,8 @@ def test_a_sheet_not_yet_made_offers_create_and_nothing_a_sheet_would_have(open_
         ["ds-sheet-update", "ds-sheet-restore", "ds-sheet-open", "ds-sheet-link",
          "ds-sheet-facts"], False)
     assert not page.is_visible("#ds-sheet .fx-sheet-auto-row")
+    assert page.locator("#ds-sheet-excel").count() == 1
+    assert page.is_hidden("#ds-sheet-excel")
 
 
 def test_create_waits_for_a_sign_in(open_panel):
@@ -171,7 +173,19 @@ def test_a_late_link_turns_the_card_red(open_panel):
     tone, title, detail = _state(page)
     assert (tone, title) == ("error", "The add-in's link needs attention")
     assert detail.startswith("Sheet written ")
-    assert "still missing" in text_of(page, "#ds-sheet-save-result")
+    assert text_of(page, "#ds-sheet-save-result").endswith(
+        ": Google still shows the previous rows.")
+
+
+def test_an_unfinished_write_replaces_the_last_link_error(open_panel):
+    page = _open(open_panel, {STORE: {**WRITTEN, "shown": None}, ENGINE: UP,
+                              LINK: {**SAVED, "result": "late"}})
+    assert text_of(page, "#ds-sheet-save-result") == (
+        "The last write did not finish, so the link was not checked.")
+    assert "err" not in page.get_attribute("#ds-sheet-save-result", "class")
+    assert _state(page)[0] != "error"
+    assert _excel(page) == ("neutral", "Excel is not told about this update",
+                            "The sheet may hold part of it until the next write finishes")
 
 
 def test_the_trash_offers_restore_and_no_update(open_panel):
@@ -192,6 +206,8 @@ def test_a_running_write_says_its_progress_and_locks_update(open_panel):
                                       "at": _recent()}}
     page = _open(open_panel, {STORE: running, LINK: SAVED, ENGINE: UP})
     assert _state(page) == ("loading", "Writing the sheet", "10,000 of 26,318 rows")
+    assert _excel(page) == ("neutral", "Excel waits for the sheet",
+                            "It is told after the new rows are written")
     assert text_of(page, "#ds-sheet-update") == "Updating…"
 
 
@@ -381,3 +397,116 @@ def test_create_asks_the_worker_to_create(open_panel):
     page.click("#ds-sheet-create")
     page.wait_for_function("() => (window.__runtimeMessages || []).length >= 2", timeout=5_000)
     assert _actions(page) == ["peek", "create"]
+
+
+EXCEL = "dieselSheetExcel"
+SHOWN = {"at": WRITTEN["writtenAt"], "hash": "d1"}
+DONE = {"sheetId": WRITTEN["id"], "url": PUBLISHED, "at": SHOWN["at"], "stage": "done"}
+WITH_ROWS = {STORE: {**WRITTEN, "shown": SHOWN}, LINK: SAVED, ENGINE: UP, EXCEL: DONE}
+
+
+def _excel(page):
+    assert page.is_visible("#ds-sheet-excel")
+    return (page.get_attribute("#ds-sheet-excel", "data-tone"),
+            text_of(page, "#ds-sheet-excel-title"), text_of(page, "#ds-sheet-excel-detail"))
+
+
+@pytest.mark.parametrize("record, expected", [
+    ({"stage": "sheet"}, ("loading", "Excel waits for Google",
+                          "Google has not republished this sheet yet. "
+                          "Checked every 5 minutes while Chrome is open")),
+    ({"fault": {"result": "no-config"}}, (
+        "neutral", "Excel is not told yet",
+        "In Console, press Open the Console and choose the add-in's config sheet")),
+    ({"fault": {"result": "no-row"}}, (
+        "error", "Excel is not told",
+        "The add-in's config sheet does not have this link. In its 3.DataSource tab, "
+        "paste it in the SRC_Diesel row, under SOURCE_URI, then press Update now")),
+])
+def test_diesel_says_what_excel_is_waiting_for(open_panel, record, expected):
+    page = _open(open_panel, {**WITH_ROWS, EXCEL: {**DONE, **record}})
+    assert _excel(page) == expected
+
+
+@pytest.mark.parametrize("account", [AN_OWNER, None])
+def test_excel_can_still_load_the_written_rows_when_the_engine_stops(open_panel, account):
+    page = _open(open_panel, WITH_ROWS, signed_in=account)
+    when = page.evaluate("at => ScrapeXTime.format(at, 'short')", SHOWN["at"])
+    ready = ("positive", "Excel can load this sheet",
+             f"Rows written {when}. Start Excel, or press Data in the add-in")
+    assert _excel(page) == ready
+    page.evaluate("() => chrome.storage.local.set({dieselSheetEngine: {up: false}})")
+    _title_becomes(page, "The engine is not running")
+    assert _excel(page) == ready
+
+
+def test_diesel_follows_excel_and_only_hints_about_the_saved_link(open_panel):
+    page = _open(open_panel, WITH_ROWS)
+    hint = "#ds-sheet-link-hint"
+    paste = "Paste it in the add-in's config sheet, in the SRC_Diesel row."
+    assert text_of(page, hint) == paste
+    found = {**DONE, "foundAt": SAVED["savedAt"]}
+    when = page.evaluate("at => ScrapeXTime.format(at, 'short')", found["foundAt"])
+    matched = f"Found in the add-in's config sheet {when}."
+    for patch, title, words in [
+        ({"stage": "telling"}, "Telling Excel", matched),
+        ({"url": "other"}, "Excel waits for Google", paste),
+        ({"stage": "done"}, "Excel can load this sheet", matched),
+        ({"sheetId": "other"}, "Excel waits for Google", paste),
+        ({"stage": "telling"}, "Telling Excel", matched),
+        ({"at": "2026-12-18T09:02:00Z"}, "Excel waits for Google", matched),
+    ]:
+        page.evaluate("r => chrome.storage.local.set({dieselSheetExcel: r})", {**found, **patch})
+        page.wait_for_function(
+            "t => document.getElementById('ds-sheet-excel-title').textContent === t", arg=title)
+        assert text_of(page, hint) == words
+    page.fill("#ds-sheet-tsv", PUBLISHED + "&another")
+    assert text_of(page, hint).startswith("In the sheet, choose File")
+
+
+def test_a_redraw_with_the_same_words_is_not_announced_again(open_panel):
+    page = _open(open_panel, WITH_ROWS)
+    _excel(page)
+    page.evaluate("""() => {
+      window.__changed = 0;
+      new MutationObserver(list => { window.__changed += list.length; }).observe(
+        document.getElementById('ds-sheet-excel'),
+        {childList: true, characterData: true, subtree: true});
+    }""")
+    page.evaluate("r => chrome.storage.local.set({dieselSheetExcel: r})",
+                  {**DONE, "foundAt": SAVED["savedAt"]})
+    page.wait_for_function(
+        "() => document.getElementById('ds-sheet-link-hint').textContent.startsWith('Found')")
+    assert page.evaluate("() => window.__changed") == 0
+    page.evaluate("r => chrome.storage.local.set({dieselSheetExcel: r})",
+                  {**DONE, "stage": "telling"})
+    page.wait_for_function("() => window.__changed > 0")
+
+
+def test_excel_names_the_saved_links_fault_while_another_link_is_typed(open_panel):
+    check = {**SAVED, "result": "status", "status": 404}
+    page = _open(open_panel, {**WITH_ROWS, "dieselSheetLinkCheck": check,
+                              EXCEL: {**DONE, "fault": {"result": "link"}}})
+    told = ("error", "Excel is not told", text_of(page, "#ds-sheet-save-result"))
+    assert "404" in told[2]
+    assert _excel(page) == told
+    page.fill("#ds-sheet-tsv", PUBLISHED + "&another")
+    assert text_of(page, "#ds-sheet-save-result") != told[2]
+    assert _excel(page) == told
+
+
+@pytest.mark.parametrize("fault, result, first", [
+    ("sheet-late", "late", ("error", "The add-in's link needs attention")),
+    ("config-late", "pass", ("positive", "Sheet up to date")),
+])
+def test_only_a_late_sheet_turns_the_first_line_red(open_panel, fault, result, first):
+    check = {**SAVED, "result": result, "writtenAt": SHOWN["at"]}
+    page = _open(open_panel, {**WITH_ROWS, "dieselSheetLinkCheck": check,
+                              EXCEL: {**DONE, "fault": {"result": fault}}})
+    page.set_viewport_size({"width": 320, "height": 800})
+    settle_view(page, "console")
+    assert _state(page)[:2] == first
+    tone, title, detail = _excel(page)
+    assert (tone, title) == ("error", "Excel is not told")
+    assert ("previous rows" if result == "late" else "old config sheet") in detail
+    assert page.eval_on_selector("#ds-sheet", "el => el.scrollWidth <= el.clientWidth")

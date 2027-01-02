@@ -3084,6 +3084,9 @@
     color: var(--muted);
     font-size: var(--fs-2xs);
   }
+  /* Excel's line under a sheet's status: its sentence is long, so it goes under the title. */
+  .finance-rate-state-stacked { align-items: flex-start; flex-direction: column; gap: var(--sp-1); }
+  .finance-rate-state-stacked > span:last-child { max-width: none; text-align: start; }
   .finance-rate-state-dot {
     width: .5625rem;
     height: .5625rem;

@@ -17021,6 +17021,9 @@ WRITTEN_SHEET = {
                "SOURCE", "NOTE"],
     "historyRowsAfter": 2, "newestKey": "2026-12-17|USD|KWD|OFFICIAL",
     "newestWrittenAt": "2026-12-17T06:02:00Z",
+    # sheetHash of PUBLISHED_TSV below, as read back from the history tab.
+    "shown": {"at": "2026-12-17T06:02:00Z",
+              "hash": "d293b0fbf70ea13ff51751e5f9ca87eaf4e26f131f66228de4c2098df1a35964"},
 }
 #: Google's Publish-to-web link, the only form it answers without a sign-in (#2196).
 PUBLISHED_LINK = ("https://docs.google.com/spreadsheets/d/e/2PACX-1vQabc_DEF-123/pub"
@@ -17034,7 +17037,6 @@ PUBLISHED_TSV = "\r\n".join([
 #: The link lives under its own key, so a write run that saves the record cannot undo a Save,
 #: and a later check of it under another, so a check cannot undo a Save either.
 LINK_STORE_KEY = "exchangeRateSheetLink"
-CHECK_STORE_KEY = "exchangeRateSheetLinkCheck"
 SAVED = {"url": PUBLISHED_LINK, "sheetId": "sheet1", "savedAt": "2026-12-17T06:03:00Z",
          "checkedAt": "2026-12-17T06:03:00Z",
          "result": "pass"}
@@ -17080,6 +17082,49 @@ def _open_finance(page):
         "'Reading the rates'")
 
 
+@pytest.mark.parametrize("fault, tone, title, detail", [
+    (None, "positive", "Excel can load this sheet",
+     "Rows written {when}. Start Excel, or press Data in the add-in"),
+    ("no-config", "neutral", "Excel is not told yet",
+     "In Console, press Open the Console and choose the add-in's config sheet"),
+    ("no-row", "error", "Excel is not told",
+     "The add-in's config sheet does not have this link. In its 3.DataSource tab, "
+     "paste it in the mbiLab_EXCHANGE_RATES row, under SOURCE_URI, then press Update now"),
+])
+def test_rates_say_if_excel_can_load_the_rows(open_panel, fault, tone, title, detail):
+    at = WRITTEN_SHEET["shown"]["at"]
+    excel = {"sheetId": WRITTEN_SHEET["id"], "url": PUBLISHED_LINK, "at": at, "stage": "done",
+             "fault": {"result": fault} if fault else None, "foundAt": "" if fault else at}
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
+                      local={**SAVED_LINK, "exchangeRateSheetExcel": excel})
+    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
+    _open_finance(page)
+    when = page.evaluate("at => ScrapeXTime.format(at, 'short')", at)
+    assert page.is_visible("#fx-sheet-excel")
+    assert page.get_attribute("#fx-sheet-excel", "data-tone") == tone
+    assert text_of(page, "#fx-sheet-excel-title") == title
+    assert text_of(page, "#fx-sheet-excel-detail") == detail.format(when=when)
+    if not fault:
+        assert text_of(page, "#fx-sheet-link-hint") == f"Found in the add-in's config sheet {when}."
+        _paste(page, PUBLISHED_LINK + "&gid=7")
+        assert text_of(page, "#fx-sheet-link-hint").startswith("In the sheet, choose File")
+
+
+def test_excel_names_the_saved_rates_links_fault_while_another_is_typed(open_panel):
+    excel = {"sheetId": WRITTEN_SHEET["id"], "url": PUBLISHED_LINK,
+             "at": WRITTEN_SHEET["shown"]["at"], "stage": "sheet", "fault": {"result": "link"}}
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(), local={
+        **SAVED_LINK, "exchangeRateSheetExcel": excel,
+        "exchangeRateSheetLinkCheck": {**SAVED, "result": "status", "status": 404}})
+    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
+    _open_finance(page)
+    told = text_of(page, "#fx-sheet-copy-result")
+    assert "404" in told and text_of(page, "#fx-sheet-excel-detail") == told
+    _paste(page, PUBLISHED_LINK + "&gid=7")
+    assert text_of(page, "#fx-sheet-copy-result") != told
+    assert text_of(page, "#fx-sheet-excel-detail") == told
+
+
 def test_the_sheet_card_offers_to_create_the_sheet_and_counts_what_is_ready(open_panel):
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(last_id=0, pending=540))
     _open_finance(page)
@@ -17115,10 +17160,20 @@ def _google_publishes(page, answer):
     `answer` is `{status, body}`, `{unreachable: true}` (fetch rejects), or `{hold: true}`,
     which waits for `window.__sx_release({status, body})`. Every read is recorded with
     its options, so a test can see the cookies were left out."""
-    page.evaluate("""(answer) => {
+    page.evaluate("""([answer, history]) => {
       const inner = window.fetch;
       window.__sx_google_read = [];
       window.fetch = (url, options) => {
+        if (String(url).includes("sheets.googleapis.com")) {
+          if (String(url).includes("COLUMNS")) {
+            return Response.json({values: [history.map((row) => row[0])]});
+          }
+          if (String(url).includes("ROWS")) {
+            window.__sx_read_back = true;
+            return Response.json({values: history});
+          }
+          return Response.json({sheets: [{properties: {title: "T_EXCHANGE_RATES_LATEST"}}]});
+        }
         if (String(url).startsWith("https://docs.google.com/")) {
           window.__sx_google_read.push({url: String(url), ...(options || {})});
           if (answer.unreachable) return Promise.reject(new TypeError("Failed to fetch"));
@@ -17132,7 +17187,7 @@ def _google_publishes(page, answer):
         }
         return inner(url, options);
       };
-    }""", answer)
+    }""", [answer, [line.rstrip("\t").split("\t") for line in PUBLISHED_TSV.splitlines()]])
 
 
 def _kept(page, key=LINK_STORE_KEY):
@@ -17315,15 +17370,16 @@ def test_a_link_google_cannot_be_reached_for_is_refused(open_panel):
 def test_a_link_to_the_wrong_tab_is_refused_by_its_row_count(open_panel):
     """The latest tab has the header and the newest key; only its row count gives it away."""
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
-                      local={RATE_SHEET_KEY: {**WRITTEN_SHEET, "historyRowsAfter": 538}})
+                      local={RATE_SHEET_KEY: WRITTEN_SHEET})
     _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
-    _google_publishes(page, {"status": 200, "body": PUBLISHED_TSV})
+    header, _, newest = PUBLISHED_TSV.split("\r\n")
+    _google_publishes(page, {"status": 200, "body": header + "\r\n" + newest})
     _open_finance(page)
     _paste(page, PUBLISHED_LINK)
     page.click("#fx-sheet-copy")
     _result_settles(page)
     assert text_of(page, "#fx-sheet-copy-result") == (
-        "This link shows 2 rows; T_EXCHANGE_RATES holds 538 rows. Publish T_EXCHANGE_RATES.")
+        "This link shows 1 row; T_EXCHANGE_RATES holds 2 rows. Publish T_EXCHANGE_RATES.")
     assert page.get_attribute("#fx-sheet-tsv", "aria-invalid") == "true"
     assert _kept(page) is None
 
@@ -17400,7 +17456,7 @@ def test_a_sheet_written_before_the_link_check_takes_its_header_from_the_engine(
     """A record from before #2196 holds no header until its next write; Save checks the
     link against the header the engine's answer carries."""
     old = {k: v for k, v in WRITTEN_SHEET.items()
-           if k not in ("header", "historyRowsAfter", "newestKey", "newestWrittenAt")}
+           if k not in ("header", "historyRowsAfter", "newestKey", "newestWrittenAt", "shown")}
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
                       local={RATE_SHEET_KEY: old})
     _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
@@ -17458,7 +17514,8 @@ def test_a_saved_link_that_stopped_is_marked_on_the_status_but_not_invalid(open_
     assert page.get_attribute("#fx-sheet-state", "data-tone") == "error"
     assert text_of(page, "#fx-sheet-state-title") == "The add-in's link needs attention"
     assert text_of(page, "#fx-sheet-state-detail").startswith("Sheet written ")
-    assert "are still missing" in text_of(page, "#fx-sheet-copy-result")
+    assert text_of(page, "#fx-sheet-copy-result").endswith(
+        ": Google still shows the previous rows.")
     assert "err" in page.get_attribute("#fx-sheet-copy-result", "class")
     assert page.get_attribute("#fx-sheet-tsv", "aria-invalid") is None, (
         "a kept link failing a later check is not his input's fault")
@@ -17475,7 +17532,7 @@ def test_a_first_miss_is_neutral(open_panel):
     assert text_of(page, "#fx-sheet-state-title") == "Sheet up to date"
     assert "err" not in page.get_attribute("#fx-sheet-copy-result", "class")
     assert text_of(page, "#fx-sheet-copy-result").endswith(
-        "yet. The card checks again in an hour.")
+        ": Google still shows the previous rows.")
 
 
 def test_a_save_during_update_now_stays_in_the_field(open_panel):
@@ -17521,40 +17578,73 @@ def test_a_save_during_update_now_stays_in_the_field(open_panel):
     assert _kept(page)["url"] == new
 
 
-def test_update_now_turns_a_link_red_that_still_lacks_an_earlier_write(open_panel):
-    """With the switch off, Update now is the only check: it must be a later run."""
-    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(pending=269),
+@pytest.mark.parametrize("answer, title", [
+    ({"ok": True, "done": "sheet"}, ""),
+    ({"ok": False, "error": "Worker stopped"}, "Worker stopped"),
+    (None, "The background worker did not answer"),
+])
+def test_update_now_asks_the_worker_to_check_the_rates_link(open_panel, answer, title):
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
                       local={**SAVED_LINK, RATE_SHEET_KEY: {**WRITTEN_SHEET, "auto": False}})
     _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
-    # Google's copy still lacks the newest key, written 2026-12-17 06:02, long ago.
-    _google_publishes(page, {"status": 200, "body": "\r\n".join(PUBLISHED_TSV.split("\r\n")[:2])})
+    _google_publishes(page, {"status": 200, "body": PUBLISHED_TSV})
     _open_finance(page)
+    page.evaluate("""() => {
+      window.__runtimeMessages = [];
+      window.__answerRuntime = () => new Promise(resolve => { window.__respond = resolve; });
+      window.__calls.length = 0;
+    }""")
     page.click("#fx-sheet-update")
+    page.wait_for_function("() => Boolean(window.__respond)", timeout=8_000)
+    assert page.evaluate("() => window.__sx_read_back")
+    # Its own writes do not reload the card in the middle of the press.
+    assert not [call for call in page.evaluate("() => window.__calls") if "peek" in call]
+    written = _kept(page, RATE_SHEET_KEY)
+    assert written["outcome"]["ok"]
+    # The worker reports its progress before it answers the press.
+    page.evaluate("r => chrome.storage.local.set({exchangeRateSheetExcel: r})",
+                  {"sheetId": written["id"], "url": PUBLISHED_LINK,
+                   "at": written["shown"]["at"], "stage": "telling"})
     page.wait_for_function(
-        f"async () => ((await chrome.storage.local.get('{CHECK_STORE_KEY}'))"
-        f"['{CHECK_STORE_KEY}'] || {{}}).result === 'late'", timeout=8_000)
-    assert _kept(page) == SAVED, "the check never writes the saved link's key"
+        "() => document.getElementById('fx-sheet-excel-title').textContent === 'Telling Excel'")
+    assert page.get_attribute("#fx-sheet-update", "aria-disabled") == "true"
+    page.evaluate("(answer) => window.__respond(answer)", answer)
     page.wait_for_function(
-        "() => document.getElementById('fx-sheet-copy-result').textContent"
-        ".includes('are still missing')", timeout=8_000)
+        "() => !document.getElementById('fx-sheet-update').hasAttribute('aria-disabled')")
+    assert page.evaluate("() => window.__runtimeMessages") == [
+        {"type": "excel-tell", "action": "pressed", "sheet": "rates"}]
+    assert page.evaluate("() => window.__sx_google_read") == []
+    assert _kept(page) == SAVED
+    if title:
+        page.wait_for_function(
+            "(text) => document.getElementById('fx-sheet-state-title').textContent === text",
+            arg=title, timeout=8_000)
+        assert page.get_attribute("#fx-sheet-state", "data-tone") == "error"
 
 
-def test_update_now_checks_the_link_even_when_the_write_fails(open_panel):
-    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(pending=269),
-                      local=SAVED_LINK)
-    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
-    _google_publishes(page, {"status": 404, "body": "Not Found"})
-    _open_finance(page)
-    page.click("#fx-sheet-update")
-    page.wait_for_function("() => window.__sx_google_read.length === 1", timeout=8_000)
-    page.wait_for_function(
-        f"async () => ((await chrome.storage.local.get('{CHECK_STORE_KEY}'))"
-        f"['{CHECK_STORE_KEY}'] || {{}}).result === 'status'", timeout=8_000)
-    assert page.evaluate("() => window.__sx_google_read[0].credentials") == "omit"
-    page.wait_for_function(
-        "() => document.getElementById('fx-sheet-copy-result').textContent"
-        ".includes('Google answered 404.')", timeout=8_000)
-    assert _kept(page)["url"] == PUBLISHED_LINK, "a failing check keeps the link"
+def test_console_only_changes_chosen_at_when_the_owner_picks_the_workbook(browser):
+    import tabpage_harness
+
+    page = browser.new_page()
+    try:
+        page.add_init_script(tabpage_harness.console_stub(remembered="book") + """
+          window.__book = {fileId: "book", name: "Previous", chosenAt: "earlier"};
+          chrome.storage.local.get = async key => ({[key]: window.__book});
+          chrome.storage.local.set = async patch => { window.__book = patch.scrapexConfigWorkbook; };
+          chrome.storage.session = {
+            set() {}, remove() {}, get: async key => ({[key]: {fileId: "book"}})
+          };
+        """)
+        with tabpage_harness.serve_extension() as base:
+            page.goto(f"{base}/console.html")
+            page.wait_for_function("() => window.__book.name !== 'Previous'")
+            assert page.evaluate("() => window.__book.chosenAt") == "earlier"
+            page.click("#workbook-choose")
+            page.wait_for_function("() => window.__book.chosenAt !== 'earlier'")
+            chosen = page.evaluate("() => window.__book")
+            assert chosen["fileId"] == "book" and chosen["chosenAt"]
+    finally:
+        page.close()
 
 
 def test_rows_stored_since_the_last_write_are_not_called_up_to_date(open_panel):
