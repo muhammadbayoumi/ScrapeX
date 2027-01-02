@@ -311,6 +311,11 @@ class RobotsUnreachable(CrawlBlocked):
     out after it and no guard needs a new clause.
     """
 
+    def __init__(self, reason: str, brief: str | None = None):
+        super().__init__(reason)
+        #: The row's short form, which `stopped_brief` reads (#1772).
+        self.brief = brief
+
 
 class HostRefused(CrawlBlocked):
     """A request was about to go to a host ScrapeX never contacts (`config.REFUSED_HOSTS`).
@@ -333,6 +338,16 @@ def refuse_listed_host(request: httpx.Request) -> None:
     entry = refused_host(request.url.raw_host.decode("ascii"))
     if entry is not None:
         raise HostRefused(refusal(entry))
+
+
+def stopped_brief(blocked: CrawlBlocked) -> str:
+    """What the panel's row says stopped a site's run: the engine's own short form (#1772).
+
+    `stopped_because` is the log's sentence, and the breaker's is three clauses and a URL.
+    The row, the notice and the notification show this instead, so no surface shortens the
+    engine's words by itself. A stop with no short form says its whole sentence.
+    """
+    return getattr(blocked, "brief", None) or stopped_because(blocked)
 
 
 def stopped_because(blocked: CrawlBlocked) -> str:
@@ -615,7 +630,7 @@ class HttpFetcher:
         #: host -> why its robots.txt could not be reached (ES-2). Cached for the
         #: refusal's reason: every later request of that host re-raises without a
         #: second robots.txt fetch, and without a page fetch either.
-        self._robots_unreachable: dict[str, str] = {}
+        self._robots_unreachable: dict[str, tuple[str, str]] = {}
         #: One robots.txt read per host, however many workers share this
         #: fetcher (#1572). Unlocked, every worker whose first request left
         #: before the first answer arrived fetched the file itself: 6 workers,
@@ -892,7 +907,7 @@ class HttpFetcher:
         from urllib.parse import urlsplit
         from urllib.robotparser import RobotFileParser
 
-        from ..robots import unreachable_reason
+        from ..robots import unreachable_brief, unreachable_reason
 
         host = urlsplit(url).netloc
         if host in self._robots:
@@ -900,7 +915,7 @@ class HttpFetcher:
         if host in self._robots_refused:
             raise ValueError(str(self._robots_refused[host]))
         if host in self._robots_unreachable:
-            raise RobotsUnreachable(self._robots_unreachable[host])
+            raise RobotsUnreachable(*self._robots_unreachable[host])
         read = self.read_robots(url)
         if read.unreachable:
             # A SERVER OR NETWORK FAILURE IS COMPLETE DISALLOW (ES-2, the owner's
@@ -912,8 +927,9 @@ class HttpFetcher:
             # line: the pause carries this reason into the log, and two lines for
             # one fact disagree in time.
             reason = unreachable_reason(host, read.unreadable)
-            self._robots_unreachable[host] = reason
-            raise RobotsUnreachable(reason)
+            brief = unreachable_brief(read.unreadable)
+            self._robots_unreachable[host] = (reason, brief)
+            raise RobotsUnreachable(reason, brief)
         parser = None
         if read.text is not None:
             parser = RobotFileParser()
@@ -1282,10 +1298,12 @@ class HttpFetcher:
 
     def _trip_breaker_if_needed(self, url: str, status: int) -> None:
         if self._consecutive_refusals >= self.BLOCK_LIMIT:
-            raise CrawlBlocked(
+            blocked = CrawlBlocked(
                 f"{self._consecutive_refusals} refusals in a row (last: HTTP {status} "
                 f"on {url}). Stopping rather than pressing a site that has said no — "
                 "slow the crawl down or spread it over more runs, and retry later.")
+            blocked.brief = f"{self._consecutive_refusals} refusals in a row, last HTTP {status}"
+            raise blocked
 
     @staticmethod
     def _retry_after_s(response: httpx.Response) -> float | None:

@@ -127,8 +127,8 @@ class RobotsReport:
             # goes on. This one's crawl does not, and the subtitle is where he reads
             # it before choosing anything.
             return (f"{self.host}: robots.txt could not be reached "
-                    f"({self.unreadable}) — a crawl of this site pauses here; press "
-                    "Resume once robots.txt answers again (RFC 9309)")
+                    f"({self.unreadable}) — a crawl of this site stops here; it "
+                    "can go on once robots.txt answers again (RFC 9309)")
         if self.unreadable:
             return f"{self.host}: robots.txt could not be read ({self.unreadable})"
         if not self.found:
@@ -171,11 +171,26 @@ def is_unreachable(outcome: int | BaseException) -> bool:
 
 
 def unreachable_reason(host: str, why: str) -> str:
-    """The sentence the pause carries into the job log and onto the panel."""
+    """The sentence the stop carries into the job log and onto the robots look.
+
+    TRUE OF EVERY RUNNER, so it names no button: a directory's crawl pauses and has
+    Resume, a price crawl ends `stopped_by_site` and has Continue (#1772).
+    """
     return (f"{host}: robots.txt could not be reached ({why}). RFC 9309 §2.3.1.4 "
-            "says a crawler must then treat the whole site as disallowed, so this "
-            "site's run is paused and none of its pages is fetched; press Resume "
-            "once robots.txt answers again")
+            "says a crawler must then treat the whole site as disallowed, so its "
+            "crawl stops here and none of its pages is fetched. It can go on once "
+            "robots.txt answers again")
+
+
+def unreachable_brief(why: str) -> str:
+    """The same stop in the row's short form, the site being named beside it (#1772).
+
+    A status is the site's answer and is shown. Without one nothing answered, which may be
+    his own connection, so the words do not say the site refused.
+    """
+    if why.startswith("HTTP "):
+        return f"its robots.txt could not be reached ({why})"
+    return "its robots.txt could not be reached (no answer)"
 
 
 def _parse(text: str) -> tuple[RobotFileParser, list[tuple[str, str, str]]]:
