@@ -129,6 +129,11 @@ async function loadTable(path) {
       throw error;
     }
     show("data-blocked", "");
+    // 290 px is wider than a 320 px window shows: a name was cut with the next column out of
+    // sight. The edge still drags, and the cell's title reads the whole name.
+    if (window.innerWidth < 640) {
+      answer.columns.find((column) => column.key === "source").width = 170;
+    }
     sayStages(answer);
   }
   // The first table says what an address's selection left. A refresh says it
@@ -367,14 +372,15 @@ function dressForSources() {
     "CSV and JSON follow the current table view.";
 }
 
-let studiesRead = false;
+let sentences = stageSentences(true);
 
 /** The legend, as far as this load read: an unread study is not called a study. */
-function sayStages({studies_read: read, studies_published: published}) {
-  studiesRead = read;
+function sayStages({studies_read: read, schedules_read: scheduled,
+  studies_published: published}) {
+  sentences = stageSentences(read, scheduled);
   const box = document.querySelector(".source-stages");
   box.querySelector("dl").replaceChildren(
-    ...Object.entries(stageSentences(read)).flatMap(([word, sentence]) => {
+    ...Object.entries(sentences).flatMap(([word, sentence]) => {
       const term = document.createElement("dt");
       term.textContent = word;
       const meaning = document.createElement("dd");
@@ -425,9 +431,11 @@ function sourceCell(key) {
       if (!word) return "";
       const chip = span(word);
       chip.className = `chip ${stageTone(word)}`.trim();
-      chip.title = stageSentences(studiesRead)[word] || "";
-      // THE GLYPH TAKES THE WORD'S COLOUR: --warning-600 on the chip measures 2.75:1 in light.
-      if (word === "Study stopped" || word === "Needs you") {
+      chip.title = sentences[word] || "";
+      // ONE STAGE ASKS HIM TO ACT, so one wears the warning: its glyph amber and its word in
+      // the text's colour, on --surface, where tokens.css says --warning-600 reaches 3:1.
+      if (word === "Needs you") {
+        chip.classList.add("needs-him");
         chip.prepend(window.ScrapeXUI.iconNode("material-warning", "sm"));
       }
       return chip;
@@ -439,8 +447,12 @@ function sourceCell(key) {
       const box = span("");
       box.className = "source-studies";
       issues.forEach((issue) => {
+        if (!/^https:\/\/github\.com\//.test(issue.url)) {
+          box.append(span(`#${issue.number}`));
+          return;
+        }
         const link = document.createElement("a");
-        link.href = /^https:\/\/github\.com\//.test(issue.url) ? issue.url : "";
+        link.href = issue.url;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
         link.textContent = `#${issue.number}`;
@@ -535,7 +547,7 @@ async function start() {
   window.ScrapeXGridHost = Object.freeze({base, loadTable, connect, ...(SOURCES_TABLE
     ? {formatterFor: sourceCell, columnsFixed: true, features: {select: false, rows: false},
        totalLabel: "Total sources",
-       pinned: {source: "left"}} : {})});
+       partsIn: "source", pinned: {source: "left"}} : {})});
   const script = document.createElement("script");
   script.addEventListener("error", () => {
     show("data-blocked", "The table's script did not load. Reload the page; if it "

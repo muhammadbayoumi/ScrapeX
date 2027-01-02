@@ -1360,7 +1360,9 @@ export class DataGrid {
       observeElementRect,
       observeElementOffset,
       scrollToFn: elementScroll,
-      measureElement,
+      // A wrapped row is measured alone, and up to a whole pixel for the same reason.
+      measureElement: (element, entry, instance) =>
+        Math.ceil(element.getBoundingClientRect().height) || measureElement(element, entry, instance),
       indexAttribute: "data-index",
       onChange: () => this._renderBody(),
     };

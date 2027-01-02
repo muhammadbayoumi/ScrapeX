@@ -21,7 +21,9 @@ _LEGAL_WORDS = {
     "establishment", "شركة", "مؤسسة", "المحدودة",
 }
 #: A country's registries, whichever country: `gov.sa`, `edu.sa`, `gov.om`, `com.tr` (#1901).
-_GENERIC_SECOND_LABELS = frozenset({"ac", "co", "com", "edu", "go", "gov", "mil", "net", "or", "org", "sch"})
+#: And the same word in Spanish, French and Estonian: `gob.ar`, `gouv.fr`, `riik.ee` (#1956).
+_GENERIC_SECOND_LABELS = frozenset({"ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "govt",
+                                    "gub", "mil", "net", "or", "org", "riik", "sch"})
 #: Platforms that give each customer a subdomain: two shops here are two organisations.
 _SHARED_PLATFORMS = frozenset({"github.io", "myshopify.com", "salla.sa", "zid.store"})
 

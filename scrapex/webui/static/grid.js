@@ -83,6 +83,9 @@
   const hostFormatter = typeof HOST.formatterFor === "function" ? HOST.formatterFor : null;
   const columnsFixed = HOST.columnsFixed === true;
   const hostFeatures = HOST.features || {};
+  // The column its rows hold their parts under. The host's, not the payload's: the engine's
+  // own payload already has a `tree`, and it means how that table was folded.
+  const partsIn = typeof HOST.partsIn === "string" ? HOST.partsIn : "";
   const totalLabel = typeof HOST.totalLabel === "string" ? HOST.totalLabel : "Total Rows";
   const text = (v) => (v === null || v === undefined) ? "" : String(v);
   // One numeric convention across the workspace: comma for thousands and dot
@@ -241,10 +244,10 @@
    * settles it, because a numeric sorter would send every word to the same
    * place (NaN) and lose their order entirely.
    */
-  // A PAYLOAD'S OWN TREE HOLDS ROWS INSIDE ROWS, and what a column can filter on or sort by
+  // A HOST'S TREE HOLDS ROWS INSIDE ROWS, and what a column can filter on or sort by
   // is all of them: a failure on a table was offered by no filter while it read the top only.
   function everyRow() {
-    if (!payload.tree) return payload.rows;
+    if (!partsIn) return payload.rows;
     return payload.rows.flatMap((row) => [row, ...(row._children || [])]);
   }
 
@@ -1841,13 +1844,13 @@
       }
     }
 
-    // THE PAYLOAD'S OWN TREE (#1956): its parents are real rows that hold their parts, not
+    // THE HOST'S OWN TREE (#1956): its parents are real rows that hold their parts, not
     // a bucket nest() made, and they stay open, as WrapperRow.tsx lists a wrapper's tables.
-    if (payload.tree) {
+    if (partsIn) {
       options.dataTree = true;
       options.dataTreeChildField = "_children";
       options.dataTreeChildIndent = 14;
-      options.dataTreeElementColumn = payload.tree;
+      options.dataTreeElementColumn = partsIn;
       options.dataTreeAlwaysOpen = true;
     }
 

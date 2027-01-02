@@ -19,22 +19,33 @@ export const SOURCE_TABLE_KEY = "source-table";
 export const STUDIES_LIST =
   `https://raw.githubusercontent.com/${PUBLIC_REPO}/main/ScrapeX/json/studies.json`;
 
+const LABELLED = "source-study";
+//: A clock a day behind the workflow's is a clock; a list dated past that is a wrong list, and
+//: it would never read as old.
+const CLOCK_SKEW_MS = 86_400_000;
+
 /** The published studies, or the reason the page says in their place. The list is whole or
  *  refused: part of one would call every study it missed "Under study". */
-export function studiesFrom(status, body) {
-  const not = (why) => ({studies: null, published: "", why});
+export function studiesFrom(status, body, now = Date.now()) {
+  const not = (why) => ({studies: null, published: "", unlabelled: [], why});
   if (!status) return not("GitHub did not answer");
   if (status === 404) return not("no list of studies is published yet");
   if (status !== 200) return not(`GitHub refused the read (HTTP ${status})`);
   // AN EMPTY LIST IS REFUSED TOO: it would call every source "Under study". So is one that
   // does not say when it was written, because the page could not say how old it is.
   const studies = body?.studies;
-  if (!Array.isArray(studies) || !studies.length || Number.isNaN(Date.parse(body.published_at))
+  const written = typeof body?.published_at === "string" ? Date.parse(body.published_at) : NaN;
+  const unlabelled = body?.unlabelled ?? [];
+  if (!Array.isArray(studies) || !studies.length || !(written <= now + CLOCK_SKEW_MS)
+      || !Array.isArray(unlabelled) || !unlabelled.every(Number.isInteger)
+      // GitHub's own answer gives a label as an object: read as a word, every state is lost.
       || !studies.every((one) => Number.isInteger(one?.number)
-        && typeof one.title === "string" && Array.isArray(one.labels))) {
+        && typeof one.title === "string" && Array.isArray(one.labels)
+        && one.labels.every((name) => typeof name === "string")
+        && one.labels.includes(LABELLED))) {
     return not("the published list could not be read");
   }
-  return {studies, published: String(body.published_at), why: ""};
+  return {studies, published: body.published_at, unlabelled, why: ""};
 }
 
 export const SOURCE_TABLE_COLUMNS = Object.freeze([
@@ -44,17 +55,17 @@ export const SOURCE_TABLE_COLUMNS = Object.freeze([
   {key: "tables", label: "Tables", width: 140},
   {key: "study", label: "Study", width: 140},
   {key: "observations", label: "Stored", width: 150, sort_by: "stored_rank"},
-  {key: "last_crawl", label: "Last crawl", width: 280},
-  {key: "last_error", label: "Last error", width: 320},
+  {key: "last_crawl", label: "Last crawl", width: 280, sort_by: "last_crawl_rank"},
+  {key: "last_error", label: "Last error", width: 320, sort_by: "last_error_rank"},
   {key: "scheduled", label: "Scheduled runs", width: 210},
   {key: "study_says", label: "Study says", width: 460},
-  {key: "last_success", label: "Last success", width: 240},
+  {key: "last_success", label: "Last success", width: 240, sort_by: "last_success_rank"},
   {key: "name", label: "Name", width: 280},
   {key: "name_ar", label: "Arabic name", width: 220},
   {key: "address", label: "Address", width: 320},
   {key: "country", label: "Country", width: 160},
   {key: "connector", label: "Connector", width: 220},
-  {key: "products", label: "Products", width: 170},
+  {key: "products", label: "Products", width: 170, sort_by: "products_rank"},
   {key: "currency", label: "Currency", width: 170},
   //: NOT "tax": grid.js draws that key from a price row's own verdict.
   {key: "tax_proved", label: "Tax", width: 270},
@@ -75,9 +86,13 @@ const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Satur
 //: What "Not built" can say when no study was read: that the source was studied is not known.
 const NOT_BUILT_UNREAD = "No collector exists yet. Whether it was studied was not read.";
 
-/** What each stage means, for the legend and the badge. Read studies change one of them. */
-export function stageSentences(studiesRead) {
-  return studiesRead ? STAGE_SENTENCES : {...STAGE_SENTENCES, "Not built": NOT_BUILT_UNREAD};
+//: And what "Built" can say when no schedule was read.
+const BUILT_UNREAD = "A collector exists. Whether a schedule runs it was not read.";
+
+/** What each stage means, for the legend and the badge, as far as this load read. */
+export function stageSentences(studiesRead, schedulesRead = true) {
+  return {...STAGE_SENTENCES, ...(studiesRead ? {} : {"Not built": NOT_BUILT_UNREAD}),
+    ...(schedulesRead ? {} : {Built: BUILT_UNREAD})};
 }
 
 //: IN THE ORDER THE LIST OPENS IN. THE TWO THAT MOVE COME FIRST, here and on a row: nothing
@@ -86,12 +101,12 @@ export function stageSentences(studiesRead) {
 export const STAGE_SENTENCES = Object.freeze({
   "Needs you": "Its study or its build has a question only you can answer, built or not.",
   "In build": "A session is building it, or more of it, as marked on its study.",
-  Active: "A collector exists and a stored schedule runs it.",
+  Active: "A collector exists and a stored schedule runs it, or some of its tables.",
   Built: "A collector exists and no schedule runs it.",
   "Partly built": "Some of its tables are built and some are not.",
   "Not built": "Studied. No collector exists yet and nobody is marked as building it.",
   "Study stopped": "A study was filed and could not read the site.",
-  "Under study": "On the list. No study of it is filed yet.",
+  "Under study": "On the list. No published study names it.",
 });
 const STAGE_ORDER = Object.keys(STAGE_SENTENCES);
 
@@ -120,20 +135,28 @@ function parsedStudies(studies) {
     const title = study.title;
     const match = STUDY_TITLE.exec(title);
     const labels = new Set(study.labels);
-    const planned = study.labels.map((name) => /^tables-(\d+)$/.exec(name)).find(Boolean);
+    const planned = study.labels.find((name) => name.startsWith("tables-"));
     return {
       issue: {number: study.number, url: String(study.url || "")}, host: match ? match[1] : "",
       says: title.replace(/^STUDY(?: \([a-z]+\))?: /, ""),
       stopped: labels.has("study-stopped"), building: labels.has("building"),
-      needs: labels.has("needs-him"), tables: planned ? Number(planned[1]) : 0,
+      needs: labels.has("needs-him"), 
+      // A count that is not one is NaN, which no table agrees with, so it is reported.
+      tables: planned ? Number(/^tables-([1-9]\d?)$/.exec(planned)?.[1] ?? NaN) : 0,
     };
   });
 }
 
-function studyOf(domain, studies) {
+/** A STUDY SPEAKS FOR THE HOST IT NAMES, and for what is under it. One domain can hold two
+ *  sites: #1916 studied sanad.mun.rak.ae, and supply.rak.ae read "In build" on its label. */
+function speaksFor(study, part) {
+  const host = domainOf(part.base_url);
+  return Boolean(study.host) && (host === study.host || host.endsWith("." + study.host));
+}
+
+function studyOf(parts, studies) {
   // THE STUDY THAT SAYS WHAT THE STAGE SAYS COMES FIRST: the first link is the one to open.
-  const mine = studies.filter((one) => one.host
-    && (one.host === domain || one.host.endsWith("." + domain)))
+  const mine = studies.filter((one) => parts.some((part) => speaksFor(one, part)))
     .sort((a, b) => b.needs - a.needs || b.building - a.building);
   if (!mine.length) return null;
   return {
@@ -163,8 +186,18 @@ function sourceStage(tables, partly, study) {
   if (study?.needs) return "Needs you";
   if (study?.building) return "In build";
   if (partly) return "Partly built";
-  const stages = new Set(tables.map((one) => one.stage));
-  return stages.size > 1 && stages.has("Active") ? "Built" : tables[0].stage;
+  // FURTHEST ALONG: one scheduled table makes its source active, and Scheduled runs counts them.
+  return tables.reduce((best, one) => (one.stage_rank < best.stage_rank ? one : best)).stage;
+}
+
+/** A source's own Scheduled cell: its tables' one answer, or how many of them run. */
+function schedulesOf(tables) {
+  const said = new Set(tables.map((one) => one.scheduled));
+  if (said.size === 1) return tables[0].scheduled;
+  const running = tables.filter((one) => one.runs).length;
+  if (running) return `${running} of ${tables.length} tables`;
+  const off = [...said].find((word) => word.endsWith(" · Off"));
+  return off || [...said].find(Boolean) || "";
 }
 
 export function stageTone(stage) {
@@ -209,18 +242,29 @@ function emptyFacts() {
   return {url: "", address: "", name: "", name_ar: "", tables: "", study: "", study_issues: [],
     study_says: "", observations: null, stored_unit: "", stored_rank: null, table_url: "",
     last_crawl: "", last_crawl_word: "", last_error: "", last_success: "", crawl_unknown: false,
+    last_crawl_rank: null, last_error_rank: null, last_success_rank: null, products_rank: null,
+    runs: false,
     scheduled: "", country: "", connector: "", products: null, currency: "",
     tax_proved: "", robots: "", pace: "", key: ""};
 }
 
-function cells(row, source, stage, sched) {
+//: What a source sorts by is the most any of its tables has: a failure on a table was sorted
+//: as a blank, because its source's own cell is empty.
+const RANKS = ["stored_rank", "last_crawl_rank", "last_error_rank", "last_success_rank",
+  "products_rank"];
+const momentOf = (value) => Date.parse(value) || null;
+
+function cells(row, source, stage, sched, schedulesRead) {
   // A directory or a tender source has a job of its own; a price source shares its jobs.
   const job = row.last_job || row.last_run || null;
   const unsettled = job && job.status !== "completed";
   const built = Boolean(row.implemented);
   const rates = row.family === RATES_FAMILY;
   const stored = built ? Number((rates ? row.rates : row.observations) || 0) : null;
-  const label = !built || row.kind ? "" : scheduleLabel(sched);
+  // NOT READ IS NOT "NOT SCHEDULED": three sources that run every day said they never do.
+  const label = !built || row.kind || !schedulesRead ? "" : scheduleLabel(sched);
+  const lastCrawl = job?.finished_at || row.last_success?.started_at || "";
+  const products = built && !row.kind && !rates ? Number(row.products || 0) : null;
   return {
     ...emptyFacts(), source, url: row.base_url, address: row.base_url,
     name: row.source_name === domainOf(row.base_url) || row.source_name === row.domain
@@ -232,15 +276,18 @@ function cells(row, source, stage, sched) {
     stored_unit: row.kind === "tender" ? "tenders" : row.kind ? "rows" : rates ? "rates" : "prices",
     // NO LINK UNTIL A PAGE CAN SHOW IT: the Data page opens no tender and no rate (app.js).
     table_url: stored && row.kind !== "tender" && !rates ? tableLink(row.source_key, row.site_key) : "",
-    last_crawl: job?.finished_at || row.last_success?.started_at || "",
+    last_crawl: lastCrawl, last_crawl_rank: momentOf(lastCrawl),
     last_crawl_word: unsettled ? capitalised(statusWords(job.status)) : "",
     last_error: unsettled ? String(job.error_summary || "") : "",
+    last_error_rank: unsettled && job.error_summary ? momentOf(lastCrawl) : null,
     last_success: row.last_success?.started_at || "",
+    last_success_rank: momentOf(row.last_success?.started_at),
+    runs: Boolean(label) && label !== "Not scheduled" && scheduledRunsOn(row, sched),
     scheduled: !label || label === "Not scheduled" || scheduledRunsOn(row, sched)
       ? label : `${label} · Off`,
     country: countries(row.countries),
     connector: connector(row),
-    products: built && !row.kind && !rates ? Number(row.products || 0) : null,
+    products, products_rank: products,
     // A LIST ENTRY MUST NAME A CURRENCY AND A TAX, so an unbuilt source holds placeholders.
     currency: !built ? "" : row.currency_per_row ? "By country" : row.currency || "",
     // THE DATA PAGE'S OWN SENTENCE (scrapex/tax.py): what the source's evidence proves.
@@ -288,44 +335,52 @@ function withStudy(row, study) {
  *  Each table keeps its own number and opens by it; the source's row sums none. A denominator
  *  appears only where a study's label records what he took, or the registry names a part
  *  no collector reads yet. */
-function tableRow(group, schedules, studies, studiesRead) {
+function tableRow(group, schedules, studies, {studiesRead, schedulesRead}) {
   const first = group.parts[0];
   const alone = group.parts.length === 1;
   const title = alone ? domainOf(first.base_url) || group.domain : group.domain;
-  const study = studyOf(group.domain, studies);
-  const stageFor = (part) => stageOf(part, schedules.get(part.source_key), study, studiesRead);
+  const study = studyOf(group.parts, studies);
+  const stageFor = (part) => stageOf(part, schedules.get(part.source_key),
+    studyOf([part], studies), studiesRead);
+  const cellsOf = (part, name, stage) => cells(part, name, stage,
+    schedules.get(part.source_key), schedulesRead);
   const tables = group.parts.flatMap((part) => {
-    const own = cells(part, part.part_name || part.source_name, stageFor(part),
-      schedules.get(part.source_key));
+    const own = cellsOf(part, part.part_name || part.source_name, stageFor(part));
     return [own, ...coverageRows(part, own)];
   });
   const built = tables.filter((one) => one.observations !== null).length;
-  const planned = study?.tables || (tables.length > 1 && built < tables.length ? tables.length : 0);
+  // A COUNT THE LIST ALREADY PASSES IS WRONG, so the list's own count stands and it is said.
+  const miscounted = Boolean(study) && study.tables !== 0 && !(study.tables >= tables.length);
+  const planned = (!miscounted && study?.tables) || (tables.length > 1 && built < tables.length ? tables.length : 0);
   const count = planned ? `${built} of ${planned}` : built ? String(built) : "";
   const partly = planned ? built > 0 && built < planned : false;
   const stage = sourceStage(tables, partly, study);
   if (tables.length === 1) {
-    return withStudy({...cells(first, title, stage, schedules.get(first.source_key)),
-      tables: count}, study);
+    return withStudy({...cellsOf(first, title, stage), tables: count, miscounted}, study);
   }
-  const facts = alone ? cells(first, title, stage, schedules.get(first.source_key)) : {};
+  const facts = alone ? cellsOf(first, title, stage) : {};
+  // ONLY AN ADDRESS THE REGISTRY HOLDS IS A LINK: https:// before a domain was a guess. Where
+  // its parts have different ones, each part carries its own.
+  const bare = (part) => String(part.base_url || "").replace(/\/$/, "");
+  const shared = group.parts.every((part) => bare(part) === bare(first));
   return withStudy({
     ...emptyFacts(), ...facts,
-    source: title, url: alone ? first.base_url : `https://${group.domain}`,
-    address: alone ? first.base_url : "",
+    source: title, url: shared ? first.base_url : "", address: shared ? first.base_url : "",
     name: group.name || "", name_ar: group.name_ar || "",
     category: everyCategory(tables), stage, stage_rank: rankOf(stage), tables: count,
     observations: null, stored_unit: "", table_url: "", last_crawl: "", last_crawl_word: "",
     last_error: "", last_success: "", products: null,
-    stored_rank: Math.max(0, ...tables.map((one) => one.stored_rank || 0)),
+    ...Object.fromEntries(RANKS.map((rank) =>
+      [rank, Math.max(0, ...tables.map((one) => one[rank] || 0)) || null])),
+    scheduled: schedulesOf(tables), miscounted,
     key: alone ? first.source_key : "",
-    _children: tables.map((one) => ({...one, url: ""})),
+    _children: tables.map((one) => (shared ? {...one, url: ""} : one)),
   }, study);
 }
 
 /** The table, in the shape grid.js reads. A list that is not one fails here, by name. */
 export function sourceTable(sources,
-  {schedules = null, studies = null, published = "", why = ""} = {}) {
+  {schedules = null, studies = null, published = "", unlabelled = [], why = ""} = {}) {
   if (!Array.isArray(sources) || !sources.every((row) => row && typeof row === "object"
       && typeof row.source_key === "string")) {
     throw new Error("The engine's answer is not a list of sources.");
@@ -338,13 +393,14 @@ export function sourceTable(sources,
   const bySource = new Map((schedules || []).map((one) => [one.source_key, one]));
   const studied = parsedStudies(studies || []);
   const groups = sourceGroups(sources);
-  const rows = groups.map((group) => tableRow(group, bySource, studied, studies !== null));
+  const rows = groups.map((group) => tableRow(group, bySource, studied,
+    {studiesRead: studies !== null, schedulesRead: schedules !== null}));
   rows.sort((a, b) => a.stage_rank - b.stage_rank || a.source.localeCompare(b.source));
-  const domains = groups.map((group) => group.domain);
-  const unmatched = studied.filter((one) => !one.host || !domains.some((domain) =>
-    one.host === domain || one.host.endsWith("." + domain))).map((one) => one.issue.number);
+  const unmatched = studied.filter((one) => !sources.some((part) => speaksFor(one, part)))
+    .map((one) => one.issue.number);
+  const miscounted = rows.filter((row) => row.miscounted).map((row) => row.source);
   return {columns: SOURCE_TABLE_COLUMNS.map((column) => ({...column})), rows,
-    tree: "source", total: rows.length, returned: rows.length, unmatched,
+    total: rows.length, returned: rows.length, unmatched, unlabelled, miscounted,
     schedules_read: schedules !== null, studies_read: studies !== null,
     studies_published: published, why_no_studies: why};
 }
@@ -373,12 +429,22 @@ export function sourceTableSummary(table, {now = Date.now(), day = String} = {})
     notes.push(`Study and build state is from ${day(table.studies_published)} `
       + "and may have changed since.");
   }
-  if (table.schedules_read === false) notes.push("Schedules not read, so nothing reads as active.");
-  const lost = table.unmatched || [];
+  if (table.schedules_read === false) notes.push("Schedules not read, so no source reads as active.");
+  const some = (names) => names.slice(0, 3).join(", ")
+    + (names.length > 3 ? ` and ${names.length - 3} more` : "");
+  const numbered = (issues) => some(issues.map((issue) => `#${issue}`));
+  const lost = table.unmatched || [], bare = table.unlabelled || [], odd = table.miscounted || [];
   if (lost.length) {
     notes.push(`${lost.length} ${lost.length === 1 ? "study names" : "studies name"} no source `
-      + `on this list: ${lost.slice(0, 3).map((issue) => `#${issue}`).join(", ")}`
-      + `${lost.length > 3 ? ` and ${lost.length - 3} more` : ""}.`);
+      + `on this list: ${numbered(lost)}.`);
+  }
+  if (bare.length) {
+    notes.push(`${bare.length} ${bare.length === 1 ? "study has" : "studies have"} no label yet `
+      + `and ${bare.length === 1 ? "is" : "are"} not shown: ${numbered(bare)}.`);
+  }
+  if (odd.length) {
+    notes.push(`The table count on the study of ${some(odd)} does not fit what is listed, `
+      + "so it is not used.");
   }
   return [line, ...notes].join(" ");
 }
