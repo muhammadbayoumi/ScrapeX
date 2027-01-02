@@ -103,10 +103,6 @@ export async function writeDieselLink(link, storage = chrome.storage.local) {
   await storage.set({[DS_LINK_KEY]: link});
 }
 
-export async function writeDieselCheck(link, storage = chrome.storage.local) {
-  await storage.set({[DS_CHECK_KEY]: link});
-}
-
 /**
  * Write the engine's whole tab: the header and the rows in DS_PIECE pieces from row 1 down,
  * then the rows past the new end taken away, last, so the published tab is never empty.
@@ -186,16 +182,6 @@ export async function saveDieselLink(text, stored, {fetchImpl = fetch,
   const judged = judgeDieselLink(await readPublished(url, {fetchImpl}), stored);
   if (DS_REFUSED.has(judged.result)) return {refused: judged};
   return {link: {url, sheetId: stored.id, savedAt: at, checkedAt: at, ...judged}};
-}
-
-/** The saved link checked again after a write run: a check to keep with writeDieselCheck. */
-export async function checkDieselLink(stored, {fetchImpl = fetch,
-                                               now = () => new Date().toISOString()} = {}) {
-  if (stored.shown === null || !stored.id || !stored.link || !stored.link.url) return null;
-  const at = now();
-  const judged = judgeDieselLink(await readPublished(stored.link.url, {fetchImpl}), stored);
-  return {url: stored.link.url, sheetId: stored.id, savedAt: stored.link.savedAt,
-          checkedAt: at, ...judged};
 }
 
 export function dieselLinkNeedsAttention(stored) {

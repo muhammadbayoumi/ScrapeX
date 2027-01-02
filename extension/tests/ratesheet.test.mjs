@@ -6,11 +6,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  addInLink, ALARM, checkSavedLink, isLocked, judgeLink, linkNeedsAttention,
+  addInLink, ALARM, isLocked, judgeLink, linkNeedsAttention,
   linkText, LOCK_MINUTES, NO_LINK, outcomeOf, parsePublishLink, readEnginePage, readPublished,
   LINK_KEY, readStored, refusalText, saveLink, sheetNote, sheetStatus, STORE_KEY, updateSheet,
-  CHECK_KEY, readPublishedCells, withLink, writeCheck, writeLink, writeStored,
+  CHECK_KEY, readPublishedCells, withLink, writeLink, writeStored,
 } from "../ratesheet.js";
+import { EXCEL_KEYS } from "../excelline.js";
+import { excelLook } from "../exceltell.js";
 import { appendRows, sheetHash, SheetsError } from "../sheets.js";
 import { listen, runAutomatic } from "../ratealarm.js";
 
@@ -523,12 +525,16 @@ test("a failure's record keeps Google's status, its word and the kind", () => {
 
 function memoryStorage(initial = {}) {
   const held = structuredClone(initial);
-  return {held, get: async (key) => (key in held ? {[key]: held[key]} : {}),
+  return {held, get: async (key) => {
+            if (Array.isArray(key)) return Object.fromEntries(key.map(k => [k, held[k]]));
+            return key in held ? {[key]: held[key]} : {};
+          },
           set: async (patch) => { Object.assign(held, structuredClone(patch)); }};
 }
 
 function chromeIdentity(token) {
   return {
+    alarms: {get() {}, create() {}, clear() {}},
     identity: {getAuthToken(options, done) {
       assert.equal(options.interactive, false, "the hourly check never opens a sign-in");
       done(token, token ? ["https://www.googleapis.com/auth/userinfo.email",
@@ -571,11 +577,24 @@ test("the hourly check writes like Update now and records that it went well", as
   const first = await write(google, rows);
   rows.push([2, row("2026-12-17", "0.3102")]);
   const storage = memoryStorage({[STORE_KEY]: {...first.record, auto: true}});
-  const answer = await runAutomatic({
+  google.publishTab(LINK, first.record.id, H);
+  storage.held[LINK_KEY] = {url: LINK, sheetId: first.record.id, savedAt: "s"};
+  const run = () => runAutomatic({
     storage, ...chromeIdentity("tok"), fetchImpl: automaticFetch(google, rows),
     backend: async () => "http://engine", now: () => "2026-12-18T07:00:00.000Z",
   });
-  assert.equal(answer, "written");
+  assert.equal(await run(), "written");
+  assert.equal(storage.held[CHECK_KEY].result, "behind");
+  assert.equal(storage.held[EXCEL_KEYS.rates].looks, 1);
+  google.publishTab(LINK, first.record.id, H);
+  assert.equal(await run(), "written", "the hourly run with no new rows");
+  assert.equal(storage.held[CHECK_KEY].result, "pass");
+  assert.equal(storage.held[EXCEL_KEYS.rates].wake, false);
+  // An hourly run looks again even where the alarm has nothing left to do.
+  Object.assign(storage.held[EXCEL_KEYS.rates], {stage: "done", fault: null});
+  google.published.set(LINK, google.published.get(LINK).split("\n").slice(0, 2).join("\n"));
+  await run();
+  assert.equal(storage.held[EXCEL_KEYS.rates].stage, "sheet");
   const kept = storage.held[STORE_KEY];
   assert.deepEqual(kept.outcome, {at: "2026-12-18T07:00:00.000Z", ok: true, automatic: true});
   assert.equal(kept.lastId, 2);
@@ -780,8 +799,9 @@ test("a link to the latest tab is refused once the history outgrows it", async (
   google.publishTab(LATEST_LINK, first.record.id, L);
   const refused = await saveLink(LATEST_LINK, second.record, {fetchImpl: google.fetch});
   assert.deepEqual(refused, {refused: {result: "rows", rows: 2, expected: 4}});
-  const checked = await checkSavedLink({...second.record, link: saved.record.link},
-                                       {fetchImpl: google.fetch});
+  const storage = memoryStorage({[STORE_KEY]: second.record, [LINK_KEY]: saved.record.link});
+  await excelLook("rates", {storage, ...chromeIdentity("tok"), fetchImpl: google.fetch});
+  const checked = await readStored(storage);
   assert.equal(checked.link.result, "rows");
   assert.equal(checked.link.rows, 2);
   assert.equal(checked.link.expected, 4);
@@ -862,25 +882,25 @@ test("the link stays neutral until Google republishes, then passes", async () =>
   const saved = (await saveLink(LINK, first.record, {fetchImpl: google.fetch})).record;
   rows.push([2, row("2026-12-17", "0.3102")]);
   const second = await write(google, rows, saved);
-  const check = (stored) => checkSavedLink(stored, {fetchImpl: google.fetch});
-  const same = await check(second.record);
+  const storage = memoryStorage({[STORE_KEY]: second.record, [LINK_KEY]: saved.link});
+  const check = () => excelLook("rates", {storage, ...chromeIdentity("tok"), fetchImpl: google.fetch});
+  await check();
+  const same = await readStored(storage);
   assert.equal(same.link.result, "behind");
   assert.equal(linkNeedsAttention(same), false);
   google.publishTab(LINK, first.record.id, H);
-  const caught = await check(same);
+  await check();
+  const caught = await readStored(storage);
   assert.equal(caught.link.result, "pass");
   const before = google.calls.length;
-  assert.equal(await check(first.record), first.record);
+  delete storage.held[LINK_KEY];
+  assert.equal(await check(), "no-link");
   assert.equal(google.calls.length, before);
 });
 
-test("an unfinished write hides a bad check only once the lock is released", async () => {
+test("an unfinished write hides a bad check only once the lock is released", () => {
   const when = (iso) => iso;
   const stored = {id: "s1", shown: null, link: {url: LINK, checkedAt: "c", result: "late"}};
-  let reads = 0;
-  const fetchImpl = async () => { reads++; return reply(404, {}); };
-  assert.equal(await checkSavedLink(stored, {fetchImpl}), stored);
-  assert.equal(reads, 0);
   assert.equal(linkNeedsAttention(stored), false);
   assert.equal(linkText(stored, {when}),
                "The last write did not finish, so the link was not checked.");
@@ -954,6 +974,7 @@ test("the hourly check reads the saved link when a failure precedes the write", 
                                    now: () => "2026-12-18T09:00:00.000Z"}), "failed");
   const kept = storage.held[STORE_KEY];
   assert.equal(kept.outcome.kind, "engine-down");
+  assert.equal(storage.held[EXCEL_KEYS.rates].looks, 1);
   assert.deepEqual((await readStored(storage)).link, {url: LINK, sheetId: first.record.id,
                                                       savedAt: SAVED_AT,
                                             checkedAt: "2026-12-18T09:00:00.000Z",
@@ -1005,19 +1026,18 @@ test("a check that ends after a newer Save never shows, whatever it read", async
   // A check of that save begins; he saves again (the same link) and Google now answers.
   const stale = {...first, checkedAt: "t3", result: "status", status: 404};
   await writeLink({...first, savedAt: "t2", checkedAt: "t2"}, storage);
-  await writeCheck(stale, storage);
+  await storage.set({[CHECK_KEY]: stale});
   assert.equal((await readStored(storage)).link.result, "pass", "the stale 404 is not shown");
   assert.equal(storage.held[LINK_KEY].savedAt, "t2", "and Save's key is untouched");
   // A check of the current save shows, and an older one than Save's own does not.
-  await writeCheck({...first, savedAt: "t2", checkedAt: "t4", result: "late"}, storage);
+  await storage.set({[CHECK_KEY]: {...first, savedAt: "t2", checkedAt: "t4", result: "late"}});
   assert.equal((await readStored(storage)).link.result, "late");
-  await writeCheck({...first, savedAt: "t2", checkedAt: "t1", result: "status"}, storage);
+  await storage.set({[CHECK_KEY]: {...first, savedAt: "t2", checkedAt: "t1", result: "status"}});
   assert.equal((await readStored(storage)).link.result, "pass");
   // A check of another link or another sheet never shows.
-  await writeCheck({...first, url: "old", savedAt: "t2", checkedAt: "t5", result: "late"}, storage);
+  await storage.set({[CHECK_KEY]: {...first, url: "old", savedAt: "t2", checkedAt: "t5", result: "late"}});
   assert.equal((await readStored(storage)).link.url, "same");
-  await writeCheck({...first, sheetId: "s0", savedAt: "t2", checkedAt: "t5", result: "late"},
-                   storage);
+  await storage.set({[CHECK_KEY]: {...first, sheetId: "s0", savedAt: "t2", checkedAt: "t5", result: "late"}});
   assert.equal((await readStored(storage)).link.result, "pass");
   assert.ok(CHECK_KEY !== LINK_KEY);
 });

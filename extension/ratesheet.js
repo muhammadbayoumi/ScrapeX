@@ -35,8 +35,8 @@ export const PERIOD_MINUTES = 60;
 //: the longest write measured is the first, a piece of 20,000 rows at a time.
 export const LOCK_MINUTES = 15;
 
-const RATE_LIMITED = new Set(["rateLimitExceeded", "userRateLimitExceeded",
-                              "RESOURCE_EXHAUSTED"]);
+export const RATE_LIMITED = new Set(["rateLimitExceeded", "userRateLimitExceeded",
+                                     "RESOURCE_EXHAUSTED"]);
 const SIGN_IN_AGAIN = new Set(["insufficientPermissions", "forbidden", "PERMISSION_DENIED",
                                "authError", "UNAUTHENTICATED"]);
 
@@ -102,11 +102,6 @@ export async function writeStored(record, storage = chrome.storage.local) {
 /** Keep the link the owner saved, with Save's own check: the paste always wins. */
 export async function writeLink(link, storage = chrome.storage.local) {
   await storage.set({[LINK_KEY]: link});
-}
-
-/** Keep a later check of the saved link, under its own key; `withLink` decides if it shows. */
-export async function writeCheck(link, storage = chrome.storage.local) {
-  await storage.set({[CHECK_KEY]: link});
 }
 
 /**
@@ -251,21 +246,6 @@ export async function saveLink(text, stored, {fetchImpl = fetch,
   if (REFUSED.has(judged.result)) return {refused: judged};
   return {record: {...stored,
                    link: {url, sheetId: stored.id, savedAt: at, checkedAt: at, ...judged}}};
-}
-
-/**
- * Without a link or during an unfinished write, return the same record so callers
- * leave the last check alone. Otherwise keep the new check with writeCheck. A newer
- * Save takes precedence over it in withLink.
- */
-export async function checkSavedLink(stored, {fetchImpl = fetch,
-                                              now = () => new Date().toISOString()} = {}) {
-  const url = addInLink(stored);
-  if (!url || stored.shown === null) return stored;
-  const at = now();
-  const judged = judgeLink(await readPublished(url, {fetchImpl}), stored);
-  return {...stored, link: {url, sheetId: stored.id, savedAt: stored.link.savedAt,
-                            checkedAt: at, ...judged}};
 }
 
 /**

@@ -8,6 +8,8 @@ import "./startup-trace.js";
 import "./background.js";
 import { listen } from "./ratealarm.js";
 import { listenDiesel } from "./dieselalarm.js";
+import { listenExcel } from "./exceltell.js";
 
 listen();
 listenDiesel();
+listenExcel();

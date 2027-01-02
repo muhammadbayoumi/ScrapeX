@@ -17037,7 +17037,6 @@ PUBLISHED_TSV = "\r\n".join([
 #: The link lives under its own key, so a write run that saves the record cannot undo a Save,
 #: and a later check of it under another, so a check cannot undo a Save either.
 LINK_STORE_KEY = "exchangeRateSheetLink"
-CHECK_STORE_KEY = "exchangeRateSheetLinkCheck"
 SAVED = {"url": PUBLISHED_LINK, "sheetId": "sheet1", "savedAt": "2026-12-17T06:03:00Z",
          "checkedAt": "2026-12-17T06:03:00Z",
          "result": "pass"}
@@ -17536,49 +17535,63 @@ def test_a_save_during_update_now_stays_in_the_field(open_panel):
     assert _kept(page)["url"] == new
 
 
-def test_update_now_keeps_a_link_behind_when_it_lacks_an_earlier_write(open_panel):
-    """A press checks the history even when the engine has no new rows."""
+@pytest.mark.parametrize("answer, title", [
+    ({"ok": True, "done": "sheet"}, ""),
+    ({"ok": False, "error": "Worker stopped"}, "Worker stopped"),
+    (None, "The background worker did not answer"),
+])
+def test_update_now_asks_the_worker_to_check_the_rates_link(open_panel, answer, title):
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
                       local={**SAVED_LINK, RATE_SHEET_KEY: {**WRITTEN_SHEET, "auto": False}})
     _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
-    # The published copy still lacks the newest key.
-    _google_publishes(page, {"status": 200, "body": "\r\n".join(PUBLISHED_TSV.split("\r\n")[:2])})
+    _google_publishes(page, {"status": 200, "body": PUBLISHED_TSV})
     _open_finance(page)
-    page.click("#fx-sheet-update")
-    page.wait_for_function(
-        f"async () => ((await chrome.storage.local.get('{CHECK_STORE_KEY}'))"
-        f"['{CHECK_STORE_KEY}'] || {{}}).result === 'behind'", timeout=8_000)
-    assert _kept(page) == SAVED, "the check never writes the saved link's key"
-    page.wait_for_function(
-        "() => document.getElementById('fx-sheet-copy-result').textContent"
-        ".endsWith(': Google still shows the previous rows.')", timeout=8_000)
-    assert page.evaluate("() => window.__sx_read_back")
-    assert _kept(page, RATE_SHEET_KEY)["outcome"]["ok"]
-    assert "err" not in page.get_attribute("#fx-sheet-copy-result", "class")
-
-
-def test_update_now_checks_the_link_even_when_the_write_fails(open_panel):
-    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(pending=269),
-                      local=SAVED_LINK)
-    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
-    _google_publishes(page, {"status": 404, "body": "Not Found"})
-    _open_finance(page)
-    # Refuse the key lookup before the first write, while the old fingerprint still holds.
     page.evaluate("""() => {
-      const inner = window.fetch;
-      window.fetch = (url, options) => String(url).includes("COLUMNS")
-        ? Response.json({error: {message: "Unavailable"}}, {status: 503}) : inner(url, options);
+      window.__runtimeMessages = [];
+      window.__answerRuntime = () => new Promise(resolve => { window.__respond = resolve; });
     }""")
     page.click("#fx-sheet-update")
-    page.wait_for_function("() => window.__sx_google_read.length === 1", timeout=8_000)
+    page.wait_for_function("() => Boolean(window.__respond)", timeout=8_000)
+    assert page.evaluate("() => window.__sx_read_back")
+    assert _kept(page, RATE_SHEET_KEY)["outcome"]["ok"]
+    assert page.get_attribute("#fx-sheet-update", "aria-disabled") == "true"
+    page.evaluate("(answer) => window.__respond(answer)", answer)
     page.wait_for_function(
-        f"async () => ((await chrome.storage.local.get('{CHECK_STORE_KEY}'))"
-        f"['{CHECK_STORE_KEY}'] || {{}}).result === 'status'", timeout=8_000)
-    assert page.evaluate("() => window.__sx_google_read[0].credentials") == "omit"
-    page.wait_for_function(
-        "() => document.getElementById('fx-sheet-copy-result').textContent"
-        ".includes('Google answered 404.')", timeout=8_000)
-    assert _kept(page)["url"] == PUBLISHED_LINK, "a failing check keeps the link"
+        "() => !document.getElementById('fx-sheet-update').hasAttribute('aria-disabled')")
+    assert page.evaluate("() => window.__runtimeMessages") == [
+        {"type": "excel-tell", "action": "pressed", "sheet": "rates"}]
+    assert page.evaluate("() => window.__sx_google_read") == []
+    assert _kept(page) == SAVED
+    if title:
+        page.wait_for_function(
+            "(text) => document.getElementById('fx-sheet-state-title').textContent === text",
+            arg=title, timeout=8_000)
+        assert page.get_attribute("#fx-sheet-state", "data-tone") == "error"
+
+
+def test_console_only_changes_chosen_at_when_the_owner_picks_the_workbook(browser):
+    import tabpage_harness
+
+    page = browser.new_page()
+    try:
+        page.add_init_script(tabpage_harness.console_stub(remembered="book") + """
+          window.__book = {fileId: "book", name: "Previous", chosenAt: "earlier"};
+          chrome.storage.local.get = async key => ({[key]: window.__book});
+          chrome.storage.local.set = async patch => { window.__book = patch.scrapexConfigWorkbook; };
+          chrome.storage.session = {
+            set() {}, remove() {}, get: async key => ({[key]: {fileId: "book"}})
+          };
+        """)
+        with tabpage_harness.serve_extension() as base:
+            page.goto(f"{base}/console.html")
+            page.wait_for_function("() => window.__book.name !== 'Previous'")
+            assert page.evaluate("() => window.__book.chosenAt") == "earlier"
+            page.click("#workbook-choose")
+            page.wait_for_function("() => window.__book.chosenAt !== 'earlier'")
+            chosen = page.evaluate("() => window.__book")
+            assert chosen["fileId"] == "book" and chosen["chosenAt"]
+    finally:
+        page.close()
 
 
 def test_rows_stored_since_the_last_write_are_not_called_up_to_date(open_panel):

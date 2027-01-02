@@ -1329,7 +1329,7 @@ function renderBuildPicker(workbook) {
 
 // ---- the flow ---------------------------------------------------------------
 
-async function show(fileId) {
+async function show(fileId, chosenAt) {
   say("workbook-state", "Reading the workbook…");
   $("sheets-card").classList.add("hidden");
   $("editor-card").classList.add("hidden");
@@ -1373,7 +1373,11 @@ async function show(fileId) {
     return;
   }
 
-  await chrome.storage.local.set({[REMEMBERED]: {fileId, name: identity.title}});
+  // Reopening or checking the workbook must not look like another choice.
+  if (chosenAt === undefined) {
+    chosenAt = (await chrome.storage.local.get(REMEMBERED))[REMEMBERED]?.chosenAt;
+  }
+  await chrome.storage.local.set({[REMEMBERED]: {fileId, name: identity.title, chosenAt}});
   state.workbook = workbook;
   say("workbook-state",
       "This is the workbook the add-in reads — all six tabs match.", "ok");
@@ -1404,7 +1408,7 @@ async function pick() {
       return;
     }
     state.fileId = picked.fileId;
-    await show(picked.fileId);
+    await show(picked.fileId, new Date().toISOString());
   } catch (error) {
     say("workbook-state", error.message || "The chooser could not be opened.", "err");
   } finally {

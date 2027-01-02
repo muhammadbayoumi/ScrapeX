@@ -5,10 +5,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { CONFIG_KEY } from "../addinconfig.js";
+import { EXCEL_KEYS } from "../excelline.js";
+import { excelLook } from "../exceltell.js";
 import { sheetHash } from "../sheets.js";
 import {
   DS_ALARM, DS_AUTO_KEY, DS_CHECK_KEY, DS_ENGINE_KEY, DS_LINK_KEY, DS_MESSAGE,
-  DS_PERIOD_MINUTES, DS_PIECE, DS_STORE_KEY, checkDieselLink, dieselDay, dieselLinkNeedsAttention, dieselLinkText,
+  DS_PERIOD_MINUTES, DS_PIECE, DS_STORE_KEY, dieselDay, dieselLinkNeedsAttention, dieselLinkText,
   dieselRefusalText, dieselStatus, judgeDieselLink, readDieselEngine, readDieselStored,
   saveDieselLink, writeDieselRecord, writeDieselSheet,
 } from "../dieselsheet.js";
@@ -344,22 +347,22 @@ test("Save keeps a link Google publishes, and refuses one that is not the diesel
 
 test("the saved link is checked again; no link, no check", async () => {
   const google = new FakeGoogle();
-  assert.equal(await checkDieselLink({id: "s1"}, {fetchImpl: google.fetch}), null);
+  const storage = memoryStorage({[DS_STORE_KEY]: WRITTEN});
+  const deps = worker(google, sheetOf(rows(3)), {storage});
+  await excelLook("diesel", deps);
+  assert.equal(storage.held[DS_CHECK_KEY], undefined);
   google.published.set(LINK, [HEADER, ...rows(3)].map((r) => r.join("\t")).join("\n"));
   const link = {url: LINK, sheetId: "s1", savedAt: "x", checkedAt: "x", result: "basic"};
-  const check = await checkDieselLink({...WRITTEN, link}, {fetchImpl: google.fetch,
-                                                           now: () => "2026-12-19T10:02:00.000Z"});
+  storage.held[DS_LINK_KEY] = link;
+  await excelLook("diesel", {...deps, now: () => "2026-12-19T10:02:00.000Z"});
+  const check = storage.held[DS_CHECK_KEY];
   assert.deepEqual(check, {url: LINK, sheetId: "s1", savedAt: "x",
                            checkedAt: "2026-12-19T10:02:00.000Z", result: "pass"});
 });
 
-test("an unfinished write hides a bad check only once the lock is released", async () => {
+test("an unfinished write hides a bad check only once the lock is released", () => {
   const when = (iso) => iso;
   const stored = {id: "s1", shown: null, link: {url: LINK, checkedAt: "c", result: "late"}};
-  let reads = 0;
-  const fetchImpl = async () => { reads++; return reply(404, {}); };
-  assert.equal(await checkDieselLink(stored, {fetchImpl}), null);
-  assert.equal(reads, 0);
   assert.equal(dieselLinkNeedsAttention(stored), false);
   assert.equal(dieselLinkText(stored, {when}),
                "The last write did not finish, so the link was not checked.");
@@ -482,7 +485,7 @@ test("the diesel sheet's check runs once a day, and the rate sheet's stays hourl
 function worker(google, sheet, {storage, token = "tok", engineDown = false, refuse = null} = {}) {
   const asked = [];
   return {
-    asked, storage,
+    asked, storage, alarms: {get() {}, create() {}, clear() {}},
     identity: {getAuthToken(options, done) {
       assert.equal(options.interactive, false, "the worker never opens a sign-in");
       done(token, token ? ["https://www.googleapis.com/auth/userinfo.email",
@@ -687,12 +690,58 @@ test("after every write the saved link is checked again", async () => {
   const id = storage.held[DS_STORE_KEY].id;
   google.publish(LINK, id);
   storage.held[DS_LINK_KEY] = {url: LINK, sheetId: id, savedAt: "x", checkedAt: "x", result: "basic"};
-  await dieselUpdate(worker(google, sheetOf(rows(5)), {storage}));
+  assert.equal(await dieselUpdate(worker(google, sheetOf(rows(5)), {storage})), "written");
+  assert.equal(storage.held[EXCEL_KEYS.diesel].looks, 1);
   const check = storage.held[DS_CHECK_KEY];
   assert.equal(check.result, "behind", "Google has not republished the 5 rows yet");
   google.publish(LINK, id);
-  await dieselUpdate(worker(google, sheetOf(rows(5)), {storage}));
+  assert.equal(await dieselUpdate(worker(google, sheetOf(rows(5)), {storage})), "unchanged");
   assert.equal(storage.held[DS_CHECK_KEY].result, "pass");
+  assert.equal(storage.held[EXCEL_KEYS.diesel].wake, false);
+  google.published.delete(LINK);
+  const failed = worker(google, sheet, {storage, engineDown: true});
+  assert.equal(await dieselUpdate(failed), "failed");
+  assert.equal(storage.held[DS_CHECK_KEY].status, 404);
+  assert.equal(storage.held[EXCEL_KEYS.diesel].wake, true);
+  // A press starts the looks over, and the daily run goes on counting them.
+  storage.held[EXCEL_KEYS.diesel].looks = 7;
+  await dieselUpdate({...failed, automatic: true});
+  assert.equal(storage.held[EXCEL_KEYS.diesel].looks, 8);
+  await dieselUpdate(failed);
+  assert.equal(storage.held[EXCEL_KEYS.diesel].looks, 1);
+});
+
+test("a refused version cell leaves a written tab intact through two more presses", async () => {
+  const google = new FakeGoogle();
+  const storage = memoryStorage({[CONFIG_KEY]: {fileId: "config"}});
+  await dieselUpdate(worker(google, sheetOf(rows(2)), {storage}));
+  const {id} = storage.held[DS_STORE_KEY];
+  storage.held[DS_LINK_KEY] = {url: LINK, sheetId: id, savedAt: "s"};
+  const sheet = sheetOf(rows(3));
+  const deps = worker(google, sheet, {storage});
+  const fetchImpl = deps.fetchImpl;
+  const config = [["SOURCE_URI", "VERSION_TAG"], [LINK, "old"]];
+  const puts = [];
+  deps.fetchImpl = async (url, init) => {
+    if (url === LINK) google.publish(LINK, id);
+    if (!url.includes("/spreadsheets/config/")) return fetchImpl(url, init);
+    if (init.method === "PUT") {
+      puts.push(decodeURIComponent(new URL(url).pathname));
+      if (puts.length === 1) return reply(429, {error: {message: "Quota"}});
+      config[1][1] = JSON.parse(init.body).values[0][0];
+    }
+    return reply(200, {values: config});
+  };
+  assert.equal(await dieselUpdate(deps), "written");
+  assert.equal(storage.held[EXCEL_KEYS.diesel].fault.status, 429);
+  assert.deepEqual(google.file(id).tab, [HEADER, ...sheet.rows]);
+  google.log.length = 0;
+  assert.equal(await dieselUpdate(deps), "unchanged");
+  assert.equal(storage.held[EXCEL_KEYS.diesel].tag, config[1][1]);
+  assert.equal(await dieselUpdate(deps), "unchanged");
+  assert.deepEqual(puts, Array(2).fill("/v4/spreadsheets/config/values/'3.DataSource'!B2"));
+  assert.ok(!google.log.some(call => call.startsWith("PUT")));
+  assert.deepEqual(google.file(id).tab, [HEADER, ...sheet.rows]);
 });
 
 test("a failure right after Create keeps the made sheet, and the next press writes into it", async () => {
@@ -920,6 +969,7 @@ test("a daily check that finds the rows unchanged checks the link and finds it b
   assert.equal(await dieselAutomatic(w), "unchanged");
   assert.deepEqual(w.asked, ["/api/diesel/sheet?peek=true"]);
   const check = storage.held[DS_CHECK_KEY];
+  assert.equal(storage.held[EXCEL_KEYS.diesel].looks, 1);
   assert.ok(check, "the unchanged daily check checked the link");
   assert.equal(check.result, "behind");
   assert.equal(check.writtenAt, writtenAt);

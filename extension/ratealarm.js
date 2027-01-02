@@ -8,9 +8,10 @@
 // Even if the engine is down, we can check the link against the last finished write.
 
 import { getBackend } from "./engine.js";
+import { excelLook } from "./exceltell.js";
 import {
-  ALARM, checkSavedLink, isLocked, outcomeOf, readEnginePage, readStored, silentSheetToken,
-  updateSheet, writeCheck, writeStored,
+  ALARM, isLocked, outcomeOf, readEnginePage, readStored, silentSheetToken,
+  updateSheet, writeStored,
 } from "./ratesheet.js";
 
 /**
@@ -20,7 +21,7 @@ import {
  */
 export async function runAutomatic({
   storage = globalThis.chrome?.storage.local, identity = globalThis.chrome?.identity,
-  runtime = globalThis.chrome?.runtime,
+  runtime = globalThis.chrome?.runtime, alarms = globalThis.chrome?.alarms,
   fetchImpl = fetch, backend = getBackend, now = () => new Date().toISOString(),
 } = {}) {
   const stored = await readStored(storage);
@@ -29,9 +30,7 @@ export async function runAutomatic({
   const startedAt = now();
   const done = await writeOnce(stored, {storage, identity, runtime, fetchImpl, backend, now,
                                         startedAt});
-  const latest = await readStored(storage);
-  const checked = await checkSavedLink(latest, {fetchImpl, now});
-  if (checked !== latest) await writeCheck(checked.link, storage);
+  await excelLook("rates", {run: true, storage, identity, runtime, alarms, fetchImpl, now});
   return done;
 }
 

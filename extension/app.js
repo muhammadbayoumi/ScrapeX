@@ -37,9 +37,9 @@ import {
 } from "./sheets.js";
 import {
   CHECK_KEY, LINK_KEY, NOT_CHECKED, NO_LINK, PUBLISH_STEPS, RECREATED_LINK, SAVED_HINT, STORE_KEY, addInLink,
-  armAlarm, checkSavedLink, isLocked, linkNeedsAttention, linkText, outcomeOf, readEnginePage,
+  armAlarm, isLocked, linkNeedsAttention, linkText, outcomeOf, readEnginePage,
   readStored, refusalText, saveLink, sheetNote, sheetStatus, updateSheet, withLink,
-  writeCheck, writeLink, writeStored,
+  writeLink, writeStored,
 } from "./ratesheet.js";
 import {
   DS_ALARM, DS_PERIOD_MINUTES, DS_AUTO_KEY, DS_CHECK_KEY, DS_ENGINE_KEY, DS_LINK_KEY, DS_MESSAGE, DS_PUBLISH_STEPS,
@@ -47,6 +47,7 @@ import {
   dieselRefusalText, dieselStatus, readDieselStored, saveDieselLink, writeDieselAuto,
   writeDieselLink,
 } from "./dieselsheet.js";
+import { EXCEL_MESSAGE } from "./excelline.js";
 // `deadlineForLocalRequest` and `fetchWithDeadline` left with the request path
 // they belonged to; backend.js is their only caller now.
 import { afterIdle, afterNextPaint, isTimeoutError, markStartup, STARTUP_DEADLINES }
@@ -1546,7 +1547,7 @@ async function refreshGoogleFinance() {
 // after a newer edit is dropped, `refusal` is the last Save's refusal, and `copied` is
 // the Copy button's own word for a moment ("copied" or "failed").
 
-const fxSheet = {stored: {}, peek: null, readError: null, file: null, busy: "",
+const fxSheet = {stored: {}, peek: null, readError: null, error: "", file: null, busy: "",
                  copyTimer: null, draft: null, linkSeq: 0, checking: false, refusal: null,
                  copied: ""};
 
@@ -1596,6 +1597,8 @@ function renderExchangeRateSheet() {
   let status;
   if (fxSheet.busy === "restoring") {
     status = {tone: "loading", title: "Restoring the sheet", detail: "In your Google Drive"};
+  } else if (fxSheet.error && !isLocked(stored)) {
+    status = {tone: "error", title: fxSheet.error, detail: "Press Update now"};
   } else if (state.engineUp && fxSheet.readError && !isLocked(stored)) {
     status = {tone: "error", title: "The engine could not list the rates",
               detail: fxSheet.readError};
@@ -1819,11 +1822,14 @@ async function runExchangeRateSheet({recreate = false} = {}) {
     const gone = err.kind === "trashed" || err.kind === "missing";
     await writeStored(gone ? latest : {...latest, outcome: outcomeOf(err)});
   }
-  // An interrupted write leaves no finished copy to check.
+  fxSheet.error = "";
   try {
-    const latest = await readStored();
-    const checked = await checkSavedLink(latest);
-    if (checked !== latest) await writeCheck(checked.link);
+    const answer = await chrome.runtime.sendMessage({
+      type: EXCEL_MESSAGE, action: "pressed", sheet: "rates",
+    });
+    if (!answer?.ok) fxSheet.error = answer?.error || "The background worker did not answer";
+  } catch (err) {
+    fxSheet.error = `The background worker did not answer: ${err?.message || err}`;
   } finally {
     fxSheet.busy = "";
     await loadExchangeRateSheet({askGoogle: false});

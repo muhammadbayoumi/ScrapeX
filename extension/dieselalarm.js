@@ -8,11 +8,12 @@
 // nothing here opens a sign-in; a refusal is recorded, never retried in a loop.
 
 import { getBackend } from "./engine.js";
+import { excelLook } from "./exceltell.js";
 import { isLocked, outcomeOf, readShown, silentSheetToken } from "./ratesheet.js";
 import { fileState, restoreFile, SheetsError } from "./sheets.js";
 import {
-  DS_ALARM, DS_MESSAGE, checkDieselLink, readDieselEngine, readDieselStored,
-  writeDieselCheck, writeDieselEngine, writeDieselRecord, writeDieselSheet,
+  DS_ALARM, DS_MESSAGE, readDieselEngine, readDieselStored,
+  writeDieselEngine, writeDieselRecord, writeDieselSheet,
 } from "./dieselsheet.js";
 
 //: One run at a time in this worker; the stored lock covers a panel or a worker that died.
@@ -58,8 +59,7 @@ export async function dieselUpdate({automatic = false, recreate = false, restore
   } finally {
     dieselRunning = false;
   }
-  const check = await checkDieselLink(await readDieselStored(storage), {fetchImpl, now});
-  if (check) await writeDieselCheck(check, storage);
+  await excelLook("diesel", {...deps, run: true, pressed: !automatic});
   return done;
 }
 
@@ -128,8 +128,7 @@ export async function dieselAutomatic(deps = {}) {
     await writeDieselRecord({...latest, checkedAt: at, outcome: {at, ok: true, automatic: true}},
                             all.storage);
   }
-  const check = await checkDieselLink(latest, {fetchImpl: all.fetchImpl, now: all.now});
-  if (check) await writeDieselCheck(check, all.storage);
+  await excelLook("diesel", {...all, run: true, pressed: false});
   return "unchanged";
 }
 
