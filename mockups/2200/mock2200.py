@@ -31,89 +31,131 @@ WRITTEN = dict(tone="positive", title="Sheet up to date",
                sheet=True, link=TSV, result="Link checked 19 Dec, 10:02: it shows every row.",
                auto=True)
 
+HAS_LINK = "The add-in's config sheet has this link."
 NOW = dict(WRITTEN, facts=("168", "30,135", "2 Jan, 12:59"),
-           detail="Diesel prices checked 2 Jan, 12:59",
+           detail="Diesel prices checked 2 Jan, 12:59", hint=HAS_LINK,
            result="Link checked 2 Jan, 13:04: it shows every row.")
-TOLD = ("positive", "Excel told", "2 Jan, 13:04. It loads the prices at its next start")
-BEHIND = ("Link checked 2 Jan, 12:59: Google has not republished the rows written 2 Jan, 12:59 "
-          "yet. The card checks again in 5 minutes.")
-NOT_TOLD = "Excel was not told"
+DONE = ("positive", "Excel can load this sheet",
+        "Rows written 2 Jan, 12:59. Start Excel, or press Data in the add-in")
+NOT_YET, NOT_TOLD = "Excel is not told yet", "Excel is not told"
+WAITS = "Excel waits for Google"
+LOOKS = "Checked every 5 minutes while Chrome is open"
+ROW = "Paste it in the add-in's config sheet, in the SRC_Diesel row."
+CHOOSE = "In Console, press Open the Console and choose the add-in's config sheet"
+TICK = ("Publish to web dialog, check that “Automatically republish when changes are made” is "
+        "ticked, then press Update now")
+NO_ROW = ("The add-in's config sheet does not have this link. In its 3.DataSource tab, paste it "
+          "in the {} row, under SOURCE_URI, then press Update now")
+FX = dict(card="fx", tone="positive", title="Sheet up to date", detail="Rates checked 2 Jan, 13:02",
+          facts=("30,412 rows", "172 rows", "2 Jan, 13:02"), update=True, sheet=True, link=TSV,
+          hint=HAS_LINK, result="Link checked 2 Jan, 13:07: it shows every row.", auto=True)
 STATES = {
-    "01-told": dict(NOW, excel=TOLD),
-    "02-waiting-for-google": dict(NOW, result=BEHIND, excel=(
-        "loading", "Waiting for Google to republish", "Excel is told after that, within minutes")),
-    "03-no-workbook": dict(NOW, excel=(
-        "neutral", "Excel is not told yet",
-        "Press Open the Console and choose the add-in's workbook, then press Update now")),
-    "04-no-link": dict(NOW, link="", result="No link saved for the add-in.", hint=PUBLISH, excel=(
-        "neutral", "Excel is not told yet", "Save the add-in's link, then press Update now")),
-    "05-no-row-for-the-link": dict(NOW, excel=(
+    "01-done": dict(NOW, excel=DONE),
+    "02-telling": dict(NOW, excel=("loading", "Telling Excel", "Writing the add-in's config sheet")),
+    "03-waiting-sheet": dict(
+        NOW, result="Link checked 2 Jan, 13:04: Google still shows the previous rows.",
+        excel=("loading", WAITS, f"Google has not republished this sheet yet. {LOOKS}")),
+    "04-waiting-config": dict(NOW, excel=(
+        "loading", WAITS, f"Google has not republished the add-in's config sheet yet. {LOOKS}")),
+    "05-sheet-not-republished": dict(
+        NOW, result="Link checked 2 Jan, 13:59: Google still shows the previous rows.", bad=True,
+        excel=("error", NOT_TOLD,
+               f"Google still shows the previous rows after an hour. In this sheet's {TICK}")),
+    "06-config-not-republished": dict(NOW, excel=(
         "error", NOT_TOLD,
-        "No row of 3.DataSource holds this sheet's link. Put it in SOURCE_URI, then press "
-        "Update now")),
-    "06-workbook-refused": dict(NOW, excel=(
+        f"Google still shows the old config sheet after an hour. In the config sheet's {TICK}")),
+    "07-no-config-sheet": dict(NOW, hint=ROW, excel=("neutral", NOT_YET, CHOOSE)),
+    "08-no-link": dict(NOW, link="", result="No link saved for the add-in.", hint=PUBLISH, excel=(
+        "neutral", NOT_YET, "Save the link for the add-in below")),
+    "09-no-row-for-the-link": dict(NOW, hint=ROW, excel=(
+        "error", NOT_TOLD, NO_ROW.format("SRC_Diesel"))),
+    "10-two-rows": dict(NOW, excel=(
+        "error", NOT_TOLD, "Two rows of the config sheet's 3.DataSource tab have this link. Keep "
+        "one, then press Update now")),
+    "11-row-switched-off": dict(NOW, excel=(
+        "error", "Excel does not load this sheet", "Its row in the config sheet is switched off. "
+        "Set IS_ACTIVE to TRUE, then press Update now")),
+    "12-change-not-kept": dict(NOW, excel=(
+        "error", NOT_TOLD, "The config sheet did not keep the change. Press Update now")),
+    "13-config-refused": dict(NOW, hint=ROW, excel=(
+        "error", NOT_TOLD, "Google returned 404 for the add-in's config sheet as "
+        "owner@example.com. Check the account, or choose the sheet again from Open the Console")),
+    "14-sign-in-again": dict(NOW, excel=(
+        "error", NOT_TOLD, "Google returned 401: authError. Sign in again from the Account "
+        "button, then press Update now")),
+    "15-google-busy": dict(NOW, excel=(
         "error", NOT_TOLD,
-        "Google returned 404 for the add-in's workbook. Press Open the Console and choose it "
-        "again, then press Update now")),
-    "07-sign-in-again": dict(NOW, excel=(
-        "error", NOT_TOLD, "Google returned 401: authError. Sign in again from the Account button")),
-    "08-google-did-not-republish": dict(NOW, tone="error",
-        title="The add-in's link needs attention", detail="Sheet written 2 Jan, 12:59", bad=True,
-        result="Link checked 2 Jan, 13:59: the rows written 2 Jan, 12:59 are still missing. In "
-               "the sheet's Publish to web dialog, check that “Automatically republish when "
-               "changes are made” is ticked.",
-        excel=("error", NOT_TOLD, "Google still shows the old rows. See the link below")),
-    "09-sheet-failed-excel-untouched": dict(NOW, tone="error",
-        title="Google returned 429: rateLimitExceeded", detail="The next daily check tries again",
-        excel=TOLD),
-    "10-writing": dict(NOW, tone="loading", title="Writing the sheet",
-        detail="10,000 of 30,135 rows", update="busy", excel=TOLD),
-    "11-engine-down": dict(NOW, tone="error", title="The engine is not running",
-        detail="Start it from Engines", update=False, excel=TOLD),
-    "12-not-created": dict(tone="neutral", title="30,135 rows from 168 countries are ready",
-        detail="Newest change 1 Jan 2027", create="on"),
+        "Google returned 429: rateLimitExceeded. Press Update now in a few minutes")),
+    "16-link-changed": dict(NOW, hint=ROW, excel=(
+        "neutral", NOT_YET, "The link changed. Press Update now")),
+    "17-writing": dict(NOW, tone="loading", title="Writing the sheet",
+                       detail="10,000 of 30,135 rows", update="busy", excel=(
+                           "neutral", "Excel waits for the sheet",
+                           "It is told after the new rows are written")),
+    "18-write-failed-part-way": dict(
+        NOW, tone="error", title="Google returned 429: rateLimitExceeded",
+        detail="The next daily check tries again",
+        excel=("neutral", "Excel is not told about this update",
+               "The sheet may hold part of it. Press Update now")),
+    "19-engine-down": dict(NOW, tone="error", title="The engine is not running",
+                           detail="Start it from Engines", update=False, excel=DONE),
+    "20-not-created": dict(tone="neutral", title="30,135 rows from 168 countries are ready",
+                           detail="Newest change 1 Jan 2027", create="on"),
+    "21-rates-done": dict(FX, excel=(
+        "positive", DONE[1], "Rows written 2 Jan, 13:02. Start Excel, or press Data in the add-in")),
+    "22-rates-waiting": dict(
+        FX, result="Link checked 2 Jan, 13:07: Google still shows the previous rows.",
+        excel=("loading", WAITS, f"Google has not republished this sheet yet. {LOOKS}")),
+    "23-rates-no-config-sheet": dict(FX, hint="Paste it in the add-in's config sheet.",
+                                     excel=("neutral", NOT_YET, CHOOSE)),
+    "24-rates-no-row": dict(FX, hint="Paste it in the add-in's config sheet.", excel=(
+        "error", NOT_TOLD, NO_ROW.format("mbiLab_EXCHANGE_RATES"))),
+    "25-without-the-second-check": dict(NOW, excel=(
+        "loading", "Update noted for Excel", "Google publishes it within minutes. Then start "
+        "Excel, or press Data in the add-in")),
 }
 
 APPLY = """(s) => {
+  const K = s.card || 'ds';
   const $ = (id) => document.getElementById(id);
   const show = (id, on) => $(id).classList.toggle('hidden', !on);
-  $('ds-sheet-state').dataset.tone = s.tone;
-  $('ds-sheet-state-title').textContent = s.title;
-  $('ds-sheet-state-detail').textContent = s.detail;
-  show('ds-sheet-excel', !!s.excel);
-  if (s.excel) { $('ds-sheet-excel').dataset.tone = s.excel[0];
-                 $('ds-sheet-excel-title').textContent = s.excel[1];
-                 $('ds-sheet-excel-detail').textContent = s.excel[2]; }
-  show('ds-sheet-facts', !!s.facts);
-  if (s.facts) { $('ds-sheet-countries').textContent = s.facts[0];
-                 $('ds-sheet-rows').textContent = s.facts[1];
-                 $('ds-sheet-written').textContent = s.facts[2]; }
-  for (const [key, id, busy] of [['create', 'ds-sheet-create', 'Creating…'],
+  $(K + '-sheet-state').dataset.tone = s.tone;
+  $(K + '-sheet-state-title').textContent = s.title;
+  $(K + '-sheet-state-detail').textContent = s.detail;
+  show(K + '-sheet-excel', !!s.excel);
+  if (s.excel) { $(K + '-sheet-excel').dataset.tone = s.excel[0];
+                 $(K + '-sheet-excel-title').textContent = s.excel[1];
+                 $(K + '-sheet-excel-detail').textContent = s.excel[2]; }
+  show(K + '-sheet-facts', !!s.facts);
+  if (s.facts) { $(K === 'ds' ? 'ds-sheet-countries' : 'fx-sheet-history').textContent = s.facts[0];
+                 $(K === 'ds' ? 'ds-sheet-rows' : 'fx-sheet-latest').textContent = s.facts[1];
+                 $(K + '-sheet-written').textContent = s.facts[2]; }
+  if (K === 'ds') for (const [key, id, busy] of [['create', 'ds-sheet-create', 'Creating…'],
                                  ['restore', 'ds-sheet-restore', 'Restoring…']]) {
     show(id, !!s[key]);
     const b = $(id);
     b.disabled = s[key] === 'off';
     if (s[key] === 'busy') { b.setAttribute('aria-disabled', 'true'); b.textContent = busy; }
   }
-  show('ds-sheet-update', s.update !== undefined && s.update !== null);
-  const u = $('ds-sheet-update');
+  show(K + '-sheet-update', s.update !== undefined && s.update !== null);
+  const u = $(K + '-sheet-update');
   u.disabled = s.update === false;
   if (s.update === 'busy') { u.setAttribute('aria-disabled', 'true');
                              u.querySelector('span').textContent = 'Updating…'; }
-  show('ds-sheet-open', !!s.sheet);
-  show('ds-sheet-link', s.link !== undefined && s.link !== null);
-  if (s.link !== undefined && s.link !== null) $('ds-sheet-tsv').value = s.link;
-  if (s.hint) $('ds-sheet-link-hint').textContent = s.hint;
-  const r = $('ds-sheet-save-result');
+  show(K + '-sheet-open', !!s.sheet);
+  show(K + '-sheet-link', s.link !== undefined && s.link !== null);
+  if (s.link !== undefined && s.link !== null) $(K + '-sheet-tsv').value = s.link;
+  if (s.hint) $(K + '-sheet-link-hint').textContent = s.hint;
+  const r = ($(K + '-sheet-save-result') || $('fx-sheet-copy-result'));
   r.textContent = s.result || '\\u00a0';
   r.classList.toggle('err', !!s.bad);
-  if (s.invalid) $('ds-sheet-tsv').setAttribute('aria-invalid', 'true');
+  if (s.invalid) $(K + '-sheet-tsv').setAttribute('aria-invalid', 'true');
   if (s.focus) $(s.focus).focus();
-  show('ds-sheet-note', !!s.note);
+  if (K === 'ds') show('ds-sheet-note', !!s.note);
   if (s.note) $('ds-sheet-note-text').textContent = s.note;
-  const row = document.querySelector('#ds-sheet .fx-sheet-auto-row');
+  const row = document.querySelector('#' + K + '-sheet .fx-sheet-auto-row');
   row.classList.toggle('hidden', s.auto === undefined || s.auto === null);
-  $('ds-sheet-auto').checked = !!s.auto;
+  $(K + '-sheet-auto').checked = !!s.auto;
 }"""
 
 WIDTHS = (320, 400, 480)
@@ -131,7 +173,8 @@ def open_console(browser, tmp, state, scheme, width, height=900, forced=False):
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(page_file.as_uri())
     page.wait_for_timeout(600)
-    page.click('nav.side-rail button[data-view="console"]')
+    view = "finance" if state.get("card") == "fx" else "console"
+    page.click(f'nav.side-rail button[data-view="{view}"]')
     page.wait_for_timeout(500)
     page.evaluate(APPLY, state)
     return page, errors
@@ -141,12 +184,13 @@ def shoot(browser, name, state, scheme, tmp):
     shots = []
     for width in WIDTHS:
         page, errors = open_console(browser, tmp, state, scheme, width)
-        page.evaluate("document.getElementById('ds-sheet').scrollIntoView({block:'start'})")
+        card = state.get("card", "ds") + "-sheet"
+        page.evaluate("id => document.getElementById(id).scrollIntoView({block:'start'})", card)
         page.wait_for_timeout(300)
-        overflow = page.evaluate("() => { const c = document.getElementById('ds-sheet');"
+        overflow = page.evaluate("id => { const c = document.getElementById(id);"
                                  " return c.scrollWidth > c.clientWidth"
                                  " || document.documentElement.scrollWidth > innerWidth"
-                                 " || document.documentElement.scrollHeight > innerHeight; }")
+                                 " || document.documentElement.scrollHeight > innerHeight; }", card)
         if overflow or errors:
             print(name, scheme, width, "OVERFLOW" if overflow else "", errors[:1])
         path = tmp / f"{name}-{scheme}-{width}.png"
@@ -177,7 +221,7 @@ def compose(shots, label, out):
 
 #: Image 28: forced colours, in both schemes, the switch off and on, at rest and hovered
 #: (#2204 round 3: the on switch turned to a theme colour under the pointer).
-FORCED = (("01-told", False), ("05-no-row-for-the-link", False))
+FORCED = (("01-done", False), ("09-no-row-for-the-link", False))
 
 
 def forced_images(browser, tmp):
@@ -197,8 +241,8 @@ def forced_images(browser, tmp):
                 shots.append(path)
                 page.close()
             tag = f"{name}{'-hover' if hover else ''}"
-            compose(shots, f"14-forced-colours {tag} · {scheme} · 320 / 400 / 480 px",
-                    OUT / f"14-forced-colours-{tag}-{scheme}.png")
+            compose(shots, f"27-forced-colours {tag} · {scheme} · 320 / 400 / 480 px",
+                    OUT / f"27-forced-colours-{tag}-{scheme}.png")
 
 
 def main():
@@ -223,7 +267,7 @@ def main():
             for scheme in ("light", "dark"):
                 shots = []
                 for width in WIDTHS:
-                    page, _ = open_console(browser, tmp, STATES["05-no-row-for-the-link"], scheme, width, 320)
+                    page, _ = open_console(browser, tmp, STATES["09-no-row-for-the-link"], scheme, width, 320)
                     page.evaluate("document.querySelector('#ds-sheet .fx-sheet-auto-row')"
                                   ".scrollIntoView({block:'end'})")
                     page.wait_for_timeout(300)
@@ -235,8 +279,8 @@ def main():
                     page.screenshot(path=str(path))
                     shots.append(path)
                     page.close()
-                compose(shots, f"13-height-320 · {scheme} · 320 / 400 / 480 px",
-                        OUT / f"13-height-320-{scheme}.png")
+                compose(shots, f"26-height-320 · {scheme} · 320 / 400 / 480 px",
+                        OUT / f"26-height-320-{scheme}.png")
             forced_images(browser, tmp)
         browser.close()
 

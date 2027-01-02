@@ -3084,6 +3084,10 @@
     color: var(--muted);
     font-size: var(--fs-2xs);
   }
+  /* A line whose detail is an instruction: under its title, on the reading side, at every
+     width, as Studio's service list stacks a state under its service's name (#2261). */
+  .finance-rate-state-stacked { align-items: flex-start; flex-direction: column; gap: var(--sp-1); }
+  .finance-rate-state-stacked > span:last-child { max-width: none; text-align: start; }
   .finance-rate-state-dot {
     width: .5625rem;
     height: .5625rem;
