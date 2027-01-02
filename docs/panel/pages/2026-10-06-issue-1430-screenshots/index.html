@@ -1,0 +1,221 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#faf9f5;color:#141413}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>ScrapeX #1430 Screenshots</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+  /* Layout: one column of screens; each screen is a before | after pair at the panel's own width. */
+  :root {
+    --bg: #f6f8f7;
+    --surface: #ffffff;
+    --fg: #17201c;
+    --muted: #5b6862;
+    --line: #d9e1dd;
+    --accent: #1a7f55;
+    --accent-weak: #e3f3eb;
+    --before: #8a5a14;
+    --before-weak: #f7ecda;
+    --sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+    --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #121715; --surface: #1a211e; --fg: #e4ebe7; --muted: #9aa8a1; --line: #2c3632;
+      --accent: #4cc38a; --accent-weak: #173327; --before: #e0b26a; --before-weak: #3a2c16;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #121715; --surface: #1a211e; --fg: #e4ebe7; --muted: #9aa8a1; --line: #2c3632;
+    --accent: #4cc38a; --accent-weak: #173327; --before: #e0b26a; --before-weak: #3a2c16;
+    color-scheme: dark;
+  }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font: 400 15px/1.55 var(--sans);
+    padding-inline: 16px;
+    padding-block: 28px 56px;
+  }
+  .wrap { max-width: 64rem; margin: 0 auto; display: grid; gap: 36px; }
+  header { display: grid; gap: 10px; max-width: 46rem; }
+  .eyebrow { font: 500 12px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+  h1 { margin: 0; font-size: 28px; line-height: 1.2; font-weight: 600; text-wrap: balance; }
+  h2 { margin: 0; font-size: 19px; line-height: 1.3; font-weight: 600; text-wrap: balance; }
+  p { margin: 0; }
+  .muted { color: var(--muted); }
+  code, .num { font-family: var(--mono); font-size: .9em; }
+  .table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: start; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 500; color: var(--muted); font-size: 13px; }
+  tr:last-child td { border-bottom: 0; }
+  td.num { white-space: nowrap; }
+  .screen { display: grid; gap: 12px; }
+  .screen-head { display: grid; gap: 4px; max-width: 46rem; }
+  .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; max-width: 46rem; }
+  .pair.wide { max-width: 100%; grid-template-columns: minmax(0, 1fr); }
+  figure { margin: 0; display: grid; gap: 6px; min-width: 0; }
+  figcaption { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
+  .tag { font: 500 11px/1 var(--mono); letter-spacing: .05em; text-transform: uppercase; padding: 4px 6px; border-radius: 4px; }
+  .tag.before { color: var(--before); background: var(--before-weak); }
+  .tag.after { color: var(--accent); background: var(--accent-weak); }
+  figure img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+  .wide figure img { max-width: 100%; }
+  nav ul { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+  nav a { display: inline-block; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--fg); text-decoration: none; font-size: 13px; background: var(--surface); }
+  nav a:hover { border-color: var(--accent); }
+  a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+
+<div class="wrap">
+  <header>
+    <span class="eyebrow">Issue 1430 · PR review</span>
+    <h1>Buttons and fields at Supabase's tiny and small sizes</h1>
+    <p>Before is main <code>8ad54497</code>; after is the branch head <code>1be36eba</code>. Every picture is the panel harness at 360px wide, drawn at 2x, light unless it says dark, from the same stub on both trees. Only the stylesheets differ.</p>
+    <p class="muted">The panel's views scroll inside the panel, so each picture is as tall as its view's content.</p>
+  </header>
+
+  <section class="screen" aria-labelledby="numbers">
+    <h2 id="numbers">What to look for</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th scope="col">Control</th><th scope="col">Before</th><th scope="col">After</th><th scope="col">Supabase at 86c813ec</th></tr></thead>
+        <tbody>
+          <tr><td>A Button</td><td class="num">36px, 15px label, 8 × 16px padding</td><td class="num">26px, 12px label, 4 × 10px</td><td>tiny: <code>text-xs px-2.5 py-1 h-[26px]</code></td></tr>
+          <tr><td>A text field, below 48rem</td><td class="num">38.25px, 15px on a 20.25px line</td><td class="num">34px, 15px on a 16px line</td><td>small: <code>text-base leading-4 px-3 py-2 h-[34px]</code></td></tr>
+          <tr><td>A text field, from 48rem (web UI)</td><td class="num">38.25px, 15px</td><td class="num">34px, 13px</td><td>small: <code>md:text-sm</code>, 0.8125rem</td></tr>
+          <tr><td>A native select</td><td class="num">39px</td><td class="num">34px, no block padding</td><td>SelectTrigger <code>h-[34px]</code>, line centred</td></tr>
+          <tr><td>The account face</td><td class="num">32px</td><td class="num">40px</td><td>Avatar <code>h-10 w-10</code></td></tr>
+          <tr><td>The engine address Save</td><td class="num">32px segment with a divider</td><td class="num">24px inside the field</td><td>InputGroupButton <code>h-6 px-2</code></td></tr>
+          <tr><td>Download engine, Check again</td><td class="num">40px</td><td class="num">26px</td><td>Button tiny</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <nav aria-label="Screens">
+      <ul>
+        <li><a href="#engine">Engine</a></li>
+        <li><a href="#source">Source / URLs</a></li>
+        <li><a href="#run">Run</a></li>
+        <li><a href="#finance">Finance</a></li>
+        <li><a href="#profile">Profile</a></li>
+        <li><a href="#settings">Settings</a></li>
+        <li><a href="#data">Data card menu</a></li>
+        <li><a href="#webui">Web UI sources</a></li>
+        <li><a href="#dark">Dark</a></li>
+      </ul>
+    </nav>
+  </section>
+
+  <section class="screen" id="engine" aria-labelledby="h-engine">
+    <div class="screen-head">
+      <h2 id="h-engine">Engine</h2>
+      <p class="muted">Download engine and Check again go from 40px to 26px, with 12px labels.</p>
+    </div>
+    <div class="pair">
+      <figure><figcaption><span class="tag before">Before</span> main</figcaption><img src="shots/before-panel-engine-360-light.png" alt="Engine page on main" width="720" height="1908" loading="lazy"></figure>
+      <figure><figcaption><span class="tag after">After</span> branch</figcaption><img src="shots/after-panel-engine-360-light.png" alt="Engine page on the branch" width="720" height="1908" loading="lazy"></figure>
+    </div>
+  </section>
+
+  <section class="screen" id="source" aria-labelledby="h-source">
+    <div class="screen-head">
+      <h2 id="h-source">Source / URLs</h2>
+      <p class="muted">Check these sites goes from 36px to 26px. The address box is a Textarea with its own line, so it does not change.</p>
+    </div>
+    <div class="pair">
+      <figure><figcaption><span class="tag before">Before</span> main</figcaption><img src="shots/before-panel-source-urls-360-light.png" alt="Source URLs form on main" width="720" height="1908" loading="lazy"></figure>
+      <figure><figcaption><span class="tag after">After</span> branch</figcaption><img src="shots/after-panel-source-urls-360-light.png" alt="Source URLs form on the branch" width="720" height="1908" loading="lazy"></figure>
+    </div>
+  </section>
+
+  <section class="screen" id="run" aria-labelledby="h-run">
+    <div class="screen-head">
+      <h2 id="h-run">Run</h2>
+      <p class="muted">The site search field goes from 38.25px to 34px; Start, Select all and Clear go to 26px. The run-mode picker stays at the 48px touch target, which is #1051's.</p>
+    </div>
+    <div class="pair">
+      <figure><figcaption><span class="tag before">Before</span> main</figcaption><img src="shots/before-panel-run-360-light.png" alt="Run page on main" width="720" height="3168" loading="lazy"></figure>
+      <figure><figcaption><span class="tag after">After</span> branch</figcaption><img src="shots/after-panel-run-360-light.png" alt="Run page on the branch" width="720" height="3168" loading="lazy"></figure>
+    </div>
+  </section>
+
+  <section class="screen" id="finance" aria-labelledby="h-finance">
+    <div class="screen-head">
+      <h2 id="h-finance">Finance</h2>
+      <p class="muted">The refresh-hours field goes to 34px; the compact Buttons go from 13px to 12px labels.</p>
+    </div>
+    <div class="pair">
+      <figure><figcaption><span class="tag before">Before</span> main</figcaption><img src="shots/before-panel-finance-360-light.png" alt="Finance page on main" width="720" height="2540" loading="lazy"></figure>
+      <figure><figcaption><span class="tag after">After</span> branch</figcaption><img src="shots/after-panel-finance-360-light.png" alt="Finance page on the branch" width="720" height="2532" loading="lazy"></figure>
+    </div>
+  </section>
+
+  <section class="screen" id="profile" aria-labelledby="h-profile">
+    <div class="screen-head">
+      <h2 id="h-profile">Profile</h2>
+      <p class="muted">The second account's face goes from 32px to Supabase's 40px Avatar. The rows keep their text.</p>
+    </div>
+    <div class="pair">
+      <figure><figcaption><span class="tag before">Before</span> main</figcaption><img src="shots/before-panel-profile-360-light.png" alt="Profile page on main" width="720" height="1908" loading="lazy"></figure>
+      <figure><figcaption><span class="tag after">After</span> branch</figcaption><img src="shots/after-panel-profile-360-light.png" alt="Profile page on the branch" width="720" height="1908" loading="lazy"></figure>
+    </div>
+  </section>
+
+  <section class="screen" id="settings" aria-labelledby="h-settings">
+    <div class="screen-head">
+      <h2 id="h-settings">Settings, Engine connection open</h2>
+      <p class="muted">The address field's Save becomes a 24px button inside the field, with no divider.</p>
+    </div>
+    <div class="pair">
+      <figure><figcaption><span class="tag before">Before</span> main</figcaption><img src="shots/before-panel-settings-360-light.png" alt="Settings page on main" width="720" height="3330" loading="lazy"></figure>
+      <figure><figcaption><span class="tag after">After</span> branch</figcaption><img src="shots/after-panel-settings-360-light.png" alt="Settings page on the branch" width="720" height="3330" loading="lazy"></figure>
+    </div>
+  </section>
+
+  <section class="screen" id="data" aria-labelledby="h-data">
+    <div class="screen-head">
+      <h2 id="h-data">Data card menu</h2>
+      <p class="muted">Open workbook goes to 26px. The menu items take the 12px of Supabase's DropdownMenuItem, so each fits one line. The cards sit in a carousel scrolled to the open card on both trees.</p>
+    </div>
+    <div class="pair">
+      <figure><figcaption><span class="tag before">Before</span> main</figcaption><img src="shots/before-panel-data-menu-360-light.png" alt="Data card menu on main" width="720" height="2052" loading="lazy"></figure>
+      <figure><figcaption><span class="tag after">After</span> branch</figcaption><img src="shots/after-panel-data-menu-360-light.png" alt="Data card menu on the branch" width="720" height="2032" loading="lazy"></figure>
+    </div>
+  </section>
+
+  <section class="screen" id="webui" aria-labelledby="h-webui">
+    <div class="screen-head">
+      <h2 id="h-webui">Web UI sources page (/manage), 360px</h2>
+      <p class="muted">Fields go to 34px and Buttons to 26px. The registered-sources table is wider than 360px on both trees.</p>
+    </div>
+    <div class="pair">
+      <figure><figcaption><span class="tag before">Before</span> main</figcaption><img src="shots/before-webui-sources-360-light.png" alt="Web UI sources page on main at 360px" width="494" height="2842" loading="lazy"></figure>
+      <figure><figcaption><span class="tag after">After</span> branch</figcaption><img src="shots/after-webui-sources-360-light.png" alt="Web UI sources page on the branch at 360px" width="494" height="2759" loading="lazy"></figure>
+    </div>
+    <div class="screen-head">
+      <h2>The same page at 1280px</h2>
+      <p class="muted">Past 48rem a field's text is Supabase's text-sm, 13px.</p>
+    </div>
+    <div class="pair wide">
+      <figure><figcaption><span class="tag before">Before</span> main</figcaption><img src="shots/before-webui-sources-1280-light.png" alt="Web UI sources page on main at 1280px" width="1280" height="1874" loading="lazy"></figure>
+      <figure><figcaption><span class="tag after">After</span> branch</figcaption><img src="shots/after-webui-sources-1280-light.png" alt="Web UI sources page on the branch at 1280px" width="1280" height="1842" loading="lazy"></figure>
+    </div>
+  </section>
+
+  <section class="screen" id="dark" aria-labelledby="h-dark">
+    <div class="screen-head">
+      <h2 id="h-dark">Dark: Engine and Source / URLs</h2>
+    </div>
+    <div class="pair">
+      <figure><figcaption><span class="tag before">Before</span> Engine</figcaption><img src="shots/before-panel-engine-360-dark.png" alt="Engine page on main, dark" width="720" height="1908" loading="lazy"></figure>
+      <figure><figcaption><span class="tag after">After</span> Engine</figcaption><img src="shots/after-panel-engine-360-dark.png" alt="Engine page on the branch, dark" width="720" height="1908" loading="lazy"></figure>
+    </div>
+    <div class="pair">
+      <figure><figcaption><span class="tag before">Before</span> Source / URLs</figcaption><img src="shots/before-panel-source-urls-360-dark.png" alt="Source URLs form on main, dark" width="720" height="1908" loading="lazy"></figure>
+      <figure><figcaption><span class="tag after">After</span> Source / URLs</figcaption><img src="shots/after-panel-source-urls-360-dark.png" alt="Source URLs form on the branch, dark" width="720" height="1908" loading="lazy"></figure>
+    </div>
+  </section>
+</div>
+
+</body></html>

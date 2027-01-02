@@ -73,7 +73,7 @@ from enum import StrEnum
 # The release stamp. Bump it for a functional, architectural or behavioural
 # change (issue 32 section 1.1), and regenerate the baseline + CHANGELOG in the
 # same commit: python -m scrapex.cli export-version
-VERSION = "0.4.104"
+VERSION = "0.4.118"
 
 #: Whether ScrapeX has been published to anybody but its owner.
 #:
@@ -329,6 +329,46 @@ CAPABILITIES: tuple[Capability, ...] = (
         # The commit that built it. A squash merge does not keep it: if this lands that way,
         # cite the merge commit instead.
         commit="c03e14b2",
+    ),
+    Capability(
+        key="exchange_rate_sheet",
+        # #2185 part 2, the design he confirmed on 2026-12-18 (#2186): the Finance page makes
+        # the RateX add-in's exchange-rate sheet in his Drive from GET /api/exchange-rates/sheet,
+        # writes it and keeps it current hourly. An engine without the route answers 404,
+        # and the card says the engine could not list the rates. Since 0.3.18 (#2196) the
+        # card no longer publishes it: the owner pastes Google's Publish-to-web link, and
+        # the card keeps it only after reading it with no cookies, then checks it after
+        # every write. No engine route changed, so the floor stays at 0.3.17.
+        since="0.3.17",
+        summary="Create and write the exchange-rate sheet the RateX add-in reads from the "
+                "Finance page, keep it current every hour, and check the link the owner "
+                "published for the add-in.",
+        surfaces=(Surface.PANEL, Surface.ENGINE),
+        panel_control="fx-sheet",
+        settings=(),
+        # The commit that built it. A squash merge does not keep it: if this lands that way,
+        # cite the merge commit instead.
+        commit="f7236dd4",
+    ),
+    Capability(
+        key="diesel_sheet",
+        # #2198 part 2, the design he confirmed on 2026-12-19 (#2204): the Console makes the
+        # add-in's diesel sheet ("mbi-lab Diesel Prices", tab T_DIESEL) in his Drive from
+        # GET /api/diesel/sheet (part 1, engine 0.4.108), rewrites it whole when the
+        # engine's digest moves, keeps it current daily under its own switch, and checks
+        # the link he published. The card reads chrome.storage only; the service worker
+        # reads the engine (console.js:4). An engine without the route answers 404, and
+        # the card says the engine answered 404.
+        since="0.3.19",
+        summary="Create and write the diesel price sheet the add-in's Diesel button reads "
+                "from the Console, keep it current once a day, and check the link the owner "
+                "published for the add-in.",
+        surfaces=(Surface.PANEL, Surface.ENGINE),
+        panel_control="ds-sheet",
+        settings=(),
+        # The commit that built it. A squash merge does not keep it: if this lands that way,
+        # cite the merge commit instead.
+        commit="d0f4e822",
     ),
 )
 

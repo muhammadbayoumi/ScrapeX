@@ -30,10 +30,17 @@ def madar() -> Charter:
     return Charter(json.loads(entry.unit_charter.model_dump_json()))
 
 
+# The axis is heard only in a category the charter believes (#1873). These tests are
+# about what the axis states, so every row is filed in one; without it the gate would
+# answer each of them, the refusals included, with None.
+_BELIEVED = "Building Materials > Tiling"
+
+
 def _axes(**pairs) -> dict:
-    """A row as the connector hands it over: six fields, axes as a JSON blob."""
+    """A row as the connector hands it over: seven fields, axes as a JSON blob."""
     return {"weight": "", "weight_unit": "", "product_name": "", "product_name_ar": "",
-            "variant_axes": json.dumps(pairs, ensure_ascii=False), "variant_axes_ar": ""}
+            "variant_axes": json.dumps(pairs, ensure_ascii=False), "variant_axes_ar": "",
+            "category_path": _BELIEVED}
 
 
 def test_a_size_axis_stating_a_weight_is_read(madar):
@@ -51,7 +58,8 @@ def test_the_arabic_axis_answers_in_its_own_language(madar):
     answered so «3 كجم» is visibly the Arabic field, not a translation."""
     row = {"weight": "", "weight_unit": "", "product_name": "", "product_name_ar": "",
            "variant_axes": "", "variant_axes_ar": json.dumps({"المقاس": "3 كجم"},
-                                                             ensure_ascii=False)}
+                                                             ensure_ascii=False),
+           "category_path": _BELIEVED}
     r = madar.resolve(row)
 
     assert r is not None and (r.unit, r.quantity) == ("kg", 3.0)
@@ -65,7 +73,8 @@ def test_a_container_still_outranks_a_bare_weight(madar):
     from. Measured over 3,550 live offers: zero container readings altered."""
     row = {"weight": "", "weight_unit": "", "product_name": "", "product_name_ar": "",
            "variant_axes": "",
-           "variant_axes_ar": json.dumps({"المقاس": "4 كجم/صندوق"}, ensure_ascii=False)}
+           "variant_axes_ar": json.dumps({"المقاس": "4 كجم/صندوق"}, ensure_ascii=False),
+           "category_path": _BELIEVED}
     r = madar.resolve(row)
 
     assert r is not None
@@ -98,9 +107,9 @@ def test_a_real_measurement_that_is_not_a_selling_unit_here_is_refused(madar):
 
 
 def test_a_tonne_of_steel_is_a_thing_this_shop_sells(madar):
-    """tonne IS on the pack list, so «Size: 1 Ton» resolves. Recorded because it
-    is a consequence of this charter that a reader should not have to discover
-    from the data."""
+    """tonne IS on the pack list, so «Size: 1 Ton» resolves, in a category the
+    charter believes (#1873). Recorded because it is a consequence of this charter
+    that a reader should not have to discover from the data."""
     r = madar.resolve(_axes(Size="1 Ton"))
 
     assert r is not None and (r.unit, r.quantity) == ("tonne", 1.0)

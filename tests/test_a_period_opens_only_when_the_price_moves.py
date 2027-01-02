@@ -7,7 +7,7 @@ moving, and the table's «Price changed on» never counted them (#2145). On his 
 4,194 of 32,760 periods were such boundaries.
 
 A period now follows the price and the currency alone. The open period takes the newest
-key, so ingest's gate keeps matching it. Migration 0029 merges the stored periods in place,
+key, so ingest's gate keeps matching it. Migration 0030 merges the stored periods in place,
 after the upgrade's own copy. His words of 2026-12-07 on #1903: «صحّحها في مكانها (موصى
 به)».
 
@@ -35,7 +35,7 @@ from tests.test_ingest import make_entry, make_payload, one_row
 from tests.test_ingest_reported import _entry as _gpp_entry
 from tests.test_ingest_reported import _payload as _gpp_payload
 
-MIGRATION = "0029_a_period_opens_only_when_the_price_moves.sql"
+MIGRATION = "0030_a_period_opens_only_when_the_price_moves.sql"
 
 SOURCES = {
     "MADAR": dict(source_name="Madar", source_name_ar="مدار",
@@ -162,7 +162,7 @@ STORED = {
            ("2026-10-25T08:58:05Z", None, "2026-12-06T07:15:27Z", 16.8, "price_change")],
 }
 
-#: What the rule derives for each. It is also what migration 0029 left for each on a
+#: What the rule derives for each. It is also what migration 0030 left for each on a
 #: one-step copy of his warehouse.
 DERIVED = {
     252: [("2026-07-25T06:57:09Z", None, "2026-11-02T07:02:32Z", 65.21, "first_seen")],
@@ -317,7 +317,7 @@ def test_a_price_that_moves_as_a_brand_joins_is_a_price_change(conn):
 
 def test_a_currency_flip_at_the_same_number_opens_a_currency_change_period(conn):
     """Built: no offer of his has changed currency. The same number in another currency
-    is not the same price, and the period says what moved (0030)."""
+    is not the same price, and the period says what moved (`currency_change`)."""
     _crawl(conn, 3791, "2026-07-25T07:19:11Z", "298.00", NO_BRAND)
     _crawl(conn, 3791, "2026-08-30T06:55:59Z", "298.00", NO_BRAND, currency="USD")
     _crawl(conn, 3791, "2026-09-30T06:55:59Z", "300.00",
@@ -414,10 +414,10 @@ def test_the_watch_strip_does_not_count_a_brand_text_that_moved_at_the_same_pric
     assert reports.watch(conn, "MADAR")["moved"] == 0
 
 
-# ---- migration 0029: what main stored becomes what the rule derives -----------------
+# ---- migration 0030: what main stored becomes what the rule derives -----------------
 
 def _behind(tmp_path, monkeypatch):
-    """A warehouse one migration behind 0029, on the real stream."""
+    """A warehouse one migration behind 0030, on the real stream."""
     db = EngineDatabase(tmp_path / "scrapex-engine.db")
     whole = db._migrations
     at = [one.name for one in whole].index(MIGRATION)

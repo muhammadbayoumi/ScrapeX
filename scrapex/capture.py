@@ -24,6 +24,10 @@ from .ingest import (
 )
 from .vocab import ExtractKind, ExtractScope, RunStatus
 
+# Before a count a connector made on a resume, which skipped the pages the paused
+# attempt had read: without it the count reads as the whole catalogue's.
+_RESUMED_COUNT = "this resume counted only the pages the paused attempt had not read: "
+
 
 class WarehouseSupersededError(RuntimeError):
     """The database this crawl opened stopped being the live one mid-flight."""
@@ -370,6 +374,15 @@ def capture_source(conn: sqlite3.Connection, entry: SourceEntry,
                 result.notices.append(
                     f"this rebuild did not find {restored} product(s): only a complete crawl "
                     "it can prove marks them as no longer listed")
+        # THE SIZES A UNIT CHARTER'S CATEGORY GATE REFUSED, by category, on every run
+        # that refused one, census or not: a size in a category the charter does not
+        # list reads no unit, and said here a category the site adds later is seen
+        # with its count instead of dropped in silence (#1873).
+        refusals = getattr(connector, "size_refusals", "")
+        if refusals and getattr(connector, "skip_tokens", None):
+            refusals = f"{_RESUMED_COUNT}{refusals}"
+        if refusals:
+            result.notices.append(refusals)
         # ONLY OFF THE BACK OF A PROOF, as contractors.mark_departures. Absence means
         # something only when the connector walked its whole listing (census_proven),
         # for a source contracted to a census, in a run that lost nothing: not one the
@@ -386,8 +399,7 @@ def capture_source(conn: sqlite3.Connection, entry: SourceEntry,
             # than read as products missing.
             count = getattr(connector, "census_count", "")
             if count and getattr(connector, "skip_tokens", None):
-                count = ("this resume counted only the pages the paused attempt had not "
-                         f"read: {count}")
+                count = f"{_RESUMED_COUNT}{count}"
             if count:
                 result.notices.append(count)
             if (connector.census_proven and not resume and not history

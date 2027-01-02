@@ -68,7 +68,7 @@ def test_the_sentence_and_the_weight_together_make_a_tonne(madar):
     assert (r.raw, r.raw_lang) == ("يباع بالطن", "ar")
     # The witness names the rules that authorised it AND the agreeing weight, in
     # the shop's own words, which is what lets a reading be traced to both.
-    assert r.witness == "description_ar@ar/v2: يباع بالطن (with weight 1000 kgs)"
+    assert r.witness == "description_ar@ar/v3: يباع بالطن (with weight 1000 kgs)"
 
 
 def test_priced_by_the_tonne_says_the_same_thing(madar):
@@ -246,6 +246,15 @@ class _Response:
     def json(self): return self._payload
 
 
+def _steel(english: bool) -> dict:
+    """Where his warehouse files both products: «المعادن والحديد الإنشائي > حديد التسليح
+    والشبك», "Steel Materials > Reinforcement Steel". Not a category MADAR's charter
+    believes, so the tonne below comes from the sentence the gate does not cover (#1873)."""
+    return {"uid": "U1RFRUw=", "name": "Steel Materials" if english else "المعادن والحديد الإنشائي",
+            "children": [{"uid": "UkVJTg==",
+                          "name": "Reinforcement Steel" if english else "حديد التسليح والشبك"}]}
+
+
 class _Fetcher:
     """A store that answers only what it is asked. description goes out only when the
     query selects it, so a query that stops asking loses the sentence, as it would on
@@ -269,8 +278,13 @@ class _Fetcher:
             return _Response({"data": {"storeConfig": self.weight_unit and {
                 "weight_unit": self.weight_unit}}})
         if "categoryList" in query:
-            return _Response({"data": {"categoryList": [{"children": []}]}})
-        if (kwargs.get("headers") or {}).get("Store") or "category_uid" in query or page != 1:
+            english = bool((kwargs.get("headers") or {}).get("Store"))
+            return _Response({"data": {"categoryList": [{"children": [_steel(english)]}]}})
+        if "category_uid" in query:
+            return _Response({"data": {"products": {
+                "page_info": {"current_page": 1, "total_pages": 1},
+                "items": [{"uid": item["uid"]} for item in self.items]}}})
+        if (kwargs.get("headers") or {}).get("Store") or page != 1:
             return _Response(empty)
         self.asked_for_a_page = True
         items = copy.deepcopy(self.items)
