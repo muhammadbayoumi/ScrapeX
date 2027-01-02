@@ -54,10 +54,19 @@ COUNTRIES: dict[str, tuple[str, str]] = {
 #: currency says neither.
 _NEW_OUGUIYA = "2018-01-01"
 
-#: The site's unit -> ours. Its "Gallon" appears in Lebanon only and is a tanaka of 20
-#: litres: the Arabic page says «صفيحة» and its comparison page says 20 litres (#2241).
-UNITS = {"Liter": "liter", "Ton": "tonne", "Cubic Meter": "m3", "Cylinder": "cylinder",
-         "Gallon": "tanaka"}
+#: The unit as both pages name it, English then Arabic -> ours. The English word alone is not
+#: enough: Lebanon's "Gallon" is «صفيحة», a tanaka of 20 litres as the site's comparison page
+#: says (#2241), and a Gallon of any other Arabic word is a unit this file does not know.
+UNITS = {("Liter", "لتر"): "liter", ("Ton", "طن"): "tonne", ("Cubic Meter", "متر مكعب"): "m3",
+         ("Cylinder", "أسطوانة"): "cylinder", ("Cylinder", "قارورة"): "cylinder",
+         ("Gallon", "صفيحة"): "tanaka"}
+
+#: What a country's prices cannot say for themselves: a warning of every run that reads it.
+NOTES = {
+    "SY": "the site gives its prices in the new Syrian pound from 2025-01-01 and in the old "
+          "one up to 2023-01-03. Both are stored as SYP, so the fall between the two dates is "
+          "not a price change",
+}
 
 #: Our key -> one name in each language. One product carries one name, so two countries'
 #: words for the same fuel cannot rename it on every run; the site's own words for each
@@ -225,9 +234,9 @@ def read_country(code: str, english: str, arabic: str) -> Country:
         name, name_ar = _squeeze(one["name"]), _squeeze(twin["name"])
         by_arabic = _ARABIC.get((code, name.lower()))
         key = by_arabic.get(name_ar) if by_arabic else _ENGLISH.get(name.lower())
-        unit = UNITS.get(one["unit"])
+        unit = UNITS.get((one["unit"], twin["unit"]))
         if key is None or unit is None:
-            unknown.append(f"{name!r} / {name_ar!r} per {one['unit']!r}")
+            unknown.append(f"{name!r} / {name_ar!r} per {one['unit']!r} / {twin['unit']!r}")
             continue
         readings, zeros = _readings(name, one["data"])
         if currency == "MRO" and readings[-1][0] >= _NEW_OUGUIYA:
@@ -286,6 +295,8 @@ class TheFuelPriceConnector:
         for country in countries:
             defects += [f"{country.code}: {what} is a fuel or unit this connector does not "
                         "know: no price for it this run" for what in country.unknown]
+            if country.code in NOTES:
+                warnings.append(f"{country.code}: {NOTES[country.code]}")
             if not country.confirmed and country.series:
                 newest = max(one.readings[-1][0] for one in country.series)
                 unconfirmed.append(f"{country.code} ({newest})")

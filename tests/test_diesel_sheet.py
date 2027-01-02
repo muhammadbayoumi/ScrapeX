@@ -287,6 +287,43 @@ def test_on_that_first_date_an_equal_global_price_is_still_named_by_the_official
     assert _saudi_rows(conn) == [("2026-07-25", 1.79, "", "Saudi Aramco")]
 
 
+def test_what_we_read_counts_when_no_dated_price_says_it(conn):
+    """Aramco dates one price and not the next: the undated rise, and the return, both stay."""
+    aramco = _offer(conn, "SA", currency="SAR", source=ARAMCO)
+    for day, price, provenance in (("2027-01-01", 2.21, "reported"),
+                                   ("2027-01-02", 2.21, "observed"),
+                                   ("2027-02-03", 2.5, "observed"),
+                                   ("2027-03-03", 2.21, "observed")):
+        _price(conn, aramco, day, price, "SAR", run=2, provenance=provenance,
+               read=f"{max(day, '2027-01-02')}T06:00:00Z")
+    assert _saudi_rows(conn) == [("2027-01-01", 2.21, "", "Saudi Aramco"),
+                                 ("2027-02-03", 2.5, 2.21, "Saudi Aramco"),
+                                 ("2027-03-03", 2.21, 2.5, "Saudi Aramco")]
+
+
+def test_a_price_dated_ahead_does_not_hide_the_day_we_read_it(conn):
+    """Only a price already in force can be repeated; February's is not in force in January."""
+    aramco = _offer(conn, "SA", currency="SAR", source=ARAMCO)
+    for day, price, provenance in (("2027-01-01", 2.21, "reported"),
+                                   ("2027-02-01", 2.5, "reported"),
+                                   ("2027-01-28", 2.5, "observed")):
+        _price(conn, aramco, day, price, "SAR", run=2, provenance=provenance,
+               read="2027-01-28T06:00:00Z")
+    assert _saudi_rows(conn) == [("2027-01-01", 2.21, "", "Saudi Aramco"),
+                                 ("2027-01-28", 2.5, 2.21, "Saudi Aramco")]
+
+
+def test_an_older_price_read_later_still_starts_the_countrys_own_series(conn):
+    """The own source takes over on its earliest date, not on the first date we read."""
+    _price(conn, _offer(conn, "SA", currency="SAR"), "2027-01-15", 1.9, "SAR")
+    aramco = _offer(conn, "SA", currency="SAR", source=ARAMCO)
+    for day, price, read in (("2027-02-01", 2.5, "2027-02-02T06:00:00Z"),
+                             ("2027-01-01", 2.21, "2027-02-09T06:00:00Z")):
+        _price(conn, aramco, day, price, "SAR", run=2, read=read)
+    assert _saudi_rows(conn) == [("2027-01-01", 2.21, "", "Saudi Aramco"),
+                                 ("2027-02-01", 2.5, 2.21, "Saudi Aramco")]
+
+
 def test_an_official_source_with_no_reading_leaves_the_global_series(conn):
     _price(conn, _offer(conn, "SA", currency="SAR"), "2026-01-05", 1.79, "SAR")
     _offer(conn, "SA", currency="SAR", source=ARAMCO)

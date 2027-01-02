@@ -11,6 +11,7 @@ import re
 import sqlite3
 import zipfile
 from collections import Counter
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,9 @@ from types import SimpleNamespace
 import pytest
 
 from scrapex import db as dbmod
+from scrapex import dieselsheet
 from scrapex.config import MANIFEST_FILE, load_manifest
+from scrapex.connectors import thefuelprice
 from scrapex.connectors.base import CrawlBlocked
 from scrapex.connectors.factory import _BUILDERS
 from scrapex.connectors.thefuelprice import (
@@ -87,6 +90,104 @@ def newest(rows, country, key):
     return [r for r in rows if (r["country_code_alpha2"], r["material_key"]) == (country, key)][-1]
 
 
+#: Each series' last price, set down by hand from the names on the pages and not from the
+#: connector's maps, which could send one fuel's history to another and still count 92.
+LAST = """
+SA SAR GASOLINE_98 liter 2026-12-01 3.89
+SA SAR GASOLINE_95 liter 2026-11-01 2.33
+SA SAR GASOLINE_91 liter 2026-11-01 2.18
+SA SAR DIESEL liter 2026-11-01 1.79
+SA SAR KEROSENE liter 2026-11-01 1.75
+SA SAR LPG_12_5KG cylinder 2026-11-01 26.23
+EG EGP GASOLINE_80 liter 2026-12-10 22.75
+EG EGP GASOLINE_92 liter 2026-12-10 24.5
+EG EGP GASOLINE_95 liter 2026-12-10 26.5
+EG EGP DIESEL liter 2026-12-10 22.5
+EG EGP KEROSENE liter 2026-12-10 22.5
+EG EGP LPG_12_5KG cylinder 2026-12-10 300
+EG EGP LPG_25KG cylinder 2026-12-10 600
+EG EGP NGV m3 2026-11-01 13
+IQ IQD GASOLINE_REGULAR liter 2016-01-17 450
+IQ IQD GASOLINE_95 liter 2016-01-17 750
+IQ IQD GASOLINE_IMPORTED liter 2016-01-17 900
+JO JOD GASOLINE_90 liter 2027-01-01 0.98
+JO JOD GASOLINE_95 liter 2027-01-01 1.275
+JO JOD GASOLINE_98 liter 2027-01-01 1.425
+JO JOD DIESEL liter 2027-01-01 0.85
+JO JOD KEROSENE liter 2027-01-01 0.55
+JO JOD LPG_12_5KG cylinder 2027-01-01 7
+JO JOD LPG_50KG cylinder 2027-01-01 37.35
+JO JOD FUEL_OIL_3_5 tonne 2027-01-01 473.78
+JO JOD FUEL_OIL_1 tonne 2027-01-01 508.89
+JO JOD JET_FUEL_LOCAL liter 2027-01-01 0.719
+JO JOD JET_FUEL_FOREIGN liter 2027-01-01 0.724
+JO JOD JET_FUEL_CHARTER liter 2027-01-01 0.739
+JO JOD FUEL_OIL_BUNKER tonne 2027-01-01 473.78
+JO JOD DIESEL_BUNKER liter 2027-01-01 0.85
+JO JOD ASPHALT tonne 2027-01-01 531.11
+AE AED GASOLINE_98 liter 2027-01-01 3.07
+AE AED GASOLINE_95 liter 2027-01-01 2.95
+AE AED GASOLINE_91 liter 2027-01-01 2.88
+AE AED DIESEL liter 2027-01-01 3.54
+AE AED LPG_25LB cylinder 2026-01-01 54
+AE AED LPG_50LB cylinder 2026-01-01 108
+OM OMR GASOLINE_91 liter 2025-10-01 0.229
+OM OMR GASOLINE_95 liter 2025-10-01 0.239
+OM OMR GASOLINE_98 liter 2026-11-01 0.399
+OM OMR DIESEL liter 2027-01-01 0.333
+PS ILS GASOLINE_95 liter 2027-01-01 7.69
+PS ILS GASOLINE_98 liter 2027-01-01 9.75
+PS ILS DIESEL liter 2027-01-01 8.12
+PS ILS KEROSENE liter 2027-01-01 8.12
+PS ILS LPG_5KG cylinder 2027-01-01 40
+PS ILS LPG_12KG cylinder 2027-01-01 95
+PS ILS LPG_48KG cylinder 2027-01-01 380
+QA QAR GASOLINE_95 liter 2027-01-01 2.1
+QA QAR GASOLINE_91 liter 2027-01-01 2
+QA QAR DIESEL liter 2027-01-01 2.05
+LB LBP GASOLINE_95 tanaka 2026-12-31 2130000
+LB LBP GASOLINE_98 tanaka 2026-12-31 2148000
+LB LBP DIESEL tanaka 2026-12-31 1900000
+LB LBP LPG_10KG cylinder 2026-12-31 1711000
+MA MAD GASOLINE_95 liter 2026-12-16 14.09
+MA MAD DIESEL liter 2026-12-16 14.68
+BH BHD GASOLINE_91 liter 2026-12-02 0.218
+BH BHD GASOLINE_95 liter 2026-12-02 0.238
+BH BHD GASOLINE_98 liter 2026-12-02 0.378
+BH BHD DIESEL liter 2026-12-02 0.245
+SY SYP GASOLINE_90 liter 2026-11-15 185
+SY SYP GASOLINE_95 liter 2026-11-15 195
+SY SYP HEATING_OIL liter 2026-11-15 150
+SY SYP LPG_10KG cylinder 2026-11-15 1600
+KW KWD GASOLINE_91 liter 2024-01-01 0.085
+KW KWD GASOLINE_95 liter 2024-01-01 0.105
+KW KWD GASOLINE_98 liter 2024-01-01 0.215
+KW KWD DIESEL liter 2024-01-01 0.115
+KW KWD KEROSENE liter 2024-01-01 0.115
+SD SDG GASOLINE_IMPORTED liter 2023-02-01 547
+SD SDG DIESEL_IMPORTED liter 2023-02-01 628
+TN TND GASOLINE liter 2022-11-24 2.525
+TN TND DIESEL_SUPER liter 2022-11-24 2.55
+TN TND GASOLINE_SUPER liter 2022-11-24 2.855
+TN TND DIESEL_50 liter 2022-11-24 2.205
+TN TND DIESEL liter 2022-11-24 1.985
+TN TND LPG cylinder 2022-09-18 8.8
+DZ DZD GASOLINE_REGULAR liter 2020-06-06 43.71
+DZ DZD GASOLINE_UNLEADED liter 2020-06-06 45.62
+DZ DZD GASOLINE_SUPER liter 2020-06-06 45.97
+DZ DZD DIESEL liter 2020-06-06 29.01
+YE YER GASOLINE_SANAA liter 2020-04-02 295
+YE YER GASOLINE_ADEN liter 2020-04-02 165
+YE YER DIESEL_SANAA liter 2020-04-02 345
+YE YER DIESEL_ADEN liter 2020-04-02 220
+LY LYD GASOLINE liter 2011-03-02 0.15
+LY LYD DIESEL liter 2011-03-02 0.2
+MR MRO GASOLINE liter 2014-07-15 401
+MR MRO HEATING_OIL liter 2014-07-15 384.6
+MR MRO LPG_12KG cylinder 2014-07-15 3020
+"""
+
+
 # ---- the whole site ---------------------------------------------------------------------
 
 def test_every_series_of_every_country_lands_with_its_dates():
@@ -99,7 +200,10 @@ def test_every_series_of_every_country_lands_with_its_dates():
     assert {r["country_code_alpha2"] for r in dated} == set(COUNTRIES)
     assert min(r["as_of_date"] for r in dated) == "1990-01-01"
     assert all(r["as_of_date"] == r["source_date"] for r in dated)
-    assert {r["currency"] for r in rows} == {code for _, code in COUNTRIES.values()}
+    last = {(r["country_code_alpha2"], r["material_key"]): r for r in dated}    # oldest first
+    assert [" ".join((c, r["currency"], key, r["unit"], r["as_of_date"], r["price"]))
+            for (c, key), r in last.items()] == LAST.split("\n")[1:-1]
+    assert {(r["tax_included"], r["price_basis"]) for r in rows} == {("1", "original")}
     assert Counter(r["unit"] for r in rows if r["provenance"] == "observed") == {
         "liter": 43, "cylinder": 12, "tonne": 4, "tanaka": 3, "m3": 1}
     assert len(details.rows) == 184             # 92 names in two languages
@@ -197,6 +301,35 @@ def test_an_unknown_fuel_or_unit_is_a_defect_and_the_rest_still_lands(field, val
     assert {r["material_key"] for r in rows if r["country_code_alpha2"] == "QA"} == {
         "GASOLINE_91", "GASOLINE_95"}
     assert {r["country_code_alpha2"] for r in rows} == set(COUNTRIES)
+
+
+def test_an_unconfirmed_country_with_no_fuel_it_knows_does_not_end_the_run():
+    def change(chart):
+        for series in chart["series"]:
+            series["unit"] = "Barrel"
+    table = crawl(_Site(**edited("LY", change, ("en",))))[0]
+    assert [d[:4] for d in table.defects] == ["LY: ", "LY: "]
+    assert {r["country_code_alpha2"] for r in prices(table)} == set(COUNTRIES) - {"LY"}
+
+
+@pytest.mark.parametrize("languages", [("en",), ("en", "ar")])
+def test_a_gallon_is_a_tanaka_only_where_the_arabic_page_says_so(languages):
+    """Lebanon's is «صفيحة», 20 litres; any other country's would be another measure."""
+    def change(chart):
+        chart["series"][0]["unit"] = "Gallon" if chart["lang"] == "en" else "غالون"
+    table = crawl(_Site(**edited("QA", change, languages)))[0]
+    assert len(table.defects) == 1 and "'Gallon'" in table.defects[0]
+    assert {r["unit"] for r in prices(table) if r["country_code_alpha2"] == "QA"} == {"liter"}
+
+
+def test_every_run_says_that_syrias_fall_is_a_new_pound_and_not_a_price():
+    table = crawl()[0]
+    said = [w for w in table.warnings if w.startswith("SY: ")]
+    assert len(said) == 1 and "2023-01-03" in said[0] and "2025-01-01" in said[0]
+    days = {r["as_of_date"] for r in prices(table)
+            if r["country_code_alpha2"] == "SY" and r["as_of_date"]}
+    assert {"2023-01-03", "2025-01-01"} <= days
+    assert not [d for d in days if "2023-01-03" < d < "2025-01-01"]
 
 
 def _other_currency(chart):
@@ -314,6 +447,17 @@ def test_a_price_announced_ahead_waits_for_its_day():
     assert crawl(today="1989-12-31")[0].rows == []
 
 
+def test_with_no_date_given_today_is_the_utc_day(monkeypatch):
+    """The scheduled run gives none: 31 December in UTC, already 2027 in his zone."""
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 31, 22, 30, tzinfo=UTC).astimezone(tz)
+    monkeypatch.setattr(thefuelprice, "datetime", Clock)
+    table = next(iter(TheFuelPriceConnector(_Site()).fetch(source())))
+    assert max(r["source_date"] for r in prices(table)) == "2026-12-31"
+
+
 # ---- the warehouse ----------------------------------------------------------------------
 
 @pytest.fixture()
@@ -369,6 +513,44 @@ def test_a_country_the_site_gave_up_on_keeps_its_last_price_and_its_date(conn):
     assert seen == 0
 
 
+def _palestine(*readings):
+    """A Palestine whose diesel ends in these readings instead of the January price."""
+    def change(chart):
+        diesel = next(s for s in chart["series"] if s["name"] in ("Diesel", "ديزل", "سولار"))
+        assert diesel["data"][-2:] == [["2026-12-01", 8.49], ["2027-01-01", 8.12]]
+        diesel["data"][-1:] = [list(r) for r in readings]
+    return _Site(**edited("PS", change))
+
+
+def _sheet(conn, since="2026-12-01"):
+    return [(r[5], r[4], r[6]) for r in dieselsheet.sheet_rows(conn)
+            if r[0] == "PSE" and r[5] >= since]
+
+
+@pytest.mark.parametrize(("first", "then", "rows"), [
+    # posted late: we read December's price on 2 January, before the site gave January's
+    ((), (("2027-01-01", 8.12),), [("2027-01-01", 8.12, 8.49)]),
+    # corrected after we read it
+    ((("2027-01-01", 8.12),), (("2027-01-01", 8.02),), [("2027-01-01", 8.02, 8.49)]),
+    # dated the very day we read it: stored once, as what we saw
+    ((("2027-01-02", 8.12),), (("2027-01-02", 8.12),), [("2027-01-02", 8.12, 8.49)]),
+])
+def test_a_late_or_corrected_price_writes_no_change_the_site_never_made(conn, first, then, rows):
+    store(conn, crawl(_palestine(*first)))
+    for day in ("2027-01-09", "2027-01-16"):
+        store(conn, crawl(_palestine(*then), today=day), day=day)
+        assert _sheet(conn)[1:] == rows
+
+
+def test_a_price_that_returns_on_the_day_we_read_it_is_a_change(conn):
+    """December's figure again, dated the crawl day: the store holds it as observed only."""
+    back = (("2027-01-01", 8.12), ("2027-01-09", 8.49))
+    store(conn, crawl())
+    store(conn, crawl(_palestine(*back), today="2027-01-09"), day="2027-01-09")
+    store(conn, crawl(_palestine(*back), today="2027-01-16"), day="2027-01-16")
+    assert _sheet(conn)[1:] == [("2027-01-01", 8.12, 8.49), ("2027-01-09", 8.49, 8.12)]
+
+
 def test_the_new_units_have_words_in_both_languages(conn):
     store(conn, crawl())
     words = {r["unit_code"]: (r["name"], r["name_ar"])
@@ -379,10 +561,12 @@ def test_the_new_units_have_words_in_both_languages(conn):
 
 # ---- the registration -------------------------------------------------------------------
 
-def test_it_runs_weekly_and_names_the_countries_the_connector_reads():
+def test_it_is_registered_active_and_weekly_for_the_countries_the_connector_reads():
     entry = source()
     assert entry.active and entry.cadence == Cadence.WEEKLY
-    assert entry.family in _BUILDERS and entry.family == ConnectorFamily.THEFUELPRICE_CHART
+    assert entry.robots == "obey" and entry.crawl_pace_s == 2.5
+    assert entry.family == ConnectorFamily.THEFUELPRICE_CHART
+    assert isinstance(_BUILDERS[entry.family](_Site()), TheFuelPriceConnector)
     assert entry.extract[0].regions == list(COUNTRIES)
     assert len(crawl()[0].rows) > entry.min_expected_rows
     # The site states no tax clause, and the manifest claims none for it.

@@ -83,7 +83,7 @@ def _readings(conn: sqlite3.Connection, source_key: str) -> list[sqlite3.Row]:
         SELECT so.country_code_alpha2 AS region, po.business_date AS day, po.price,
                po.currency, po.observed_at, po.price_observation_id AS id,
                su.unit_code AS unit, ss.source_name, so.offer_id AS offer,
-               so.basis_quantity AS basis
+               so.basis_quantity AS basis, po.provenance
           FROM price_observation po
           JOIN source_offer so ON so.offer_id = po.offer_id
           JOIN source_variant sv ON sv.source_variant_id = so.source_variant_id
@@ -98,11 +98,34 @@ def _readings(conn: sqlite3.Connection, source_key: str) -> list[sqlite3.Row]:
         """, (source_key, MATERIAL)).fetchall()
 
 
+def _without_repeats(readings: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    """One country's readings, less each `observed` one that only repeated, on the day it was
+    read, the price in force as the source had dated it by then.
+
+    Such a reading is not a change, and it can turn into a false one: the site posts a price
+    late, or corrects one, with a date before our reading, and the old price we had read
+    would stand after the new one as a move back (#2241). A reading no dated price says is
+    kept, so a source that dates nothing keeps its whole series."""
+    kept: list[sqlite3.Row] = []
+    # By when we read them; within one run the source's dated prices first.
+    for r in sorted(readings, key=lambda r: (r["observed_at"], r["provenance"] == "observed",
+                                             r["id"])):
+        if r["provenance"] == "observed":
+            force = max((k for k in kept if k["day"] <= r["day"]),
+                        key=lambda k: (k["day"], k["id"]), default=None)
+            if force is not None and (force["price"], force["currency"]) == (
+                    r["price"], r["currency"]):
+                continue
+        kept.append(r)
+    return sorted(kept, key=lambda r: (r["day"], r["id"]))
+
+
 def _ranked_readings(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """One series per country: the official source from its first date, the global before."""
+    """One series per country: the country's own source from its first date, the global before."""
     readings = _readings(conn, SOURCE_KEY)
     for region, source_key in OFFICIAL_SOURCES.items():
-        official = [r for r in _readings(conn, source_key) if r[0] == region]
+        official = _without_repeats([r for r in _readings(conn, source_key)
+                                     if r[0] == region])
         if official:
             first = official[0][1]      # _readings orders a country's rows by date
             readings = [r for r in readings if r[0] != region or r[1] < first] + official
