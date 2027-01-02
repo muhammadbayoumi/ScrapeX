@@ -2226,7 +2226,25 @@ const fmtStopped = (iso) => window.ScrapeXTime.markup(iso, "short");
 /** Whether a run of this source is queued, running or paused: what its pages are is that
  *  run's business, and nothing was interrupted (#1501). */
 const crawlIsLive = (key) => (state.activeJobs || [])
-  .some((job) => (job.source_keys || []).includes(key));
+  .some((job) => job.job_kind === "crawl" && (job.source_keys || []).includes(key));
+
+/** Run's Continue chips follow the live crawls. Redrawn only when one of them really comes
+ *  or goes, and his focus is put back: a redraw under it dropped it to <body>. */
+function chipsFollow(jobs) {
+  const keeps = () => state.sources.filter((s) => keptPages(s) && !crawlIsLive(s.source_key))
+    .map((s) => s.source_key).join();
+  const before = keeps();
+  state.activeJobs = jobs;
+  if (keeps() === before) return;
+  const box = $("sites");
+  const had = box.contains(document.activeElement) ? document.activeElement : null;
+  const [name, key] = had ? Object.entries(had.dataset)[0] || [] : [];
+  renderSites();
+  if (!key) return;
+  const controls = [...box.querySelectorAll("button, input")];
+  (controls.find((one) => one.dataset[name] === key)
+    || controls.find((one) => one.dataset.key === key))?.focus({preventScroll: true});
+}
 
 /** Start a run that CONTINUES the journal instead of clearing it. */
 async function resumeSource(key, button) {
@@ -6665,12 +6683,15 @@ async function startRun() {
   // kept are gone the moment this is queued — silently, and for elburoj that
   // is 871 pages and most of a day. Say it before it happens.
   const discarding = state.sources.filter(
-    (s) => state.selected.has(s.source_key) && !crawlIsLive(s.source_key) && keptPages(s) > 0);
+    (s) => state.selected.has(s.source_key) && keptPages(s) > 0);
   if (discarding.length && !confirm(
-      "Starting a run throws away pages that an interrupted crawl kept:\n\n" +
+      "Starting a run throws away the pages already kept:\n\n" +
       discarding.map((s) => `  ${s.source_key} — ${pageCount(keptPages(s))}`).join("\n") +
-      "\n\nContinue, on the site's own row, goes on from them instead and " +
-      "re-fetches none of them.\n\nDiscard them and start from the top?")) return;
+      // A crawl still going has no Continue to point at: its pages are its own.
+      (discarding.every((s) => crawlIsLive(s.source_key)) ? ""
+        : "\n\nContinue, on the site's own row, goes on from them instead and " +
+          "re-fetches none of them.") +
+      "\n\nDiscard them and start from the top?")) return;
   state.starting = true;
   // Whether the engine answered this press at all: a refusal is its answer, a request cut
   // off at its deadline is none (`kind: "http"`, backend.js).
@@ -6977,7 +6998,7 @@ function renderActivity(job) {
   // MOCK-R4: Activity said "Stopped by site" and no reason: a stop has no error_summary.
   // Continue is on Jobs, so Activity states what was kept and offers nothing.
   if (!job.error_summary && fillStopOrWait(reason, job, {
-    continuable: continuableSites(job, state.sources), onJobs: true })) {
+    continuable: continuableSites(job, state.sources, unlessLive(job)), onJobs: true })) {
     reason.className = "text-xs muted";
   } else if (reason.dataset.shape) {
     delete reason.dataset.shape;
@@ -6992,7 +7013,7 @@ function renderActivity(job) {
 
 window.__mockRenderActivity = renderActivity;   // the drawing script's hooks, never built
 // The built notice waits for the sources: written before them it calls a live Continue past.
-window.__mockNotice = async (jobs) => { await sourcesForJobNames(); return noticeWords(jobs, state.sources, hostOfKey); };
+window.__mockNotice = async (jobs) => { await sourcesForJobNames(); return noticeWords(jobs, state.sources, hostOfKey, unlessLive); };
 
 // Every row states what it measures. The politeness rows (304s, pace) are the
 // owner's own asks: they are the clearest sign a recurring crawl is being cheap
@@ -7231,11 +7252,10 @@ function noticeActiveSet(jobs) {
   const refs = new Set(jobs.map((job) => job.job_ref));
   const before = lastActiveRefs;
   lastActiveRefs = refs;
+  chipsFollow(jobs);      // on the first answer too: a crawl may be going already
   if (!before) return;
   const changed = refs.size !== before.size || [...refs].some((ref) => !before.has(ref));
   if (changed && currentViewName() === "jobs") loadJobs();
-  // Run's Continue chip follows the active jobs (crawlIsLive).
-  if (changed) { state.activeJobs = jobs; renderSites(); }
   // A FIRING MAKES A JOB AND RE-ARMS ITS SLOT: a job that appeared, and only that, has the
   // Schedules page read its list again. One that ended is drawn from the panel's own
   // reload (redrawWhatTheJobChanged, then schedulesAfterJobEnd), with no read of its own.
@@ -7330,16 +7350,15 @@ async function pollJobOnce() {
     // stay in it. This is the one path where drawing the outgoing job is durable, which
     // is why the handoff above refreshes the cards and draws nothing.
     try {
-      // THE NAME FIRST, as the live branch above reads it: this card is drawn once and
-      // never again, so a slow /api/sources left it naming the job by its key for good.
-      await sourcesForJobNames();
+      // THE SOURCES FIRST: this card is drawn once and never again, and it reads them for
+      // the job's name and for the Continue a stop leaves (#1772).
+      await redrawWhatTheJobChanged();
       const done = await api(`/api/jobs/${state.jobRef}`);
       renderActivity(done);
       const log = await api(`/api/jobs/${state.jobRef}/logs`);
       renderLogs(log.entries, log, !isSettled(done));
     } catch (_) {}
     state.jobRef = null;
-    await redrawWhatTheJobChanged();
   }
   refreshRunButton();
   if (document.visibilityState === "visible") armIdleProbe();
@@ -9261,16 +9280,17 @@ async function loadJobs() {
     return;
   }
   if (seq !== jobsReadSeq) return;
+  const hadSources = state.sources.length > 0;    // else the next line reads them fresh
   await sourcesForJobNames();
   if (seq !== jobsReadSeq) return;
   const jobs = payload.jobs || [];
   // A CRAWL ITS SITE HAS JUST STOPPED is drawn once, with the sources read after the stop:
   // drawn before, its pages read as spoken for and its Continue was missing (#1772).
-  const wasLive = (job) => {
+  const isNews = (job) => {
     const held = jobsPage.jobs.get(job?.job_ref)?.job;
-    return held && !isSettled(held);
+    return !held || !isSettled(held);
   };
-  if (jobs.some((job) => stoppedSites(job).length && isSettled(job) && wasLive(job))) {
+  if (hadSources && jobs.some((job) => stoppedSites(job).length && isSettled(job) && isNews(job))) {
     await loadSources({ownsRun: false});
     if (seq !== jobsReadSeq) return;
   }
@@ -9370,6 +9390,10 @@ function renderJobs() {
   const zoneNow = window.ScrapeXTime.zone();
   const newest = newestCrawls();
   for (const job of shown) {
+    const stops = stoppedSites(job);
+    if (stops.length && stops.every((stop) => newest.get(stop.key) !== job.job_ref)) {
+      jobsPage.notes.delete(job.job_ref);
+    }
     let row = jobsPage.rows.get(job.job_ref);
     if (!row) { row = buildJobRow(job.job_ref); jobsPage.rows.set(job.job_ref, row); }
     // FILLED ONLY WHEN SOMETHING IT DRAWS CHANGED. A tick carries the few live jobs; refilling
@@ -9380,7 +9404,7 @@ function renderJobs() {
     const inputs = [job, down, jobsPage.pressing.get(ref), jobsPage.notes.get(ref),
       jobsPage.openLogs.has(ref), jobsPage.logs.get(ref), state.sources, zoneNow,
       // A stopped row also reads which crawl of each site is the newest, and each press.
-      stoppedSites(job).map((stop) => `${newest.get(stop.key)} ${
+      stoppedSites(job).map((stop) => `${newest.get(stop.key)} ${newestCrawlSettled(stop.key)} ${
         jobsPage.pressing.has(`${ref}:${stop.key}`)}`).join()];
     const drawn = jobsRowInputs.get(row);
     if (!drawn || inputs.some((value, i) => value !== drawn[i])) {
@@ -9662,6 +9686,9 @@ function jobsText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+/** Off the Jobs page there is no list to read the newest crawl from: a live one answers. */
+const unlessLive = (job) => (key) => (crawlIsLive(key) ? "" : job.job_ref);
+
 const hostOfKey = (key) => domainOf(sourceOf(key, state.sources)?.base_url || key);
 
 /** MOCK-R5 (#1772): the wait, or the site's stop, in words: one writer for the Jobs row and
@@ -9672,12 +9699,15 @@ function fillStopOrWait(note, job, {continuable = [], nextRun = () => "", onJobs
   const stops = stoppedSites(job);
   if (!wait && !stops.length) return false;
   const stale = (key) => sourceOf(key, state.sources)?.kept_stale_days || 0;
+  const inRun = (stop) => (isSettled(job) && !onJobs && !continuable.includes(stop.key)
+    && newestCrawlSettled(stop.key) && newestStopOf(stop.key) === job.job_ref
+    ? keptPages(sourceOf(stop.key, state.sources) || {}) : 0);
   const ended = !stops.length ? ""
     : !isSettled(job) ? `Stopped already: ${stops.map((stop) => `${hostOfKey(stop.key)} (${
       stop.kept ? `${pageCount(stop.kept)} kept` : "no page kept"})`).join(", ")}.`
     : stops.length > 1 ? stoppedSummary(stops, hostOfKey, {continuable, stale, onJobs})
     : stoppedLine(stops[0], {site: hostOfKey(stops[0].key), onJobs, latest,
-                             live: continuable.includes(stops[0].key),
+                             live: continuable.includes(stops[0].key), inRun: inRun(stops[0]),
                              next: nextRun(stops[0].key), staleDays: stale(stops[0].key)});
   if (note.dataset.shape !== "parts") {
     note.dataset.shape = "parts";
@@ -9703,12 +9733,23 @@ function fillStopOrWait(note, job, {continuable = [], nextRun = () => "", onJobs
   return true;
 }
 
+/** Whether the newest crawl the list holds of a source has ended: read from the list, as
+ *  the row is, so the two change together. */
+const newestCrawlSettled = (key) =>
+  isSettled(jobsPage.jobs.get(newestCrawls().get(key))?.job);
+
+/** The newest crawl in the list that this site stopped, or undefined. */
+const newestStopOf = (key) => jobsPage.order.find((ref) => {
+  const job = jobsPage.jobs.get(ref)?.job;
+  return job && isSettled(job) && stoppedSites(job).some((stop) => stop.key === key);
+});
+
 /** The newest crawl the list holds of each source: job_ref by source key. */
 function newestCrawls() {
   const newest = new Map();
   for (const ref of jobsPage.order) {
     const job = jobsPage.jobs.get(ref)?.job;
-    if (!job || job.job_kind !== "crawl") continue;
+    if (!job || job.job_kind !== "crawl" || job.status === "skipped") continue;
     for (const key of job.source_keys || []) if (!newest.has(key)) newest.set(key, ref);
   }
   return newest;

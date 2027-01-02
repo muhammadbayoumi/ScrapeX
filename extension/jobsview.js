@@ -265,12 +265,13 @@ const ageAdvice = (days, whose) => days
 /** One stopped site's sentence. The cause is the engine's own short form. Continue is
  *  named only where it is offered (`live`); the scheduled clause only where one will fire. */
 export function stoppedLine(stop, {site, live, next, staleDays = 0, onJobs = false,
-                                   latest = true}) {
+                                   latest = true, inRun = 0}) {
   const cause = `The crawl of ${site} stopped: ${stop.why}.`;
   if (!stop.kept) {
     return `${cause} No page was kept${latest ? ": a new run reads it from the top" : ""}.`;
   }
-  if (!live) return `${cause} ${pageCount(stop.kept)} ${stop.kept === 1 ? "was" : "were"} kept then.`;
+  if (!live) return `${cause} ${pageCount(stop.kept)} ${stop.kept === 1 ? "was" : "were"} kept then.`
+    + (inRun ? ` Run has Continue from ${pageCount(inRun)}.` : "");
   const age = ageAdvice(staleDays, "Its");
   // Off the Jobs page there is no Continue to press: say where it is.
   if (onJobs) return `${cause} ${pageCount(stop.kept)} kept; Jobs has Continue.${age}`;
@@ -396,11 +397,11 @@ export function backoffShort(job, now = Date.now()) {
 }
 
 /** The notice where the panel opens (part 4), written from the same payload as the rows. */
-export function noticeWords(jobs, sources, hostOf) {
+export function noticeWords(jobs, sources, hostOf, newestFor = () => undefined) {
   const stale = (key) => (sources || []).find((s) => s?.source_key === key)?.kept_stale_days || 0;
   if (jobs.length === 1) {
     const stops = stoppedSites(jobs[0]);
-    const on = continuableSites(jobs[0], sources);
+    const on = continuableSites(jobs[0], sources, newestFor(jobs[0]));
     return stops.length > 1
       ? {title: `A crawl stopped on ${stops.length} sites`, about: "this crawl",
          body: stoppedSummary(stops, hostOf, {continuable: on, stale, onJobs: true})}
@@ -409,7 +410,7 @@ export function noticeWords(jobs, sources, hostOf) {
                                      staleDays: stale(stops[0].key), onJobs: true})};
   }
   const keys = [...new Set(jobs.flatMap((job) => stoppedSites(job).map((stop) => stop.key)))];
-  const on = new Set(jobs.flatMap((job) => continuableSites(job, sources)));
+  const on = new Set(jobs.flatMap((job) => continuableSites(job, sources, newestFor(job))));
   const names = keys.length > 3
     ? `${keys.slice(0, 2).map(hostOf).join(", ")} and ${keys.length - 2} more sites`
     : listed(keys.map(hostOf));

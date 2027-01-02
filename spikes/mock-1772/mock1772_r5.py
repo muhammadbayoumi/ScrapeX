@@ -108,6 +108,14 @@ S["p1-two-sites-one-continues"] = dict(
     jobs=[job("job_p1", "stopped_by_site", ["elburoj", "muqawil_org"], 249, 1578,
               {"elburoj": stop(212), "muqawil_org": stop(37, "5 refusals in a row, last HTTP 403")})],
     sources=sources(elburoj={"kept_pages": 212, "continues_from_job": "job_p1"}))
+S["p1-two-sites-stopped-long-domain"] = dict(
+    jobs=[job("job_p1", "stopped_by_site", ["LONG_AR", "elburoj"], 249, 1578, {"LONG_AR": stop(37), "elburoj": stop(212)})],
+    sources=sources(elburoj={"kept_pages": 212, "continues_from_job": "job_p1"}, LONG_AR={"kept_pages": 37, "continues_from_job": "job_p1"}))
+S["p1-continued-then-cancelled"] = dict(
+    jobs=[job("job_c1", "cancelled", ["elburoj"], 0, 640, {"elburoj": {"state": "fetching", "requests": 0}},
+              created_at="2026-10-20T12:59:00Z", started_at="2026-10-20T12:59:02Z", finished_at="2026-10-20T12:59:30Z"),
+          job("job_p1", "stopped_by_site", ["elburoj"], 212, 640, {"elburoj": stop(212)})],
+    sources=sources(elburoj={"kept_pages": 212}))
 S["p1-older-row-past-tense"] = dict(jobs=[job("job_new", "stopped_by_site", ["elburoj"], 300, 640, {"elburoj": stop(300)},
                                               created_at="2026-10-21T06:00:00Z", started_at="2026-10-21T06:00:02Z", finished_at="2026-10-21T07:10:00Z"),
                                           job("job_p1", "stopped_by_site", ["elburoj"], 212, 640, {"elburoj": stop(212)}),
@@ -215,7 +223,7 @@ NOTICE_JS = """async (jobs) => {
   host.prepend(box);
 }"""
 EDITOR_JS = """(most) => {
-  const sentence = `Each run starts at 1 page at a time from this site and widens up to ${most} while it answers cleanly.`;
+  const sentence = `Each run starts at 1 page at a time from this site and widens up to ${most} while it answers cleanly. The minimum seconds above still applies.`;
   const field = document.getElementById('source-edit-pace').closest('.fieldset');
   const box = document.createElement('div'); box.className = 'admonition';
   box.innerHTML = '<div class="admonition-text"><p class="admonition-description"></p></div>';
