@@ -570,12 +570,12 @@ def test_a_price_the_site_returned_to_is_the_newest_row(conn, runs, rows):
 
 
 def test_a_price_the_site_takes_back_ends_on_the_day_we_saw_it_gone(conn):
-    """The older figure is the newest price again, first read before the one taken back."""
-    for day, readings in (("2026-12-05", ()), ("2027-01-02", (("2027-01-01", 8.12),)),
-                          ("2027-01-09", ())):
+    """The older figure is the newest price again, and we had read it after the other's date."""
+    for day, readings in (("2027-01-02", ()), ("2027-01-09", (("2027-01-01", 8.12),)),
+                          ("2027-01-16", ())):
         store(conn, crawl(_palestine(*readings), today=day), day=day)
     assert [(d, p) for d, p, _ in _sheet(conn)] == [
-        ("2026-12-01", 8.49), ("2027-01-01", 8.12), ("2027-01-09", 8.49)]
+        ("2026-12-01", 8.49), ("2027-01-01", 8.12), ("2027-01-16", 8.49)]
 
 
 def test_a_date_given_later_for_the_price_returned_to_leaves_one_change(conn):
