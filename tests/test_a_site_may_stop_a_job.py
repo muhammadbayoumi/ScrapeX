@@ -425,6 +425,40 @@ def test_the_continue_rule_names_the_stopped_job_and_no_older_one(conn, journal,
         "an old row would keep offering Continue after its pages were used")
 
 
+def test_a_firing_skipped_while_the_crawl_ran_does_not_hide_its_stop(
+        conn, journal, monkeypatch):
+    """A slot came due during the crawl: a finished SKIPPED job, newer than the run. The
+    site then stopped the run. The skip answered for the source, so nothing was continued
+    and the next firing cleared the kept pages, against his ruling on #1449."""
+    from scrapex.jobs import site_stop_job
+
+    stopped = create_job(conn, ["GPP_ENERGY"])
+    scheduler._record_skip(conn, {"source_key": "GPP_ENERGY", "run_mode": "update"},
+                           "This site's previous run was still going.")
+    conn.commit()
+    _with_connector(monkeypatch, _BlockedConnector())
+    run_job_once(conn, stopped, {"GPP_ENERGY": make_entry()})
+
+    assert site_stop_job(conn, "GPP_ENERGY") == stopped
+    _due(conn, "GPP_ENERGY")
+    [ref] = scheduler.fire_due(conn)
+    assert get_job(conn, ref)["checkpoint"].get("partial_source") == "GPP_ENERGY"
+
+
+def test_a_newer_run_not_yet_finished_takes_the_pages_over(conn, journal, monkeypatch):
+    """While it is queued or going the pages are its own. Naming the stopped job still
+    would offer a second Continue of the same pages beside the first."""
+    from scrapex.jobs import site_stop_job
+
+    _with_connector(monkeypatch, _BlockedConnector())
+    stopped = create_job(conn, ["GPP_ENERGY"])
+    run_job_once(conn, stopped, {"GPP_ENERGY": make_entry()})
+    assert site_stop_job(conn, "GPP_ENERGY") == stopped
+
+    create_job(conn, ["GPP_ENERGY"])
+    assert site_stop_job(conn, "GPP_ENERGY") is None
+
+
 def test_api_sources_reports_the_job_each_source_continues_from(tmp_path, journal,
                                                                 monkeypatch):
     """The panel reads it here, so the row's Continue and the engine agree by
