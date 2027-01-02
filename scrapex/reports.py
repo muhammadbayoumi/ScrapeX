@@ -323,10 +323,19 @@ _PRICE_CHANGED_ON = (
 
 
 
+def _counted_unit(quantity: float, code: str, name: str = "") -> str:
+    """Group thousands in both languages. Only an English name takes a plural."""
+    count = format(int(quantity) if quantity.is_integer() else quantity, ",")
+    word = name or code
+    if name and quantity != 1 and not name.endswith("s") and not is_arabic_script(name):
+        word += "es" if name.endswith(("x", "ch", "sh")) else "s"
+    return f"{count} {word}"
+
+
 def price_unit(unit_code: str | None, basis_quantity: float | None = 1, *,
                name: str = "", content_quantity: float | None = None,
                content_name: str = "", content_code: str = "") -> str:
-    """What one price buys, as text: 'liter', '100 m', 'box of 1,000 pieces',
+    """What one price buys, as text: 'litre', '100 metres', 'box of 1,000 pieces',
     or "" when unstated.
 
     Returned as ONE string so a screen cannot render the quantity and forget the
@@ -340,10 +349,10 @@ def price_unit(unit_code: str | None, basis_quantity: float | None = 1, *,
     holds names that too — "box of 1,000 pieces" — because two boxes at one
     price holding 1,000 and 500 pieces read identically while the cell says
     only "box". The shape follows the language of the words given: English
-    folds them with 'of', Arabic («علبة 1,000 حبة») needs no copula.
+    folds them with 'of', Arabic («علبة 1,000 قطعة») needs no copula.
     `content_name` is the content unit's word in the SAME language as `name`;
-    `content_code` stands in where it has none, and a code never takes the
-    plural s a word takes. A unit that is not a container ignores the content.
+    `content_code` stands in where it has none. A basis of one omits the count
+    before the unit. A unit that is not a container ignores the content.
     """
     if not unit_code:
         return ""
@@ -360,29 +369,18 @@ def price_unit(unit_code: str | None, basis_quantity: float | None = 1, *,
     shape_word = word if name else (content_name or word)
     if unit_code in CONTAINER_UNITS and content_quantity is not None \
             and (content_name or content_code):
-        content = content_name or content_code
         try:
             held = float(content_quantity)
         except (TypeError, ValueError):
             held = None
         if held is not None:
-            # The count the shop packed: no trailing .0 on a whole one, and a
-            # thousands separator in both languages — "1,000" is what the box
-            # holds in either. Python's format(n, ",") — reports._plain adds
-            # no separator, and nothing else here formats a count.
-            count = format(int(held) if held.is_integer() else held, ",")
-            # The plural is ENGLISH grammar: Arabic does not change («حبة»
-            # stays «حبة» at a thousand), and a code never takes it.
-            if content_name and held != 1.0 and not content_name.endswith("s") \
-                    and not is_arabic_script(content_name):
-                content += "s"
+            content = _counted_unit(held, content_code, content_name)
             if is_arabic_script(shape_word):
-                return f"{word} {count} {content}"
-            return f"{word} of {count} {content}"
+                return f"{word} {content}"
+            return f"{word} of {content}"
     if basis == 1.0:
         return word
-    quantity = int(basis) if basis.is_integer() else basis
-    return f"{quantity} {word}"
+    return _counted_unit(basis, unit_code, name)
 
 
 def _fractional(quantity) -> bool:
@@ -425,14 +423,14 @@ def price_basis(unit_code: str | None, weight, weight_unit: str | None,
     shop did publish, side by side: its weight and its own word for the unit
     that weight is in. Nobody's inference is on screen. Where the shop later
     states a unit in words, its charter puts that on the row (#1833), and rule 1
-    below means this function is never reached for it.
+    below means this function returns an empty string for it.
 
     FOUR CONDITIONS, and all four are the SOURCE's:
 
     1. The source states no selling unit. If it does, that IS the answer and
        price_unit() already gives it — riyadh cement says «50كجم» in the name
-       AND weight 50, so it reads "50 kg" through the ordinary path and never
-       reaches here. A stated unit always wins over an inferred basis.
+       AND weight 50, so it reads "50 kilograms" through the ordinary path.
+       A stated unit always wins over an inferred basis.
     2. The source says the quantity is decimal. This is the load-bearing gate.
        All 3,418 madar leaves publish a weight (measured live 2026-07-30) and
        for 3,309 of them it is the mass of one piece — a steel angle's 4.986 kg
@@ -471,8 +469,7 @@ def price_basis(unit_code: str | None, weight, weight_unit: str | None,
         return ""
     # Grouped so 1000 reads as a thousand at a glance — the whole point is that
     # this number is large, and "1000" beside a price is easy to read past.
-    shown = f"{int(heavy):,}" if float(heavy).is_integer() else f"{heavy:,}"
-    return f"{shown} {weight_unit}"
+    return _counted_unit(heavy, weight_unit)
 
 
 def _discounted(regular, effective) -> bool:
@@ -2201,7 +2198,7 @@ def _shared_axis_once(values: list[str]) -> list[str]:
 
 
 def fold_variant_rows(rows: list[dict]) -> list[dict]:
-    """Fold a product's same-priced variations into one row.
+    """Fold a product's same-priced variations sold by the same unit into one row.
 
     The owner's case: samehgabriel publishes 18 products in 6 colours each, so
     the table showed 108 rows that differed only by colour. He asked for the
@@ -2213,10 +2210,8 @@ def fold_variant_rows(rows: list[dict]) -> list[dict]:
     rule the owner set for exactly this situation — a rule decides where a fact
     is SHOWN, never what it says.
 
-    THE GROUPING IS BY PRICE, NOT BY PRODUCT, and that matters: 17 of those 18
-    products charge one price for every colour, but one charges two, and it
-    correctly stays two rows. Nothing has to know in advance which colours are
-    priced alike.
+    Price matters even within one product and unit: 17 of those 18 products
+    charge one price for every colour, but one charges two and stays two rows.
 
     A group folds only when the rows agree on everything else they display. Any
     field that differs and is not part of the variant's identity is left BLANK
@@ -2236,8 +2231,9 @@ def fold_variant_rows(rows: list[dict]) -> list[dict]:
         # happened to charge the same amount folded into a single row and the
         # country - the whole point of that table - came out blank. Measured on
         # the live data: 58 rows of GPP_ENERGY merged that way.
+        # Boxes at the same price can hold different counts (#1829).
         key = (row.get("source_product_id"), row.get("price"),
-               row.get("currency"), row.get("country_code_alpha2"))
+               row.get("currency"), row.get("country_code_alpha2"), row.get("unit"))
         # A row with no product identity cannot be grouped with anything: give
         # it a key of its own rather than pooling every such row together.
         if key[0] is None:

@@ -185,6 +185,14 @@
     return collapse(reader ? reader(row) : asText(row[field]));
   }
 
+  // The English unit is a stable key across language switches. Index one
+  // row per key so listing or sorting units never scans the table per label.
+  const unitRows = new Map();
+  function shownValue(field, key, language = nameLang) {
+    const row = field === "unit" && unitRows.get(key);
+    return row ? unitText(row, language) : key;
+  }
+
   function displaySorter(field) {
     return {value: (row) => presentOrEmpty(readValue(field, row)), compare: COLLATOR.compare};
   }
@@ -246,6 +254,15 @@
       if (typeof value === "string" && !isNaN(Number(value))) { sawNumber = true; continue; }
       sawText = true;
       if (isNaN(leadingNumber(value))) { everyTextLeadsWithNumber = false; break; }
+    }
+    if (key === "unit") {
+      // TanStack caches the keys. Read their words at comparison time, and
+      // keep 1,000 pieces after 10 pieces when the column contains measures.
+      const compare = everyTextLeadsWithNumber
+        ? (a, b) => compareMeasures(a.replaceAll(",", ""), b.replaceAll(",", ""))
+        : COLLATOR.compare;
+      return {value: textSorter(key).value,
+              compare: (a, b) => compare(shownValue(key, a), shownValue(key, b))};
     }
     if (sawText) return everyTextLeadsWithNumber ? measureSorter(key) : textSorter(key);
     return sawNumber ? numberSorter(key) : textSorter(key);
@@ -384,6 +401,8 @@
       nested = true;
       const parent = {_children: set, _branch: set.length};
       parent[field] = key;
+      // The same parent survives a switch in either direction.
+      if (field === "unit") parent.unit_ar = shownValue(field, key, "ar");
       out.push(parent);
     });
     return nested ? out : [];      // nothing to nest is not a tree
@@ -474,7 +493,7 @@
       // that something is filtered but not what, which is half a chip.
       const what = !f.values ? "contains " + f.text
         : f.values.length === 1
-          ? "is " + (f.values[0] === BLANK_VALUE ? BLANK_LABEL : f.values[0])
+          ? "is " + (f.values[0] === BLANK_VALUE ? BLANK_LABEL : shownValue(field, f.values[0]))
           : f.values.length.toLocaleString() + " selected";
       label.textContent = column + ": " + what;
       chip.append(label);
@@ -507,9 +526,9 @@
     // the rows that happen to be filled in.
     const seen = new Set(payload.rows.map((r) => readValue(field, r)));
     const hasBlank = seen.delete(BLANK_VALUE);
-    const values = [...seen].sort(COLLATOR.compare);
+    const labelOf = (v) => v === BLANK_VALUE ? BLANK_LABEL : shownValue(field, v);
+    const values = [...seen].sort((a, b) => COLLATOR.compare(labelOf(a), labelOf(b)));
     if (hasBlank) values.unshift(BLANK_VALUE);
-    const labelOf = (v) => v === BLANK_VALUE ? BLANK_LABEL : v;
 
     const search = document.createElement("input");
     search.type = "search";
@@ -1351,10 +1370,7 @@
       };
     }
     if (key === "unit") {
-      // OUR word for the unit, in the page's language (#1830). The cell has a
-      // formatter now because the word follows the AR|EN switch: a redraw
-      // (a column show/hide among them) re-runs this against nameLang's
-      // current value, so pressing AR redraws the Unit column's word too.
+      // Each press of AR|EN redraws our word for the unit (#1830).
       return (cell) => {
         const span = document.createElement("span");
         span.dir = "auto";
@@ -1803,11 +1819,11 @@
       // held: group by Product name on a source whose name field holds
       // `<img src=x onerror=...>` and it executed. Every cell on this page
       // renders scraped text as text, and the band is built the same way.
-      options.groupHeader = groupedBy.map(() => (value, count) => {
+      options.groupHeader = groupedBy.map((field) => (value, count) => {
         const band = document.createElement("span");
         const label = document.createElement("span");
         label.dir = "auto";                    // scraped values are DATA
-        label.textContent = text(value);
+        label.textContent = text(shownValue(field, value));
         const tally = document.createElement("span");
         tally.className = "muted";
         tally.textContent = " (" + count + ")";
@@ -1974,23 +1990,27 @@
       // move to, and a sort on a missing column clears the sort — which, once
       // this ran on every rebuild (#1198), cleared his sort at every grouping,
       // pin, feature switch and refresh.
-      try {
-        const [current] = table.getSorters();
-        if (current && current.field) {
-          const hiddenSide = (arabic, english) => code === "ar" ? english : arabic;
-          const shownSide = (arabic, english) => code === "ar" ? arabic : english;
-          const moved = pairs.find(([arabic, english]) =>
-            table.getColumn(arabic) && table.getColumn(english)
-            && current.field === hiddenSide(arabic, english));
-          if (moved) table.setSort(shownSide(moved[0], moved[1]), current.dir);
-        }
-      } catch (err) { /* an unsorted table has nothing to move */ }
+      const [current] = table.getSorters();
+      const moved = current && pairs.find(([arabic, english]) =>
+        table.getColumn(arabic) && table.getColumn(english)
+        && current.field === (code === "ar" ? english : arabic));
+      // A hidden half of every pair can leave the loop with no visibility
+      // change to redraw the rows. A sort already redraws them.
+      if (moved) table.setSort(code === "ar" ? moved[0] : moved[1], current.dir);
+      else if (save && current?.field === "unit") {
+        // The words changed and the sort did not, and the table skips a sort
+        // equal to the one it holds: clear it, or the old order stays.
+        table.setSort();
+        table.setSort("unit", current.dir);
+      }
+      else if (save) table.redraw();
       for (const [c, b] of Object.entries(buttons)) {
         b.setAttribute("aria-pressed", String(c === nameLang));
       }
-      // The record open underneath is showing the other language's details;
-      // leaving it as it was would make the switch look half-connected.
-      if (save) redrawOpenPanel();
+      if (save) {
+        paintChips();
+        redrawOpenPanel();
+      }
     }
     applyNameLang = apply;
     apply(nameLang, false);
@@ -2132,8 +2152,8 @@
   // English word. Every cell that PRINTS the unit draws it through here; a
   // place that only TESTS the unit's presence keeps testing row.unit, so a
   // row with no unit still falls through to the derived weight.
-  function unitText(row) {
-    if (nameLang === "ar" && row.unit_ar) return row.unit_ar;
+  function unitText(row, language = nameLang) {
+    if (language === "ar" && row.unit_ar) return row.unit_ar;
     return row.unit;
   }
 
@@ -3234,6 +3254,10 @@
       // needs nothing: the renderer closes it when build() destroys the table.
       if (table) closeOfferPanel();
       payload = data;
+      unitRows.clear();
+      for (const row of payload.rows) {
+        if (row.unit) unitRows.set(readValue("unit", row), row);
+      }
       // Before the empty-source return below. A source with no rows still has
       // columns to arrange, and a door that only appears once there is data is
       // not a door.

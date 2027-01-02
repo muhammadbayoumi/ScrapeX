@@ -80,7 +80,47 @@ def test_the_word_is_printed_when_it_is_given():
 
 
 def test_the_quantity_still_travels_before_the_word():
-    assert price_unit("m", 100, name="metre") == "100 metre"
+    assert price_unit("m", 100, name="metre") == "100 metres"
+
+
+# The expected words are independent of the formatter, including a word
+# already ending in s and a code that happens to be the English word.
+COUNTED_WORDS = {
+    "kg": ("kilogram", "kilograms", "كيلوجرام"),
+    "gm": ("gram", "grams", "جرام"),
+    "ml": ("millilitre", "millilitres", "مليلتر"),
+    "liter": ("litre", "litres", "لتر"),
+    "m": ("metre", "metres", "متر"),
+    "tonne": ("tonne", "tonnes", "طن"),
+    "piece": ("piece", "pieces", "قطعة"),
+    "mm": ("millimetre", "millimetres", "مليمتر"),
+    "cm": ("centimetre", "centimetres", "سنتيمتر"),
+    "kWh": ("kilowatt hour", "kilowatt hours", "كيلوواط ساعة"),
+    "box": ("box", "boxes", "علبة"),
+    "roll": ("roll", "rolls", "لفة"),
+    "bbl": ("barrel", "barrels", "برميل"),
+    "mmbtu": ("million British thermal units", "million British thermal units",
+              "مليون وحدة حرارية بريطانية"),
+    "m3": ("cubic metre", "cubic metres", "متر مكعب"),
+    "troy oz": ("troy ounce", "troy ounces", "أونصة"),
+    "dmt": ("dry metric ton", "dry metric tons", "طن متري جاف"),
+    "dmtu": ("dry metric ton unit", "dry metric ton units", "وحدة طن متري جاف"),
+    "sheet": ("sheet", "sheets", "لوح"),
+}
+
+
+@pytest.mark.parametrize("code", UNIT_NAMES)
+@pytest.mark.parametrize("basis,prefix", [(1, ""), (2, "2 "), (2.5, "2.5 "), (1000, "1,000 ")])
+def test_each_unit_counts_in_both_languages(code, basis, prefix):
+    en, ar = UNIT_NAMES[code]
+    one, many, arabic = COUNTED_WORDS[code]
+    assert price_unit(code, basis, name=en) == prefix + (one if basis == 1 else many)
+    assert price_unit(code, basis, name=ar) == prefix + arabic
+
+
+def test_a_counted_code_never_takes_a_plural():
+    assert price_unit("xyz", 50, name="") == "50 xyz"
+    assert price_unit("xyz", 1000, name="") == "1,000 xyz"
 
 
 def test_no_word_anywhere_prints_the_code_as_before():
@@ -122,6 +162,11 @@ def test_a_roll_of_kilograms_in_both_languages():
 def test_one_piece_stays_singular():
     assert price_unit("box", 1, name="box", content_quantity=1.0,
                       content_name="piece", content_code="piece") == "box of 1 piece"
+
+
+def test_boxes_inside_a_container_take_the_same_plural():
+    assert price_unit("box", name="box", content_quantity=2,
+                      content_name="box", content_code="box") == "box of 2 boxes"
 
 
 def test_a_container_with_no_content_prints_its_word_alone():
@@ -220,6 +265,24 @@ def test_a_unit_with_no_word_anywhere_prints_its_code_in_both(seeded):
     assert xyz["unit_ar"] == "xyz"
 
 
+@pytest.mark.parametrize("counts,expected", [
+    (("1000", "500"), ["box of 1,000 pieces", "box of 500 pieces"]),
+    (("1000", "1000"), ["box of 1,000 pieces"]),
+    (("", ""), [""]),
+])
+def test_equal_prices_fold_only_for_the_same_unit(conn, counts, expected):
+    ingest_payloads(conn, entry(), [payload([
+        row(external_variant_id=colour, variant=colour, unit="box" if count else "",
+            content_quantity=count, content_unit="piece" if count else "")
+        for colour, count in zip(("Red", "Blue"), counts)
+    ])])
+    rows = table_payload(conn, "SHOP", fold_variants=True)["rows"]
+    assert sorted(r["unit"] for r in rows) == expected
+    if len(expected) == 1:
+        assert rows[0]["variants"] == 2
+        assert set(rows[0]["variant"].split(", ")) == {"Red", "Blue"}
+
+
 def test_the_export_prints_the_english_word(seeded):
     header, table = export_source_table(seeded, "SHOP")
 
@@ -307,6 +370,21 @@ def test_the_change_feed_prints_what_the_box_holds(seeded):
     feed = recent_changes(seeded, "SHOP")
     moved = next(c for c in feed if c["field_label"] == "price")
     assert moved["unit"] == "box of 1,000 pieces"
+
+
+def test_changes_for_offer_names_the_box_and_its_contents(seeded):
+    from scrapex.changes import changes_for_offer
+
+    # "box" is also its code. A second price move exposes a lost su.name.
+    ingest_payloads(seeded, entry(), [payload([
+        row(external_product_id="P2", product_name_ar="براغي", unit="box",
+            content_quantity="1000", content_unit="piece", price="30.0"),
+        row(external_product_id="P1", product_name_ar="أسمنت", unit="kg", price="38.0"),
+    ], scraped_at="2026-07-21T10:00:00Z")])
+    rows = table_payload(seeded, "SHOP")["rows"]
+    for name, expected in [("براغي", "box of 1,000 pieces"), ("أسمنت", "kilogram")]:
+        changes = changes_for_offer(seeded, _row_by_name(rows, name)["offer_id"])
+        assert [c["unit"] for c in changes if c["field_label"] == "price"] == [expected]
 
 
 # ---- the vocabulary writer fills a row born before its word ------------------

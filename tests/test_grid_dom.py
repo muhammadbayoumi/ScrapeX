@@ -1912,3 +1912,144 @@ def test_the_unit_cell_and_price_cell_follow_the_language_switch(page_factory):
         assert drawn[1]["unit"] == "box", "a row with no unit_ar lost its word in AR"
     finally:
         context.close()
+
+
+def _unit_payload():
+    payload = _payload()
+    for r, (en, ar) in zip(payload["rows"], [
+        ("kilogram", "كيلوجرام"), ("box of 1,000 pieces", "علبة 1,000 قطعة"),
+        ("gram", "جرام"), ("kilogram", "كيلوجرام"),
+    ]):
+        r.update(unit=en, unit_ar=ar)
+    return payload
+
+
+AR = '#grid-lang-toggle [aria-label="Show Arabic fields"]'
+EN = '#grid-lang-toggle [aria-label="Show English fields"]'
+
+
+def test_the_unit_filter_changes_words_but_keeps_the_same_offer(page_factory):
+    page, context = page_factory(_unit_payload())
+    try:
+        page.click(AR)
+        cells = {r["unit"] for r in _cells_drawn(page)}
+        button = '#grid .dg-col[data-field="unit"] .dg-header-filter'
+        page.click(button)
+        choices = page.locator(".setfilter-row:not(.strong)")
+        listed = choices.all_text_contents()
+        assert listed == ["جرام", "علبة 1,000 قطعة", "كيلوجرام"]
+        assert set(listed) == cells
+        page.fill(".setfilter input[type=search]", "علبة")
+        assert choices.all_text_contents() == ["علبة 1,000 قطعة"]
+        choices.click()
+        page.locator(".setfilter-actions button", has_text="Apply").click()
+        assert _shown_and_chips(page) == [[2], ["Unit: is علبة 1,000 قطعة"]]
+
+        page.click(EN)
+        assert _shown_and_chips(page) == [[2], ["Unit: is box of 1,000 pieces"]]
+        page.click(button)
+        assert choices.all_text_contents() == ["box of 1,000 pieces", "gram", "kilogram"]
+        assert choices.first.locator("input").is_checked()
+    finally:
+        context.close()
+
+
+def test_unit_bands_and_nested_parents_follow_the_language_switch(page_factory):
+    page, context = page_factory(_unit_payload())
+    try:
+        page.click(AR)
+        _menu_item(page, "unit", "^Group by")
+        bands = page.locator("#grid .dg-group-cell")
+        bands.first.wait_for()
+        assert set(bands.all_text_contents()) == {
+            "جرام (1)", "علبة 1,000 قطعة (1)", "كيلوجرام (2)"}
+        assert set(page.evaluate(
+            "() => ScrapeXDataGrid.find('#grid').getGroups().map(g => g.getKey())"
+        )) == {"gram", "box of 1,000 pieces", "kilogram"}
+        page.click(EN)
+        assert "kilogram (2)" in bands.all_text_contents()
+
+        page.click(AR)
+        _menu_item(page, "unit", "^Nest rows by this column")
+        parent = page.locator('#grid .dg-cell[data-field="unit"]:has(.dg-tree-toggle)')
+        assert parent.text_content() == "كيلوجرام (2)"
+        page.click(EN)
+        assert parent.text_content() == "kilogram (2)"
+    finally:
+        context.close()
+
+
+def test_the_unit_sort_follows_the_words_on_screen(page_factory):
+    page, context = page_factory(_unit_payload())
+    try:
+        # English puts box before gram. Arabic puts ج before ع.
+        assert _sorted_names(page, "unit", "asc")[0] == "box of 1,000 pieces"
+        page.click(AR)
+        assert [r["unit"] for r in _cells_drawn(page)] == [
+            "جرام", "علبة 1,000 قطعة", "كيلوجرام", "كيلوجرام"]
+        assert _sorted_names(page, "unit", "desc") == [
+            "kilogram", "kilogram", "box of 1,000 pieces", "gram"]
+    finally:
+        context.close()
+
+
+def test_the_unit_sort_keeps_fractional_and_grouped_counts_in_order(page_factory):
+    payload = _payload()
+    for r, count in zip(payload["rows"], ["10", "2.5", "1,000", "2.25"]):
+        r.update(unit=count + " pieces", unit_ar=count + " قطعة")
+    page, context = page_factory(payload)
+    try:
+        page.click(AR)
+        assert _sorted_names(page, "unit", "asc") == [
+            "2.25 pieces", "2.5 pieces", "10 pieces", "1,000 pieces"]
+    finally:
+        context.close()
+
+
+def test_the_unit_and_price_redraw_with_one_half_of_the_pair_hidden(page_factory):
+    payload = _unit_payload()
+    payload["columns"] = [c for c in payload["columns"] if c["key"] != "product_name_ar"]
+    page, context = page_factory(payload)
+    try:
+        assert _cells_drawn(page)[0] == {"unit": "kilogram", "per": " / kilogram"}
+        page.click(AR)
+        assert _cells_drawn(page)[0] == {"unit": "كيلوجرام", "per": " / كيلوجرام"}
+    finally:
+        context.close()
+
+
+def test_the_trade_price_follows_the_language_switch(page_factory):
+    payload = _unit_payload()
+    payload["columns"].insert(3, {"key": "price_trade", "label": "Trade price"})
+    payload["rows"][0]["price_trade"] = 3.5
+    page, context = page_factory(payload)
+    try:
+        trade = page.locator('#grid .dg-row[data-index="0"] .dg-cell[data-field="price_trade"]')
+        assert trade.text_content() == "3.5 SAR / kilogram"
+        page.click(AR)
+        assert trade.text_content() == "3.5 SAR / كيلوجرام"
+    finally:
+        context.close()
+
+
+def test_current_price_and_price_changes_follow_the_language_switch(page_factory):
+    payload = _unit_payload()
+    first, = OFFER_WITH_HISTORY["periods"]
+    moved = "2026-07-31T22:30:00Z"
+    offer = {**OFFER_WITH_HISTORY, "offer": payload["rows"][0], "periods": [
+        dict(first, closed_at=moved),
+        dict(first, first_detected_at=moved, price=4.23, opened_because="price_change"),
+    ]}
+    page, context = page_factory(payload, offer=offer)
+    try:
+        _open_record(page, "history")
+        current = page.locator("#offer-panel .selected-product-price strong")
+        changes = page.locator("#offer-panel .record-card", has_text="Price changes")
+        prices = changes.locator("tbody td:nth-child(3)")
+        assert current.text_content() == "4.23 SAR / kilogram"
+        assert prices.all_text_contents() == ["100 SAR / kilogram", "4.23 SAR / kilogram"]
+        page.click(AR)
+        assert current.text_content() == "4.23 SAR / كيلوجرام"
+        assert prices.all_text_contents() == ["100 SAR / كيلوجرام", "4.23 SAR / كيلوجرام"]
+    finally:
+        context.close()
