@@ -582,9 +582,10 @@ class MagentoGraphqlConnector:
         # ASKED FIRST, BECAUSE A CHARTER THAT CONFIRMS ON THIS ANSWER CANNOT RUN WITHOUT
         # IT. Every row it confirms would be refused at once, not because the shop said
         # anything new but because one side request failed: 143 of madar's offers would
-        # lose the tonne and reopen a price period, and his warehouse holds a run where
-        # exactly this answer came back blank (crawl_run 109). So the run stops before
-        # any other request, with no offer moved and the reason on the job.
+        # lose the tonne, each writing an observation though no price moved, and his
+        # warehouse holds a run where exactly this answer came back blank (crawl_run
+        # 109). So the run stops before any other request, with no offer moved and the
+        # reason on the job.
         ctx["weight_unit"] = self._weight_unit(
             endpoint, notes,
             required=any(confirm and confirm["unit_field"] == "weight_unit"
@@ -611,11 +612,12 @@ class MagentoGraphqlConnector:
         ctx["details_en"] = english.get("details", {})
         # The brand is HALF this store's, and the other half is in the price key.
         # So a failed English pass may not be allowed to publish the Arabic half
-        # alone: that keeps the field set identical while the digest changes,
-        # which the history layer can only read as a price change — on prices
-        # that never moved, into an append-only table. Suppressing BOTH halves
-        # drops `brand` out of the key's field set instead, and the run is then
-        # told apart as fields_changed, which is what actually happened.
+        # alone, as if it were the whole brand: the field set would stay identical
+        # while the digest changed, a key saying the brand changed when only a
+        # request failed. Suppressing BOTH halves drops `brand` out of the key's
+        # field set instead, which says the source told us less this run, which is
+        # what actually happened. Neither opens a price period: a period follows
+        # the price and its currency alone (#1903).
         #
         # Only when enrichment was asked for: without it details_en is empty by
         # design every run, the pair is Arabic-only every run, and suppressing it
@@ -639,6 +641,14 @@ class MagentoGraphqlConnector:
         totals: list = []             # the total_count each page stated, first to last
         reached = False               # the last page the store stated was read
         refusals: Counter[str] = Counter()   # offers whose size the gate refused, by category
+        # The row keys whose refusal is already counted. An offer is counted once,
+        # however many pages list its product: a catalogue that shifts mid-walk
+        # repeats one across a page edge (#2136), the walk builds its rows again,
+        # and counting the second build said the same offer lost its size twice
+        # (finding 7 of #2156). Keyed on the row's identity, so a parent's members
+        # stay the distinct offers they are; custom_json holds the same one-per-
+        # listed-product rule through its `seen` set.
+        counted: set[tuple[str, str]] = set()
         page = 1
         while True:
             token = f"page-{page}"
@@ -681,7 +691,14 @@ class MagentoGraphqlConnector:
                 for built in made:
                     refused = _apply_charter(built, charter, product)
                     if refused is not None:
-                        refusals[refused] += 1
+                        # One refusal is one OFFER: the row's identity is the key
+                        # (finding 7 of #2156), never the product's uid — two
+                        # members of one parent are two offers the gate refused.
+                        key = (built[PRODUCT_PRICES.columns.index("external_product_id")],
+                               built[PRODUCT_PRICES.columns.index("external_variant_id")])
+                        if key not in counted:
+                            counted.add(key)
+                            refusals[refused] += 1
                 page_rows.extend(made)
                 if made and wants_enrichment:
                     # Details hang off the PRICE row's product, so the
@@ -910,12 +927,9 @@ class MagentoGraphqlConnector:
         owner's rule is that a translation the site publishes and we drop is a
         defect, and this store publishes every axis twice.
 
-        Failure degrades to Arabic-only WITH a note. That used to end "prices are
-        never at stake", and it stopped being true the day the brand entered the
-        price key: half a pair («السويدي» without "SWEDY") hashes to a different
-        digest under an UNCHANGED field set, which reads as every offer's price
-        moving. `ok` is therefore part of the answer, and the caller suppresses
-        the pair rather than publishing half of it — see _manufacturer.
+        Failure degrades to Arabic-only WITH a note. `ok` is part of the answer, and
+        the caller suppresses the brand pair WHOLE rather than store half of it,
+        a brand the shop did not publish — see _manufacturer.
         """
         names: dict[str, str] = {}
         axis_labels: dict[str, str] = {}
@@ -1467,11 +1481,12 @@ def _manufacturer(product: dict, details_en: dict,
     """madar's brand, per language, from the store that published it.
 
     `unreliable` is the English store having been asked and having failed. The
-    pair is then suppressed WHOLE. Publishing the Arabic half alone would keep
-    the price key's field set identical while changing its digest, and the only
-    reading of that is "the price moved" — recorded once, in an append-only
-    table, for every offer the source publishes. An absent brand is a smaller,
-    truthful, reversible loss: the next run that reaches the store restores it.
+    pair is then suppressed WHOLE. Both choices cost the same since #1903: each
+    moves every offer's price key, so each writes one observation per offer, and
+    neither opens a price period. What they store differs. Half a pair («السويدي»
+    without "SWEDY") keys every observation on a brand the shop did not publish;
+    no pair keys it on "no brand stated this run", which is what happened, and
+    the next run that reaches the store restores it.
 
     The same `manufacturer` attribute the "More information" panel prints. It
     stays a detail as well as becoming a column: the shop prints it on the page,

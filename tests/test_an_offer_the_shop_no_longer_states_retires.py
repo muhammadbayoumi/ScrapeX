@@ -266,10 +266,14 @@ def test_a_lost_unit_stays_the_same_offer_with_its_history(conn):
 
 
 def test_losing_a_unit_at_the_same_price_is_not_a_price_change(conn):
-    """The unit is in the price key (pricekey.IDENTITY_FIELDS), so a new period opens, the
-    same as when an offer learns its unit. What it must not do is tell him the price moved."""
+    """The unit is in the price key (pricekey.IDENTITY_FIELDS), so losing it writes an
+    observation. Since #1903 it opens no period, because the price did not move, and it
+    must not tell him the price moved either."""
     crawl(conn, [kg()], day=1)
     crawl(conn, [row()], day=2)
+
+    assert conn.execute("SELECT COUNT(*) FROM price_period").fetchone()[0] == 1, (
+        "a unit going blank opened a price period")
 
     assert conn.execute(
         "SELECT COUNT(*) FROM change_event WHERE change_type IN "

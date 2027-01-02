@@ -7,6 +7,7 @@ silent (Q3); a whole source never dies on one bad row.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -982,9 +983,9 @@ def _observation_values(r: dict, observed_at: str) -> dict:
         # The pair rejoined into the string the site published, Arabic
         # first. Splitting the column must not move any offer's identity: the
         # hash sees exactly the text it always saw, so not one of the 1,125
-        # branded offers reports a price change that did not happen. Feeding
-        # the English half alone would change every ALSWEED digest, and drop
-        # brand out of the key entirely for an Arabic-only brand.
+        # branded offers writes an observation for a brand the shop did not
+        # change. Feeding the English half alone would change every ALSWEED
+        # digest, and drop brand out of the key entirely for an Arabic-only brand.
         brand=joined_brand(r.get("brand_ar", ""), r.get("brand", "")),
         # Not collected by any connector yet. Named here so a connector that
         # starts supplying them needs no schema change, and so their arrival is
@@ -1102,15 +1103,15 @@ def ingest_payloads(conn: sqlite3.Connection, entry: SourceEntry,
             result.errors.append(f"payload source_key {payload.source_key} != {entry.source_key}")
             continue
         if payload.kind not in (ExtractKind.PRODUCT_PRICES, ExtractKind.COMMODITY_PRICE,
-                                ExtractKind.ENRICHMENT):
+                                ExtractKind.ENRICHMENT, ExtractKind.EXCHANGE_RATE):
             result.errors.append(f"kind {payload.kind} not ingestable")
             continue
-        if payload.kind == ExtractKind.ENRICHMENT and not any(
-                spec.kind == ExtractKind.ENRICHMENT for spec in entry.extract):
+        if payload.kind in (ExtractKind.ENRICHMENT, ExtractKind.EXCHANGE_RATE) and not any(
+                spec.kind == payload.kind for spec in entry.extract):
             # The scope guard, same rule as everything else: nothing lands that
             # the manifest did not declare (owner principle: له أساس).
             result.errors.append(
-                f"{entry.source_key} does not declare enrichment; payload refused")
+                f"{entry.source_key} does not declare {payload.kind.value}; payload refused")
             continue
         try:
             view = RowView(spec_for(payload.kind), payload.header)
@@ -1120,6 +1121,8 @@ def ingest_payloads(conn: sqlite3.Connection, entry: SourceEntry,
         row_fn = (_ingest_commodity_row if payload.kind == ExtractKind.COMMODITY_PRICE
                   else partial(_ingest_enrichment_row, stated=stated_details)
                   if payload.kind == ExtractKind.ENRICHMENT
+                  else _ingest_exchange_rate_row
+                  if payload.kind == ExtractKind.EXCHANGE_RATE
                   else _ingest_product_row)
         for i, raw in _older_claims_first(view, payload.rows):
             try:
@@ -1383,6 +1386,49 @@ def _ingest_commodity_row(conn, entry, source_id, run_id, c, observed_at,
                  result, job_id)
 
 
+_RATE_TYPES = frozenset({"OFFICIAL", "BUY", "SELL", "MID", "PEG"})
+_ISO_CODE = re.compile(r"[A-Z]{3}")
+_ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _ingest_exchange_rate_row(conn, entry, source_id, run_id, x, observed_at,
+                              result: IngestResult, job_id: int | None = None) -> None:
+    """One central-bank figure into `exchange_rate`, append-only (migration 0029).
+
+    A figure equal to the newest one stored for the same (source, date, pair, kind) adds
+    nothing and counts as a duplicate, so the daily re-read of an unchanged table writes
+    no rows. A different figure is a new row: the bank revised it, and the earlier
+    reading stays. Every field is checked here as well as by the table's CHECKs, so a
+    malformed row is a row error that names the field, not an IntegrityError.
+    """
+    del source_id, observed_at, job_id  # not part of this table's identity
+    day, frm, to = x["rate_date"].strip(), x["from_ccy"].strip(), x["to_ccy"].strip()
+    kind, rate = x["rate_type"].strip(), x["rate"].strip()
+    if not _ISO_DAY.fullmatch(day):
+        raise ValueError(f"rate_date {day!r} is not YYYY-MM-DD")
+    if not (_ISO_CODE.fullmatch(frm) and _ISO_CODE.fullmatch(to)) or frm == to:
+        raise ValueError(f"{frm!r}->{to!r} is not a pair of two currency codes")
+    if kind not in _RATE_TYPES:
+        raise ValueError(f"rate_type {kind!r} is not one of {sorted(_RATE_TYPES)}")
+    value = Decimal(rate)
+    if not value.is_finite() or value <= 0:
+        raise ValueError(f"rate {rate!r} is not a positive number")
+    newest = conn.execute(
+        "SELECT rate FROM exchange_rate WHERE source_key = ? AND rate_date = ? "
+        "AND from_ccy = ? AND to_ccy = ? AND rate_type = ? "
+        "ORDER BY exchange_rate_id DESC LIMIT 1",
+        (entry.source_key, day, frm, to, kind)).fetchone()
+    if newest is not None and Decimal(newest[0]) == value:
+        result.duplicates += 1
+        return
+    conn.execute(
+        "INSERT INTO exchange_rate (source_key, rate_date, from_ccy, to_ccy, rate, rate_type, "
+        "source_name, note, source_url, run_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (entry.source_key, day, frm, to, rate, kind, x["source_name"].strip(),
+         x.get("note", "").strip(), x.get("source_url", "").strip(), run_id))
+    result.observations += 1
+
+
 def _record_implied_rate(conn, entry, c: dict, result: IngestResult) -> None:
     """The exchange rate the PUBLISHER used, read off the row's own pair.
 
@@ -1403,8 +1449,11 @@ def _record_implied_rate(conn, entry, c: dict, result: IngestResult) -> None:
     """
     try:
         currency = (c.get("currency") or "").upper()
-        local = float(c.get("original_price") or 0)
-        usd = float(c.get("converted_usd_price") or 0)
+        # Read by normalize, as the row's own price is: GPP prints 1,000 and more with
+        # comma groups, which float() refused for the same 18 currencies every run
+        # (#2049). The division stays in float, so a rate below 1,000 is unchanged.
+        local = float(parse_money(c.get("original_price") or None) or 0)
+        usd = float(parse_money(c.get("converted_usd_price") or None) or 0)
         if not currency or currency == "USD" or local <= 0 or usd <= 0:
             return
         from datetime import date as _date
@@ -1493,12 +1542,14 @@ def _commodity_to_product_row(c: dict) -> dict:
 
 
 def _same_price_key(held, v: dict) -> bool:
-    """Ingest's one answer to "is this the same price?", for a stored period or row:
-    both of its gates ask it here (pricehistory._same_price asks it again, #2068).
+    """Ingest's one answer to "is this the same price key?", for a stored period or
+    row: both of its gates ask it here.
 
     The same key, built from the same fields. A missing key on either side is no
-    claim, and two keys built from different field sets are never the same price:
-    the source is publishing more (or less), which is a change with its own reason.
+    claim, and two keys built from different field sets are never the same key: the
+    source is publishing more (or less), and the observation that says so is
+    appended. Whether the PERIOD goes on is another question, asked of the price
+    and the currency alone, and `pricehistory._same_price` answers it (#1903).
     """
     if held is None or not held["price_hash"] or not v.get("price_hash"):
         return False
@@ -1530,8 +1581,9 @@ def _still_the_same_price(conn: sqlite3.Connection, offer_id: int, v: dict) -> b
     Only an OPEN period counts: a closed one describes a price that has already
     been superseded, and matching it would resurrect history rather than confirm
     the present. Two keys built from different field sets are never the same
-    price — the source is publishing more (or less), which is a new period with
-    its own reason, not a confirmation.
+    key — the source is publishing more (or less), which is a new observation,
+    not a confirmation. The period it lands in follows the price (#1903), and
+    takes this key once the offer is rebuilt, so the next crawl matches it here.
     """
     if not v.get("price_hash"):
         return False                    # no key, no claim

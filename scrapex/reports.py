@@ -87,7 +87,11 @@ def source_summary(conn: sqlite3.Connection, source_key: str, *,
     s = SourceSummary(source_key=source_key, source_name=row[2] or "",
                       source_name_ar=row[1] or "", base_url=row[3] or "")
 
-    s.products = _scalar(conn, "SELECT COUNT(*) FROM source_product WHERE source_id = ?", (source_id,))
+    # The card's number and Choose Columns' `of_products` are ONE fact (#1977):
+    # every product row, the removed ones kept and marked (#1841's ruling of
+    # 2026-10-31). One query, `fields.count_products`, so the two cannot
+    # disagree again.
+    s.products = fields.count_products(conn, source_key)
     # `totals` is `list_sources`'s count of every source, made once for the listing.
     if totals is None:
         totals = _source_totals(conn)
@@ -2966,6 +2970,9 @@ TABLE_GROUPS: list[tuple[str, str, list[tuple[str, str]]]] = [
          ("selling_unit", "The units prices are quoted in — litre, kg, metre, piece."),
          ("currency_rate", "Rates the sources themselves imply, used only to RANK many "
                            "currencies in one column, never to convert a stored price."),
+         ("exchange_rate", "Exchange rates a central bank published, as it published "
+                           "them: buy, sell, mid, official or a peg, one row per reading, "
+                           "never changed; a revised rate is a new row."),
          ("tax_rule", "What each source says about tax: the rate, the sentence it was read "
                       "from, and the link to it."),
      ]),
