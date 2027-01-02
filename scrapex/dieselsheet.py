@@ -8,8 +8,12 @@ per price change, under the column names the add-in's config already maps:
     previous_price, percentage_change, IsActive, updated_at, data_source, notes
 
 The owner's answers on #2198 (2026-12-19): the lab makes its own sheet, every country the
-store holds is written and active, the global connector is the only source until #2199
-settles how sources combine, and `data_source` names the source.
+store holds is written and active, and `data_source` names the source. The global connector
+gives every country, except one whose official source is ruled first in `OFFICIAL_SOURCES`
+(#2199, one country at a time): from that source's first stored date its own readings are
+the country's series, and the global connector keeps the dates before it. Two sources are
+never averaged and never alternate: a source that lags the official one would otherwise
+write the old price back as a change.
 
 A CHANGE POINT is a date on which a country's price differs from its price before. The
 store keeps a reading per crawl and per back-filled date, so a run of one price collapses
@@ -42,8 +46,11 @@ SHEET_TITLE = "mbi-lab Diesel Prices"
 #: The tab, by the add-in's table name.
 TAB = "T_DIESEL"
 
-#: The one source written until #2199 decides how sources combine (owner, 2026-12-19).
+#: The global connector: every country's source, unless OFFICIAL_SOURCES names a better one.
 SOURCE_KEY = "GPP_ENERGY"
+#: The countries whose official source comes first, by the owner's ruling on each (#2199:
+#: Saudi Arabia, 2027-01-02). A country joins this table on that ruling, never by itself.
+OFFICIAL_SOURCES = {"SA": "ARAMCO_FUEL_SA"}
 MATERIAL = "DIESEL"
 #: The stored unit this sheet accepts, and the word the add-in reads for it.
 UNITS = {"liter": "Litre"}
@@ -67,7 +74,7 @@ def _alpha3(alpha2: str) -> str:
     return found.alpha_3
 
 
-def _readings(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+def _readings(conn: sqlite3.Connection, source_key: str) -> list[sqlite3.Row]:
     return conn.execute(
         """
         SELECT so.country_code_alpha2 AS region, po.business_date AS day, po.price,
@@ -85,7 +92,18 @@ def _readings(conn: sqlite3.Connection) -> list[sqlite3.Row]:
            -- second price beside it: the same rule as reports.py's current-prices join.
            AND sv.status = 'active' AND so.status = 'active'
          ORDER BY so.country_code_alpha2, po.business_date, po.price_observation_id
-        """, (SOURCE_KEY, MATERIAL)).fetchall()
+        """, (source_key, MATERIAL)).fetchall()
+
+
+def _ranked_readings(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """One series per country: the official source from its first date, the global before."""
+    readings = _readings(conn, SOURCE_KEY)
+    for region, source_key in OFFICIAL_SOURCES.items():
+        official = [r for r in _readings(conn, source_key) if r[0] == region]
+        if official:
+            first = official[0][1]      # _readings orders a country's rows by date
+            readings = [r for r in readings if r[0] != region or r[1] < first] + official
+    return readings
 
 
 def _change(previous: float, current: float) -> float:
@@ -95,16 +113,17 @@ def _change(previous: float, current: float) -> float:
 def sheet_rows(conn: sqlite3.Connection) -> list[list]:
     """Every country's change points, by country key and then date, oldest first."""
     by_region: dict[str, dict[str, tuple]] = {}
-    offers: dict[str, int] = {}
-    for r in _readings(conn):
+    offers: dict[tuple[str, str], int] = {}
+    for r in _ranked_readings(conn):
         if not _DAY.fullmatch(r[1] or ""):
             raise DieselSheetError(f"reading {r[5]} has the date {r[1]!r}, not yyyy-mm-dd")
         if r[6] not in UNITS or r[9] != 1:
             raise DieselSheetError(f"reading {r[5]} is priced per {r[9]:g} {r[6]!r}, "
                                    "not per litre")
-        if offers.setdefault(r[0], r[8]) != r[8]:
-            raise DieselSheetError(f"{r[0]} has two live diesel offers ({offers[r[0]]} and "
-                                   f"{r[8]}); one country has one price series")
+        held_offer = offers.setdefault((r[0], r[7]), r[8])
+        if held_offer != r[8]:
+            raise DieselSheetError(f"{r[0]} has two live diesel offers ({held_offer} and "
+                                   f"{r[8]}) from {r[7]}; one country has one price series")
         # Ids ascend within a date. A later reading replaces the earlier only when it
         # differs in price or currency, so a re-crawl that finds the same price keeps the
         # first reading's time and leaves the digest, and the sheet, as they were.
