@@ -1,0 +1,72 @@
+{
+ "light": [
+  {
+   "width": 320,
+   "text": "Google Drive\n\nSign in from the Account button to use these.\n\nBack up to Drive\nUpload to Drive\nCheck the latest backup\nFetch the latest backup\nCreate a spreadsheet\nChoose an existing one\n\nThe backup built 26 October 2026, 8:17 AM has not reached Drive. Upload to Drive sends it. Back up to Drive builds a new one.",
+   "errors": [],
+   "contrast": {
+    "status": 20.28
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": null
+  },
+  {
+   "width": 400,
+   "text": "Google Drive\n\nSign in from the Account button to use these.\n\nBack up to Drive\nUpload to Drive\nCheck the latest backup\nFetch the latest backup\nCreate a spreadsheet\nChoose an existing one\n\nThe backup built 26 October 2026, 8:17 AM has not reached Drive. Upload to Drive sends it. Back up to Drive builds a new one.",
+   "errors": [],
+   "contrast": {
+    "status": 20.28
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": null
+  },
+  {
+   "width": 480,
+   "text": "Google Drive\n\nSign in from the Account button to use these.\n\nBack up to Drive\nUpload to Drive\nCheck the latest backup\nFetch the latest backup\nCreate a spreadsheet\nChoose an existing one\n\nThe backup built 26 October 2026, 8:17 AM has not reached Drive. Upload to Drive sends it. Back up to Drive builds a new one.",
+   "errors": [],
+   "contrast": {
+    "status": 20.28
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": null
+  }
+ ],
+ "dark": [
+  {
+   "width": 320,
+   "text": "Google Drive\n\nSign in from the Account button to use these.\n\nBack up to Drive\nUpload to Drive\nCheck the latest backup\nFetch the latest backup\nCreate a spreadsheet\nChoose an existing one\n\nThe backup built 26 October 2026, 8:17 AM has not reached Drive. Upload to Drive sends it. Back up to Drive builds a new one.",
+   "errors": [],
+   "contrast": {
+    "status": 15.99
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": null
+  },
+  {
+   "width": 400,
+   "text": "Google Drive\n\nSign in from the Account button to use these.\n\nBack up to Drive\nUpload to Drive\nCheck the latest backup\nFetch the latest backup\nCreate a spreadsheet\nChoose an existing one\n\nThe backup built 26 October 2026, 8:17 AM has not reached Drive. Upload to Drive sends it. Back up to Drive builds a new one.",
+   "errors": [],
+   "contrast": {
+    "status": 15.99
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": null
+  },
+  {
+   "width": 480,
+   "text": "Google Drive\n\nSign in from the Account button to use these.\n\nBack up to Drive\nUpload to Drive\nCheck the latest backup\nFetch the latest backup\nCreate a spreadsheet\nChoose an existing one\n\nThe backup built 26 October 2026, 8:17 AM has not reached Drive. Upload to Drive sends it. Back up to Drive builds a new one.",
+   "errors": [],
+   "contrast": {
+    "status": 15.99
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": null
+  }
+ ]
+}

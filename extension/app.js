@@ -12787,6 +12787,9 @@ async function runGoogleAction(button, working, action, {
     // above says how it ended, as Studio's upgrade list gives way to its result.
     if ($(steps)) $(steps).classList.add("hidden");
     googleActionRunning = false;
+    if (unsentBuild) {
+      Object.values(BACKUP_DOORS).forEach((door) => $(door.send)?.classList.remove("hidden"));
+    }
     buttons.forEach((id) => { if ($(id)) $(id).disabled = false; });
   }
 }
@@ -12869,6 +12872,27 @@ function renderJobSteps(listId, steps, {
   const list = $(listId);
   if (!list) return;
   const at = steps.findIndex((step) => step.key === current);
+  const percent = fraction === null ? null
+    : Math.max(0, Math.min(100, Math.round(fraction * 100)));
+  // ONE TICK REPLACES WORDS, NOT THE LIST. Rebuilding it each second dropped what he had
+  // selected, restarted the ring and left the bar's own transition nothing to move.
+  const parts = [steps.length, current, Boolean(count), percent !== null, Boolean(note),
+                 Boolean(warning)].join("|");
+  if (list.dataset.parts === parts && !list.classList.contains("hidden")) {
+    const put = (selector, text) => {
+      const node = list.querySelector(selector);
+      if (node && node.textContent !== text) node.textContent = text;
+    };
+    put(".job-step-count", count);
+    put(".job-step-note", note);
+    put(".job-step-warning > span", warning);
+    if (percent !== null) {
+      list.querySelector(".job-step-bar").setAttribute("aria-valuenow", String(percent));
+      list.querySelector(".job-step-bar-fill").style.inlineSize = `${percent}%`;
+    }
+    return;
+  }
+  list.dataset.parts = parts;
   list.innerHTML = steps.map((step, index) => {
     const tense = index < at ? "done" : index === at ? "current" : "pending";
     const words = tense === "done" ? step.completed
@@ -12879,8 +12903,6 @@ function renderJobSteps(listId, steps, {
       return `<li class="job-step" data-state="${tense}">${mark}`
         + `<div class="job-step-body"><span>${esc(words)}</span></div></li>`;
     }
-    const percent = fraction === null ? null
-      : Math.max(0, Math.min(100, Math.round(fraction * 100)));
     const bar = percent === null ? ""
       : `<div class="job-step-bar" role="progressbar" aria-label="${esc(words)}" `
         + `aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}">`
@@ -12932,24 +12954,45 @@ const BUILD_STALL_MS = 600000;
 //: a panel closed mid-upload leaves nothing behind to clear (W3C Web Locks API).
 const BACKUP_UPLOAD_LOCK = "scrapex-backup-upload";
 
+//: Said of every backup that did not arrive. NOT "the backup already in Drive": a first
+//: backup that fails has none there.
+const DRIVE_UNCHANGED = "Nothing was uploaded, and nothing in Drive changed.";
+
+/** The step a build was on, as the middle of a sentence. */
+function doingOf(shape, key) {
+  const step = shape.find((one) => one.key === key) || shape[0];
+  return step.progress.charAt(0).toLowerCase() + step.progress.slice(1);
+}
+
+/** The panel lost sight of a build. NOT "it stopped": an engine too busy to answer may
+ *  still be building, and the panel cannot tell the two apart. */
+function buildLost(shape, key, what, after = "") {
+  return new Error(`${what} while ${doingOf(shape, key)}, so this panel stopped following `
+    + `the backup. It may still be running.${after} ${DRIVE_UNCHANGED}`);
+}
+
 /** A build that stopped: where, why, and that Drive is as it was (Studio's failed
  *  upgrade says the same of the data, UpgradingState/index.tsx@86c813ec:103-106). */
 function buildStopped(shape, key, why, startedAt = "") {
-  const step = shape.find((one) => one.key === key) || shape[0];
-  const doing = step.progress.charAt(0).toLowerCase() + step.progress.slice(1);
   const which = startedAt ? ` started ${window.ScrapeXTime.format(startedAt, "datetime")}` : "";
-  return new Error(`The backup${which} stopped while ${doing}: ${String(why).replace(/\.$/, "")}. `
-    + "Nothing was uploaded, and the backup already in Drive is untouched.");
+  return new Error(`The backup${which} stopped while ${doingOf(shape, key)}: ${
+    String(why).replace(/\.$/, "")}. ${DRIVE_UNCHANGED}`);
 }
 
-function sayBackingUp(report, startedAt, more = "") {
-  out(report, `Backing up. Started at ${
+/** The card's status line, a live region: rewritten when the step changes and never on a
+ *  tick, so a screen reader hears each step once (WCAG 2.2 SC 4.1.3). */
+function sayBackingUp(report, shape, key, startedAt, more = "") {
+  out(report, `Backing up, step ${shape.findIndex((one) => one.key === key) + 1} of ${
+    shape.length}. Started at ${
     esc(window.ScrapeXTime.format(startedAt, "time"))}.${more}`, "");
 }
 
 /** Follow a build the engine is running, to its end. Returns what it built. */
-async function followBuild(begun, steps) {
+async function followBuild(begun, report, steps) {
+  const say = (key) => sayBackingUp(report, BACKUP_STEPS, key, begun.started_at,
+    " You can close this panel while it builds. The upload to Drive needs it open.");
   let view = buildStepView(begun);
+  say(view.current);
   let moved = "";
   let movedAt = Date.now();
   let answeredAt = Date.now();
@@ -12965,7 +13008,8 @@ async function followBuild(begun, steps) {
     }
     if (!record) {
       if (Date.now() - answeredAt > BUILD_SILENCE_MS) {
-        throw buildStopped(BACKUP_STEPS, view.current, "the engine stopped answering");
+        throw buildLost(BACKUP_STEPS, view.current, "The engine stopped answering",
+                        " Open this page again to see.");
       }
       continue;
     }
@@ -12978,6 +13022,7 @@ async function followBuild(begun, steps) {
     if (record.state === "failed") {
       throw buildStopped(BACKUP_STEPS, record.step, record.detail);
     }
+    if (record.step !== view.current) say(record.step);
     view = buildStepView(record);
     const position = `${record.step}/${record.done}`;
     if (position !== moved) {
@@ -12997,26 +13042,26 @@ async function followThenUpload(token, begun, report, steps) {
   // The names the steps call datasets by. A panel that never opened Run holds none, and
   // without them a step names a dataset by its key.
   sourcesForJobNames();
-  sayBackingUp(report, begun.started_at, " You can close this panel while it builds.");
-  const built = await followBuild(begun, steps);
-  sayBackingUp(report, begun.started_at);
+  const built = await followBuild(begun, report, steps);
+  sayBackingUp(report, BACKUP_STEPS, "upload", begun.started_at);
   return uploadOnce(token, built, steps, BACKUP_STEPS);
 }
 
 /** An engine older than `/api/bundle/start` builds inside one request and says nothing
  *  until it ends, so the build is drawn as one step. */
 async function buildOnOlderEngine(report, steps) {
-  sayBackingUp(report, new Date().toISOString());
+  sayBackingUp(report, BACKUP_STEPS_UNREPORTED, "build", new Date().toISOString());
   renderJobSteps(steps, BACKUP_STEPS_UNREPORTED, {current: "build"});
   try {
     return await api("/api/bundle", { method: "POST" });
   } catch (error) {
     // A 409 is another build, not this one stopping, so its own sentence stands.
     if (error?.status === 409) throw error;
-    throw buildStopped(BACKUP_STEPS_UNREPORTED, "build", isTimeoutError(error)
-      ? "the engine did not finish in time, and may still be building"
-      : error?.kind === "http" && error.message ? error.message
-        : "the engine stopped answering");
+    if (error?.kind === "http" && error.message) {
+      throw buildStopped(BACKUP_STEPS_UNREPORTED, "build", error.message);
+    }
+    throw buildLost(BACKUP_STEPS_UNREPORTED, "build", isTimeoutError(error)
+      ? "The engine did not finish in time" : "The engine stopped answering");
   }
 }
 
@@ -13031,8 +13076,8 @@ async function backUpToDrive(token, report = "drive-msg", steps = "drive-backup-
     // of 2026-10-31 on #1834).
     reply = await raw("/api/bundle/start", {method: "POST"});
   } catch (_) {
-    throw new Error("The backup did not start: the engine could not be reached. "
-      + "Nothing was uploaded, and the backup already in Drive is untouched.");
+    throw new Error(`The backup did not start: the engine could not be reached. ${
+      DRIVE_UNCHANGED}`);
   }
   if (reply.status === 404) {
     return uploadOnce(token, await buildOnOlderEngine(report, steps), steps,
@@ -13040,7 +13085,8 @@ async function backUpToDrive(token, report = "drive-msg", steps = "drive-backup-
   }
   if (!reply.ok) {
     const refused = await reply.json().catch(() => ({}));
-    throw new Error(`The backup did not start: ${refused.detail || reply.statusText}.`);
+    throw new Error(`The backup did not start: ${
+      String(refused.detail || reply.statusText).replace(/\.$/, "")}. ${DRIVE_UNCHANGED}`);
   }
   return followThenUpload(token, await reply.json(), report, steps);
 }
@@ -13054,10 +13100,18 @@ async function backUpToDrive(token, report = "drive-msg", steps = "drive-backup-
  */
 async function uploadOnce(token, built, steps, shape) {
   const upload = async () => {
-    if ((await drivePointer(token))?.name === built.name) {
-      return `${built.name} is already in Drive, in the folder ${FOLDER_NAME}.`;
+    // Offered by `runGoogleAction` when this ends badly, and only then.
+    unsentBuild = built;
+    try {
+      const said = (await drivePointer(token))?.name === built.name
+        ? `${built.name} is already in Drive, in the folder ${FOLDER_NAME}.`
+        : await uploadBuilt(token, built, steps, shape);
+      unsentBuild = null;
+      return said;
+    } catch (error) {
+      error.message += " The backup is still on this computer. Upload to Drive sends it again.";
+      throw error;
     }
-    return uploadBuilt(token, built, steps, shape);
   };
   const said = await navigator.locks.request(BACKUP_UPLOAD_LOCK, {ifAvailable: true},
     (held) => (held ? upload() : null));
@@ -13233,11 +13287,15 @@ async function showBuildOnOpen(name) {
     // Drive's own read failing is the page's to report; nothing is offered on a guess.
     return;
   }
-  if (pointer?.name === record.result.name || googleActionRunning) return;
+  if (googleActionRunning) return;
+  if (pointer?.name === record.result.name) {
+    unsentBuild = null;
+    return;
+  }
   unsentBuild = record.result;
   out(door.report, `The backup built ${
     esc(window.ScrapeXTime.format(record.finished_at, "datetime"))} has not reached Drive. `
-    + "Upload to Drive sends it. Back up now builds a new one.", "");
+    + `Upload to Drive sends it. ${esc($(door.press).textContent.trim())} builds a new one.`, "");
   $(door.send).classList.remove("hidden");
 }
 
@@ -13248,7 +13306,8 @@ function wireBackupDoors() {
     send.addEventListener("click", () => {
       const built = unsentBuild;
       if (!built) return;
-      runGoogleAction(send, "", (token, report, steps) =>
+      runGoogleAction(send, `Uploading the backup built ${
+        window.ScrapeXTime.format(built.created_at, "datetime")}.`, (token, report, steps) =>
         uploadOnce(token, built, steps, BACKUP_STEPS), door);
     });
   }

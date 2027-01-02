@@ -2077,7 +2077,8 @@ button::before,
   /* The card's width, inside a card that does not stretch its children. */
   align-self: stretch;
   gap: var(--sp-2);
-  margin: 0;
+  /* Its own room above and below: one of its two cards has no gap of its own. */
+  margin: var(--sp-2) 0;
   padding: 0;
   list-style: none;
 }
@@ -2150,14 +2151,14 @@ button::before,
 .job-step-bar-fill {
   block-size: 100%;
   background: var(--text);
-  transition: inline-size var(--dur-slow) ease;
+  transition: inline-size var(--dur-slow) var(--ease);
 }
 .job-step-note {
   font-size: var(--fs-xs);
   color: var(--text-subtle);
   overflow-wrap: anywhere;
 }
-/* Past its usual time: the warning colour on the icon, the words in the foreground
+/* Past its usual time: warning-600 on the icon, the words in the foreground
    (the repository's warning-words row, #1542). */
 .job-step-warning {
   display: flex;
@@ -2167,9 +2168,18 @@ button::before,
 }
 .job-step-warning .sx-icon {
   flex: none;
-  color: var(--amber);
+  color: var(--warning-600);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .job-step[data-state="current"] .job-step-mark { animation: none; }
+}
+/* This mode replaces author backgrounds, and the bar is two of them. */
+@media (forced-colors: active) {
+  .job-step-bar { border: 1px solid CanvasText; }
+  .job-step-bar-fill { background: CanvasText; }
+  .job-step[data-state="current"] .job-step-mark {
+    border-color: GrayText;
+    border-block-start-color: CanvasText;
+  }
 }

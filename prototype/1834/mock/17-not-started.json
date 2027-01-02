@@ -1,0 +1,72 @@
+{
+ "light": [
+  {
+   "width": 320,
+   "text": "A backup copies the database, a plain export of every dataset, and a manifest of row counts and checksums into your Drive. This computer keeps the last two.\n\nBack up now\n\nThe backup did not start: the engine could not be reached. Nothing was uploaded, and nothing in Drive changed.",
+   "errors": [],
+   "contrast": {
+    "status": 5.9
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": null
+  },
+  {
+   "width": 400,
+   "text": "A backup copies the database, a plain export of every dataset, and a manifest of row counts and checksums into your Drive. This computer keeps the last two.\n\nBack up now\n\nThe backup did not start: the engine could not be reached. Nothing was uploaded, and nothing in Drive changed.",
+   "errors": [],
+   "contrast": {
+    "status": 5.9
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": null
+  },
+  {
+   "width": 480,
+   "text": "A backup copies the database, a plain export of every dataset, and a manifest of row counts and checksums into your Drive. This computer keeps the last two.\n\nBack up now\n\nThe backup did not start: the engine could not be reached. Nothing was uploaded, and nothing in Drive changed.",
+   "errors": [],
+   "contrast": {
+    "status": 5.9
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": null
+  }
+ ],
+ "dark": [
+  {
+   "width": 320,
+   "text": "A backup copies the database, a plain export of every dataset, and a manifest of row counts and checksums into your Drive. This computer keeps the last two.\n\nBack up now\n\nThe backup did not start: the engine could not be reached. Nothing was uploaded, and nothing in Drive changed.",
+   "errors": [],
+   "contrast": {
+    "status": 7.41
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": null
+  },
+  {
+   "width": 400,
+   "text": "A backup copies the database, a plain export of every dataset, and a manifest of row counts and checksums into your Drive. This computer keeps the last two.\n\nBack up now\n\nThe backup did not start: the engine could not be reached. Nothing was uploaded, and nothing in Drive changed.",
+   "errors": [],
+   "contrast": {
+    "status": 7.41
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": null
+  },
+  {
+   "width": 480,
+   "text": "A backup copies the database, a plain export of every dataset, and a manifest of row counts and checksums into your Drive. This computer keeps the last two.\n\nBack up now\n\nThe backup did not start: the engine could not be reached. Nothing was uploaded, and nothing in Drive changed.",
+   "errors": [],
+   "contrast": {
+    "status": 7.41
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": null
+  }
+ ]
+}

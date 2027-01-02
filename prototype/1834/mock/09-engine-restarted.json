@@ -1,0 +1,126 @@
+{
+ "light": [
+  {
+   "width": 320,
+   "text": "A backup copies the database, a plain export of every dataset, and a manifest of row counts and checksums into your Drive. This computer keeps the last two.\n\nBack up now\n\nThe backup stopped while exporting datasets: the engine restarted, and the build went with it. Nothing was uploaded, and nothing in Drive changed.",
+   "errors": [],
+   "contrast": {
+    "done words": 9.44,
+    "running words": 20.62,
+    "pending words": 5.49,
+    "count": 9.44,
+    "note": 5.49,
+    "status": 5.9,
+    "check on its mark": 10.34,
+    "bar on its track": 18.92,
+    "track on the card": 1.09,
+    "the ring's moving edge": 9.44
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": true
+  },
+  {
+   "width": 400,
+   "text": "A backup copies the database, a plain export of every dataset, and a manifest of row counts and checksums into your Drive. This computer keeps the last two.\n\nBack up now\n\nThe backup stopped while exporting datasets: the engine restarted, and the build went with it. Nothing was uploaded, and nothing in Drive changed.",
+   "errors": [],
+   "contrast": {
+    "done words": 9.44,
+    "running words": 20.62,
+    "pending words": 5.49,
+    "count": 9.44,
+    "note": 5.49,
+    "status": 5.9,
+    "check on its mark": 10.34,
+    "bar on its track": 18.92,
+    "track on the card": 1.09,
+    "the ring's moving edge": 9.44
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": true
+  },
+  {
+   "width": 480,
+   "text": "A backup copies the database, a plain export of every dataset, and a manifest of row counts and checksums into your Drive. This computer keeps the last two.\n\nBack up now\n\nThe backup stopped while exporting datasets: the engine restarted, and the build went with it. Nothing was uploaded, and nothing in Drive changed.",
+   "errors": [],
+   "contrast": {
+    "done words": 9.44,
+    "running words": 20.62,
+    "pending words": 5.49,
+    "count": 9.44,
+    "note": 5.49,
+    "status": 5.9,
+    "check on its mark": 10.34,
+    "bar on its track": 18.92,
+    "track on the card": 1.09,
+    "the ring's moving edge": 9.44
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": true
+  }
+ ],
+ "dark": [
+  {
+   "width": 320,
+   "text": "A backup copies the database, a plain export of every dataset, and a manifest of row counts and checksums into your Drive. This computer keeps the last two.\n\nBack up now\n\nThe backup stopped while exporting datasets: the engine restarted, and the build went with it. Nothing was uploaded, and nothing in Drive changed.",
+   "errors": [],
+   "contrast": {
+    "done words": 9.28,
+    "running words": 15.14,
+    "pending words": 6.18,
+    "count": 9.28,
+    "note": 6.18,
+    "status": 7.41,
+    "check on its mark": 9.25,
+    "bar on its track": 13.41,
+    "track on the card": 1.13,
+    "the ring's moving edge": 9.28
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": true
+  },
+  {
+   "width": 400,
+   "text": "A backup copies the database, a plain export of every dataset, and a manifest of row counts and checksums into your Drive. This computer keeps the last two.\n\nBack up now\n\nThe backup stopped while exporting datasets: the engine restarted, and the build went with it. Nothing was uploaded, and nothing in Drive changed.",
+   "errors": [],
+   "contrast": {
+    "done words": 9.28,
+    "running words": 15.14,
+    "pending words": 6.18,
+    "count": 9.28,
+    "note": 6.18,
+    "status": 7.41,
+    "check on its mark": 9.25,
+    "bar on its track": 13.41,
+    "track on the card": 1.13,
+    "the ring's moving edge": 9.28
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": true
+  },
+  {
+   "width": 480,
+   "text": "A backup copies the database, a plain export of every dataset, and a manifest of row counts and checksums into your Drive. This computer keeps the last two.\n\nBack up now\n\nThe backup stopped while exporting datasets: the engine restarted, and the build went with it. Nothing was uploaded, and nothing in Drive changed.",
+   "errors": [],
+   "contrast": {
+    "done words": 9.28,
+    "running words": 15.14,
+    "pending words": 6.18,
+    "count": 9.28,
+    "note": 6.18,
+    "status": 7.41,
+    "check on its mark": 9.25,
+    "bar on its track": 13.41,
+    "track on the card": 1.13,
+    "the ring's moving edge": 9.28
+   },
+   "wide": [],
+   "page_scrolls_sideways": false,
+   "row_kept_over_a_tick": true
+  }
+ ]
+}
