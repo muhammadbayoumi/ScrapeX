@@ -188,13 +188,93 @@ def test_rows_follow_the_alpha3_key_not_the_stored_alpha2_code(conn):
     assert [r[0] for r in ds.sheet_rows(conn)] == ["AUS", "AUT"]
 
 
-def test_only_the_global_connectors_diesel_is_written(conn):
-    """Until #2199: another source's diesel, and the global connector's petrol, stay out."""
-    _price(conn, _offer(conn, "SA", currency="SAR",
-                        source=(2, "ARAMCO_FUEL_SA", "Saudi Aramco")), "2026-07-25", 1.79, "SAR",
-           run=2)
+ARAMCO = (2, "ARAMCO_FUEL_SA", "Saudi Aramco")
+
+
+def _saudi_rows(conn):
+    return [(r[5], r[4], r[6], r[10]) for r in ds.sheet_rows(conn) if r[0] == "SAU"]
+
+
+def test_a_source_with_no_ruling_and_another_material_stay_out(conn):
+    """#2199 rules one country at a time: a source joins by OFFICIAL_SOURCES, not by existing."""
+    _price(conn, _offer(conn, "AE", currency="AED", source=(3, "UAE_FUEL", "A UAE page")),
+           "2026-07-25", 3.8, "AED", run=3)
     _price(conn, _offer(conn, "EG", material="GASOLINE"), "2026-03-09", 19.0)
+    _price(conn, _offer(conn, "SA", currency="SAR", material="GASOLINE", source=ARAMCO),
+           "2026-07-25", 2.18, "SAR", run=2)
     assert ds.sheet_rows(conn) == []
+
+
+def test_only_saudi_arabia_has_an_official_source_first():
+    """The owner's ruling of 2027-01-02: Aramco now, the other countries one by one (#2199)."""
+    assert ds.OFFICIAL_SOURCES == {"SA": "ARAMCO_FUEL_SA"}
+
+
+def test_the_official_price_is_written_while_the_global_source_still_holds_the_old_one(conn):
+    """The shape stored on 2027-01-02: the global connector was still at 1.79."""
+    world = _offer(conn, "SA", currency="SAR")
+    for day, price in (("2025-01-15", 1.66), ("2026-01-05", 1.79), ("2026-07-25", 1.79),
+                       ("2026-10-05", 1.79)):
+        _price(conn, world, day, price, "SAR")
+    aramco = _offer(conn, "SA", currency="SAR", source=ARAMCO)
+    _price(conn, aramco, "2026-07-25", 1.79, "SAR", run=2)
+    _price(conn, aramco, "2027-01-01", 2.21, "SAR", read="2027-01-01T11:49:03Z", run=2)
+    assert ds.sheet_rows(conn) == [
+        ["SAU", "Saudi Arabia", "SAR", "Litre", 1.66, "2025-01-15", "", "", True,
+         "2026-10-08T07:00:00Z", "Global Petrol Prices", ""],
+        ["SAU", "Saudi Arabia", "SAR", "Litre", 1.79, "2026-01-05", 1.66, 0.078313, True,
+         "2026-10-08T07:00:00Z", "Global Petrol Prices", ""],
+        ["SAU", "Saudi Arabia", "SAR", "Litre", 2.21, "2027-01-01", 1.79, 0.234637, True,
+         "2027-01-01T11:49:03Z", "Saudi Aramco", ""],
+    ]
+
+
+def test_a_global_reading_after_the_official_change_never_writes_the_old_price_back(conn):
+    """The global source lags: read after the rise, it would show a fall, then a rise again.
+
+    A reading between the official source's own dates stays out too."""
+    world = _offer(conn, "SA", currency="SAR")
+    _price(conn, world, "2026-10-05", 1.66, "SAR")
+    _price(conn, world, "2027-01-04", 1.79, "SAR")
+    _price(conn, world, "2027-01-11", 2.21, "SAR")
+    aramco = _offer(conn, "SA", currency="SAR", source=ARAMCO)
+    _price(conn, aramco, "2026-07-25", 1.79, "SAR", run=2)
+    _price(conn, aramco, "2027-01-01", 2.21, "SAR", run=2)
+    assert _saudi_rows(conn) == [("2026-07-25", 1.79, "", "Saudi Aramco"),
+                                 ("2027-01-01", 2.21, 1.79, "Saudi Aramco")]
+
+
+def test_on_the_official_sources_first_date_its_price_wins(conn):
+    _price(conn, _offer(conn, "SA", currency="SAR"), "2026-07-25", 1.66, "SAR")
+    _price(conn, _offer(conn, "SA", currency="SAR", source=ARAMCO), "2026-07-25", 1.79, "SAR",
+           run=2)
+    assert _saudi_rows(conn) == [("2026-07-25", 1.79, "", "Saudi Aramco")]
+
+
+def test_an_official_source_with_no_reading_leaves_the_global_series(conn):
+    _price(conn, _offer(conn, "SA", currency="SAR"), "2026-01-05", 1.79, "SAR")
+    _offer(conn, "SA", currency="SAR", source=ARAMCO)
+    assert _saudi_rows(conn) == [("2026-01-05", 1.79, "", "Global Petrol Prices")]
+
+
+def test_an_official_source_touches_its_own_country_only(conn):
+    """A row an official source holds for another country is not written, and hides nothing."""
+    _price(conn, _offer(conn, "EG"), "2026-10-05", 20.5)
+    _price(conn, _offer(conn, "EG", source=ARAMCO), "2026-07-25", 99.0, run=2)
+    _price(conn, _offer(conn, "SA", currency="SAR", source=ARAMCO), "2026-07-25", 1.79, "SAR",
+           run=2)
+    assert [(r[0], r[5], r[4], r[10]) for r in ds.sheet_rows(conn)] == [
+        ("EGY", "2026-10-05", 20.5, "Global Petrol Prices"),
+        ("SAU", "2026-07-25", 1.79, "Saudi Aramco")]
+
+
+def test_two_live_offers_of_the_official_source_are_refused(conn):
+    first = _offer(conn, "SA", currency="SAR", source=ARAMCO)
+    _price(conn, first, "2026-07-25", 1.79, "SAR", run=2)
+    second = _second_offer(conn, first, segment="wholesale", region="SA", currency="SAR")
+    _price(conn, second, "2026-08-25", 1.5, "SAR", run=2)
+    with pytest.raises(ds.DieselSheetError, match=r"SA has two live diesel offers .* Aramco"):
+        ds.sheet_rows(conn)
 
 
 def test_a_price_not_per_litre_is_refused(conn):
@@ -211,15 +291,16 @@ def test_a_price_per_two_litres_is_refused_not_written_as_litre(conn):
         ds.sheet_rows(conn)
 
 
-def _second_offer(conn, first, *, segment="retail", basis=1, unit_id=3):
+def _second_offer(conn, first, *, segment="retail", basis=1, unit_id=3, region="EG",
+                  currency="EGP"):
     """Another offer on the first one's variant and country, as ingest mints on a re-read."""
     variant = conn.execute("SELECT source_variant_id FROM source_offer WHERE offer_id = ?",
                            (first,)).fetchone()[0]
     return conn.execute(
         "INSERT INTO source_offer (source_variant_id, country_code_alpha2, customer_segment, "
         " basis_quantity, currency, tax_included, selling_unit_id, unit_basis_provenance, "
-        " unit_basis_witness) VALUES (?,'EG',?,?,'EGP',1,?,'stated','w')",
-        (variant, segment, basis, unit_id)).lastrowid
+        " unit_basis_witness) VALUES (?,?,?,?,?,1,?,'stated','w')",
+        (variant, region, segment, basis, currency, unit_id)).lastrowid
 
 
 def test_a_superseded_offer_is_history_and_never_interleaves_with_the_live_one(conn):
