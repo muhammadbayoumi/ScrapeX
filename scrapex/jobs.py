@@ -474,8 +474,13 @@ def site_stop_job(conn: sqlite3.Connection, source_key: str,
     its SITE stopping it and the pages are still on disk. The scheduler asks this before a
     firing (his ruling 2026-10-25), and `/api/sources` reports it, so the panel offers
     Continue on exactly that job and no older one (stage 5, must fix D). Read from the
-    newest finished crawl job naming the source, so a later clean run, cancel or failure
-    answers None, and from the journal, so pages already ingested or cleared answer None.
+    newest crawl job naming the source, so a later clean run, cancel or failure answers
+    None, and so does a run still queued or going, whose pages they now are. And from the
+    journal, so pages already ingested or cleared answer None.
+
+    A SKIPPED FIRING IS NOT A RUN. A slot that comes due while the crawl is going writes a
+    finished `skipped` job newer than it; counted, it hid the stop that came after, and
+    the next firing then cleared the pages.
     `kept_pages` is that journal's count from a caller that has just read it.
     """
     from . import localinbox
@@ -485,11 +490,11 @@ def site_stop_job(conn: sqlite3.Connection, source_key: str,
     if not kept_pages:
         return None
     row = conn.execute(
-        "SELECT job_ref, counters_json FROM crawl_job WHERE job_kind = 'crawl' "
-        "AND finished_at IS NOT NULL AND EXISTS ("
+        "SELECT job_ref, counters_json, finished_at FROM crawl_job "
+        "WHERE job_kind = 'crawl' AND status <> ? AND EXISTS ("
         "  SELECT 1 FROM json_each(crawl_job.source_keys) WHERE value = ?) "
-        "ORDER BY job_id DESC LIMIT 1", (source_key,)).fetchone()
-    if row is None:
+        "ORDER BY job_id DESC LIMIT 1", (JobStatus.SKIPPED.value, source_key)).fetchone()
+    if row is None or row[2] is None:
         return None
     slot = ((json.loads(row[1] or "{}").get(SOURCES_KEY) or {}).get(source_key) or {})
     return row[0] if slot.get("state") == "stopped_by_site" else None
