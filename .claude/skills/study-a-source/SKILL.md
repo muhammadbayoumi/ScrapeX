@@ -27,9 +27,11 @@ below are its shape, generalised.
   constraints.** This is his ruling for every study while the tool is under development
   (2026-10-10, #1618): «للعلم وليس للتطبيق فنحن نطور الاداة». Approvals belong to whoever
   uses the tool, not to the work of building it (2027-01-02, #2279): «انا ابنى الاداة لكن من
-  يستخدمها عليه الحصول على الموافقات». So his request to study or build a source is enough:
-  do not pause it over the terms, ask him for approvals, or make one a condition of the
-  build. Record:
+  يستخدمها عليه الحصول على الموافقات»; «واذا انا وافقت هذا لا يعنى ان اى مستخدمم يجب احصول
+  على اذنه الخاص وان استعماله للاداة على مسؤوليته». So his request to study or build a source
+  is enough: do not pause it over the terms, ask him for approvals, or make one a condition
+  of the build. **Publishing is the exception**: before a company's figures or pictures go
+  into this public repository or a published sheet, ask him once. Record:
   - every `Disallow` or `Allow` line that touches a path the study used, and any
     `Crawl-delay`, from the file `scrapex/robots.py:203` parses;
   - every clause of the terms on automated access, attribution, redistribution and commercial use;
