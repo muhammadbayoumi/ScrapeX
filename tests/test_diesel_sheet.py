@@ -251,6 +251,14 @@ def test_on_the_official_sources_first_date_its_price_wins(conn):
     assert _saudi_rows(conn) == [("2026-07-25", 1.79, "", "Saudi Aramco")]
 
 
+def test_on_that_first_date_an_equal_global_price_is_still_named_by_the_official_source(conn):
+    """The price agrees, so only the source's name tells `<` from `<=` at the boundary."""
+    _price(conn, _offer(conn, "SA", currency="SAR"), "2026-07-25", 1.79, "SAR")
+    _price(conn, _offer(conn, "SA", currency="SAR", source=ARAMCO), "2026-07-25", 1.79, "SAR",
+           run=2)
+    assert _saudi_rows(conn) == [("2026-07-25", 1.79, "", "Saudi Aramco")]
+
+
 def test_an_official_source_with_no_reading_leaves_the_global_series(conn):
     _price(conn, _offer(conn, "SA", currency="SAR"), "2026-01-05", 1.79, "SAR")
     _offer(conn, "SA", currency="SAR", source=ARAMCO)
@@ -426,3 +434,28 @@ def test_the_route_refuses_a_row_it_cannot_state(tmp_path):
     answer = _client(tmp_path, seed).get("/api/diesel/sheet")
     assert answer.status_code == 409
     assert "not per litre" in answer.json()["detail"]
+
+
+@pytest.mark.parametrize("key", [ds.SOURCE_KEY, *ds.OFFICIAL_SOURCES.values()])
+def test_a_source_the_sheet_finds_by_key_is_not_renamed(tmp_path, key):
+    """Under another name its countries would leave the sheet, or take the older price back."""
+    import shutil
+
+    from fastapi.testclient import TestClient
+
+    from scrapex.config import MANIFEST_FILE, load_manifest
+    from scrapex.webui.app import create_app
+
+    manifest = tmp_path / "sources.yaml"            # a rename writes this file
+    shutil.copy(MANIFEST_FILE, manifest)
+    c = dbmod.connect(str(tmp_path / "w.db"))
+    dbmod.migrate(c)
+    c.close()
+    client = TestClient(create_app(tmp_path / "w.db", manifest_path=manifest))
+    answer = client.post(f"/api/sources/{key}/rename", json={"source_key": "ANOTHER_NAME"})
+    assert answer.status_code == 409
+    assert key in answer.json()["detail"] and "diesel sheet" in answer.json()["detail"]
+    assert key in {s.source_key for s in load_manifest(manifest).sources}
+
+    other = client.post("/api/sources/MADAR/rename", json={"source_key": "ANOTHER_NAME"})
+    assert other.status_code == 200, other.text

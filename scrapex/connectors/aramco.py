@@ -3,8 +3,9 @@
 Probed live 2026-07-23: aramco.com/ar/what-we-do/energy-products/retail-fuels
 publishes the month's retail prices under one heading — «أسعار المنتجات لشهر
 يوليو 2026 م (﷼ / لتر)» — followed by value/label pairs (2.18 / بنزين 91 …).
-The heading's month is the SOURCE's own dating for every figure and rides
-source_date. robots.txt allows the path.
+The heading's month is the SOURCE's own dating for every figure: each price
+lands twice, as what we read today and as the source's claim for the 1st of
+that month. robots.txt allows the path.
 
 Parsed from the tag-stripped TEXT, deliberately: the page is a React build
 whose class names churn per release, while the reading order — heading, then
@@ -128,20 +129,25 @@ class AramcoFuelConnector:
                     f"price {price} carries the unmapped label {label!r} — "
                     "dropped OUT LOUD; extend the label map if it is a fuel")
                 continue
-            rows.append(builder.row(
-                # The site's own words, in both languages: «بنزين 91» here and
-                # "Gasoline 91" from the English edition of the same page.
-                material_label=english.get(material, ""),
-                material_label_ar=label,
-                material_key=material, country_code_alpha2=source.default_region or "SA",
-                currency=source.currency or "SAR", unit="liter",
-                tax_included=vat, price=price,
-                provenance="observed",
+            # The site's own words, in both languages: «بنزين 91» here and
+            # "Gasoline 91" from the English edition of the same page.
+            fields = {
+                "material_label": english.get(material, ""),
+                "material_label_ar": label,
+                "material_key": material,
+                "country_code_alpha2": source.default_region or "SA",
+                "currency": source.currency or "SAR", "unit": "liter",
+                "tax_included": vat, "price": price,
                 # The heading's month is the source's own dating — the pump
                 # price it announced FOR that month, not our crawl date.
-                source_date=month,
-                price_basis="original",
-            ))
+                "source_date": month,
+                "price_basis": "original",
+            }
+            rows.append(builder.row(provenance="observed", **fields))
+            # Ingest dates an observed row by the crawl, so the month also lands as the
+            # source's own claim, the way gpp.country_rows lands its page's "Last update".
+            # Read late, the price still starts on the 1st it was announced for (#2199).
+            rows.append(builder.row(provenance="reported", as_of_date=month, **fields))
         yield ScrapedTable(source.source_key, COMMODITY_PRICE.kind, url,
                            builder.header, rows, warnings=warnings)
 

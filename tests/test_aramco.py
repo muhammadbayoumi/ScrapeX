@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from scrapex import db as dbmod
+from scrapex import dieselsheet
 from scrapex.config import ExtractSpec, SourceEntry
 from scrapex.connectors.aramco import (
     AramcoFuelConnector, page_lines, parse_month, parse_pairs,
@@ -77,10 +78,18 @@ def test_pairs_read_in_page_order_and_a_thin_page_is_loud():
 def test_aramco_emits_the_five_official_rows():
     table = next(iter(AramcoFuelConnector(_StubFetcher()).fetch(make_entry())))
     view = RowView(COMMODITY_PRICE, table.header)
-    rows = {view.as_dict(r)["material_key"]: view.as_dict(r) for r in table.rows}
+    read = [view.as_dict(r) for r in table.rows]
+    rows = {r["material_key"]: r for r in read if r["provenance"] == "observed"}
+    claims = {r["material_key"]: r for r in read if r["provenance"] == "reported"}
 
-    assert set(rows) == {"GASOLINE_91", "GASOLINE_95", "GASOLINE_98",
-                         "DIESEL", "KEROSENE"}
+    assert len(read) == 10
+    assert set(rows) == set(claims) == {"GASOLINE_91", "GASOLINE_95", "GASOLINE_98",
+                                        "DIESEL", "KEROSENE"}
+    # The claim is the same price on the same offer, dated to the announced month.
+    for material, claim in claims.items():
+        assert claim == {**rows[material], "provenance": "reported",
+                         "as_of_date": "2026-07-01"}
+        assert rows[material]["as_of_date"] == ""
     g91 = rows["GASOLINE_91"]
     assert g91["price"] == "2.18"
     assert g91["currency"] == "SAR" and g91["unit"] == "liter"
@@ -101,7 +110,7 @@ def test_an_unmapped_label_is_dropped_out_loud():
     table = next(iter(AramcoFuelConnector(_Odd()).fetch(make_entry())))
 
     view = RowView(COMMODITY_PRICE, table.header)
-    assert len(table.rows) == 4
+    assert len(table.rows) == 8        # four fuels, each read today and dated to its month
     assert any("وقود مستقبلي غامض" in w for w in table.warnings), \
         "an unknown fuel label vanished without a word"
 
@@ -126,5 +135,54 @@ def test_aramco_end_to_end_into_warehouse():
         offers = conn.execute("SELECT COUNT(*) FROM source_offer").fetchone()[0]
     finally:
         conn.close()
-    assert result.observations == 5 and not result.errors
+    # Each price twice: the day we read it, and the 1st of the month it was announced for.
+    assert result.observations == 10 and not result.errors
     assert offers == 5
+
+
+def _read_on(conn, day: str, html: str):
+    """One crawl of this page on that day, stored as the job stores it."""
+    class _Page(_StubFetcher):
+        def get(self, url, **kwargs):
+            self.requests_count += 1
+            return _Resp(html)
+
+    entry = make_entry()
+    table = next(iter(AramcoFuelConnector(_Page()).fetch(entry)))
+    payload = table.to_payload().model_copy(update={"scraped_at": f"{day}T07:00:00Z"})
+    result = ingest_payloads(conn, entry, [payload])
+    assert not result.errors
+    return result
+
+
+def _diesel_rows(conn):
+    return [(r[5], r[4], r[6]) for r in dieselsheet.sheet_rows(conn) if r[0] == "SAU"]
+
+
+def test_a_price_read_late_starts_on_the_first_of_its_announced_month():
+    """The PC was off over 1 October: the page is read on the 31st (#2199)."""
+    october = HTML.replace("لشهر يوليو 2026", "لشهر أكتوبر 2026").replace(">1.79<", ">1.95<")
+    assert october.count(">1.95<") == 1 and "أكتوبر 2026" in october
+    conn = dbmod.connect(":memory:")
+    try:
+        dbmod.migrate(conn)
+        _read_on(conn, "2026-07-25", HTML)
+        _read_on(conn, "2026-10-31", october)
+        assert _diesel_rows(conn) == [("2026-07-01", 1.79, ""), ("2026-10-01", 1.95, 1.79)]
+    finally:
+        conn.close()
+
+
+def test_an_unchanged_month_adds_no_row():
+    """August at July's prices: the month is confirmed, and nothing new is stored."""
+    august = HTML.replace("لشهر يوليو 2026", "لشهر أغسطس 2026")
+    assert "أغسطس 2026" in august
+    conn = dbmod.connect(":memory:")
+    try:
+        dbmod.migrate(conn)
+        _read_on(conn, "2026-07-25", HTML)
+        again = _read_on(conn, "2026-08-25", august)
+        assert again.observations == 0
+        assert _diesel_rows(conn) == [("2026-07-01", 1.79, "")]
+    finally:
+        conn.close()
