@@ -18,17 +18,22 @@ price warehouse; General = the generic dataset catalogue, which has no sources y
 whose extraction features are off). Every row here is also summarised there under
 *§3 Not yet assigned*.
 
-**Nothing in this file has been probed. No request has been made to any host in it**, by
-ScrapeX or by me. So there is no `platform` column: it is unknown for every row, and the
-day a row is probed its status becomes `probed → <family>` with the evidence beside it.
+The original queues A and B contain unprobed leads. Record studied candidates
+separately with the evidence and the connector family, if known.
 
 **Every annotation is the owner's own, quoted and not interpreted.** Where he wrote
 `trusted` / `not rated`, a blank means he said nothing — which is **not** the same as
 `not rated`, a judgement he did make.
 
-**Totals: 37 unprobed hosts · 3 leads with no URL · 2 already known to the project.**
+**Totals for queues A and B** · 37 unprobed hosts · 3 leads with no URL · 2 already known to the project.
 
 ---
+
+## Studied candidates
+
+| Host | Scope | Evidence | Status |
+|---|---|---|---|
+| [Liebherr](https://www.liebherr.com/) | Equipment, attachments and specifications | [#2284](https://github.com/muhammadbayoumi/ScrapeX/issues/2284), 2 January 2027 | Partial study, `TBD-probe`. Its paging and its plan are on the issue. No manifest entry. |
 
 ## Queue A — individual leads
 
