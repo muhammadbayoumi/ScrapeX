@@ -703,3 +703,199 @@ def test_resizing_a_short_cell_that_leads_to_the_host_ends_the_crawl(engine_conn
         return state["read_done"] and url.endswith("region_id=1&page=1") and n == 4
     asked = _partition_crawl(engine_conn, refuse)
     assert asked[-1].endswith("region_id=1&page=1") and asked.count(asked[-1]) == 4, asked
+
+
+# ---- hosts that need written consent before automated collection (#2273) ---------------
+
+def test_consent_registry_ships_caterpillar_hosts_without_consent():
+    assert set(config.CONSENT_HOSTS) == {"cat.com", "caterpillar.com"}
+    for entry in config.CONSENT_HOSTS.values():
+        assert entry.consent is None
+        assert entry.record == "#2267"
+
+
+def test_every_consent_entry_is_written_as_the_resolver_reads_it():
+    for key, entry in config.CONSENT_HOSTS.items():
+        assert key == entry.host == canonical_host(entry.host), entry
+        assert "." in entry.host, f"{entry.host}: a bare label would refuse a whole TLD"
+        assert re.fullmatch(r"#\d+", entry.record), f"{entry}: name the issue that records it"
+
+
+@pytest.mark.parametrize("url", [
+    "https://cat.com",
+    "https://www.cat.com/en_ZA/products/new.html",
+    "https://parts.cat.com/",
+    "https://WWW.Cat.com./x",
+    "https://www.caterpillar.com/en/legal-notices.html",
+    "cat.com/x",
+])
+def test_consent_hosts_without_consent_are_refused(url):
+    entry = refused_host(url)
+    assert entry is not None
+    assert entry.reason == config.CONSENT_REASON
+    assert entry.record == "#2267"
+
+
+@pytest.mark.parametrize("url", [
+    "https://notcat.com/",
+    "https://cat.com.eg/",
+    "https://example.com/cat.com",
+])
+def test_consent_host_lookalikes_are_not_refused(url):
+    assert refused_host(url) is None
+
+
+def test_consent_refusal_sentence_is_pinned():
+    assert refusal(refused_host("https://www.cat.com/")) == (
+        "cat.com needs written consent and none is recorded, so ScrapeX sends it nothing (#2267)."
+    )
+
+
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_fetcher_sends_nothing_to_consent_host(wire, method):
+    net = wire(lambda r: httpx.Response(200, text="should never be read"))
+    fetcher = _fetcher()
+    expected = refusal(refused_host("https://www.cat.com/p"))
+    with pytest.raises(HostRefused) as refused:
+        getattr(fetcher, method)("https://www.cat.com/p")
+    assert str(refused.value) == expected
+    assert net.sent == []
+
+
+def test_redirect_into_consent_host_is_refused_without_contacting_it(wire):
+    def answers(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/p":
+            return httpx.Response(302, headers={"Location": "https://www.cat.com/p"})
+        return httpx.Response(404)
+
+    net = wire(answers)
+    expected = refusal(refused_host("https://www.cat.com/p"))
+    with pytest.raises(HostRefused) as refused:
+        _fetcher().get("https://good.example/p")
+    assert str(refused.value) == expected
+    assert net.sent == ["https://good.example/robots.txt", "https://good.example/p"]
+    assert not any("cat.com" in url for url in net.sent)
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_source_entry_refuses_consent_host(active):
+    from pydantic import ValidationError
+
+    from scrapex.config import SourceEntry
+
+    expected = refusal(refused_host("https://www.cat.com"))
+    with pytest.raises(ValidationError) as exc:
+        SourceEntry.model_validate({
+            "source_key": "CAT",
+            "source_name": "Caterpillar",
+            "base_url": "https://www.cat.com",
+            "family": "custom-json-api",
+            "cadence": "manual",
+            "authority": "official",
+            "active": active,
+            "currency": "USD",
+            "default_region": "ZA",
+            "extract": [{"kind": "product_prices", "scope": "census"}],
+        })
+    assert expected in str(exc.value)
+
+
+def test_panel_refuses_adding_consent_host(app_client):
+    client, _, manifest = app_client
+    before = manifest.read_bytes()
+    expected = refusal(refused_host("https://www.cat.com"))
+    answer = client.post("/api/sources", json={
+        "source_key": "CAT_NEW", "source_name": "Caterpillar", "base_url": "https://www.cat.com",
+        "family": "woocommerce-storeapi", "kind": "product_prices", "scope": "census"})
+    assert answer.status_code == 400
+    assert answer.json()["detail"] == expected
+    assert manifest.read_bytes() == before
+
+
+def test_manual_run_refuses_leftover_consent_host_registration(app_client):
+    from scrapex import db as dbmod
+    from scrapex.sourceresolver import RefusedSource, SourceResolver
+
+    client, database, _ = app_client
+    expected = refusal(refused_host("https://www.cat.com"))
+    conn = dbmod.connect(database)
+    conn.execute("INSERT INTO source_site (source_key, source_name, base_url) "
+                 "VALUES ('CAT', 'Caterpillar', 'https://www.cat.com')")
+    conn.commit()
+    conn.close()
+    resolver = SourceResolver(_EmptyManifest(), lambda: dbmod.connect(database))
+    with pytest.raises(RefusedSource) as refused:
+        resolver.get("CAT")
+    assert str(refused.value) == expected
+    answer = client.post("/api/jobs", json={"source_keys": ["CAT"]})
+    assert answer.status_code == 400 and answer.json()["detail"] == expected
+    conn = dbmod.connect(database)
+    assert conn.execute("SELECT COUNT(*) FROM crawl_job").fetchone()[0] == 0
+    conn.close()
+
+
+def test_scheduled_run_refuses_leftover_consent_host_registration(app_client):
+    from datetime import timedelta
+
+    from scrapex import db as dbmod
+    from scrapex.scheduler import fire_due, upsert_schedule, utcnow
+    from scrapex.sourceresolver import SourceResolver
+
+    _, database, _ = app_client
+    conn = dbmod.connect(database)
+    conn.execute("INSERT INTO source_site (source_key, source_name, base_url) "
+                 "VALUES ('CAT', 'Caterpillar', 'https://www.cat.com')")
+    upsert_schedule(conn, "CAT", frequency="daily", run_at="00:00", run_mode="update")
+    conn.execute("UPDATE schedule SET next_run_at = ? WHERE source_key = 'CAT'",
+                 ((utcnow() - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),))
+    conn.commit()
+    resolver = SourceResolver(_EmptyManifest(), lambda: dbmod.connect(database))
+    assert fire_due(conn, manifest=resolver) == []
+    assert conn.execute("SELECT COUNT(*) FROM crawl_job").fetchone()[0] == 0
+    row = conn.execute("SELECT next_run_at FROM schedule WHERE source_key = 'CAT'").fetchone()
+    assert row[0] > utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn.close()
+
+
+def test_consent_host_with_recorded_consent_is_allowed_and_without_is_refused(monkeypatch, wire):
+    from datetime import date
+
+    with_consent = config.ConsentHost(
+        "consent.example",
+        "#1",
+        config.Consent(date.today().isoformat(), "Legal Department", "equipment specs"),
+    )
+    monkeypatch.setitem(config.CONSENT_HOSTS, "consent.example", with_consent)
+    assert refused_host("https://consent.example/p") is None
+    net = wire(lambda r: httpx.Response(200, text="ok"))
+    assert _fetcher().get("https://consent.example/p").text == "ok"
+    assert net.sent == ["https://consent.example/robots.txt", "https://consent.example/p"]
+
+    without_consent = config.ConsentHost("consent.example", "#1")
+    monkeypatch.setitem(config.CONSENT_HOSTS, "consent.example", without_consent)
+    expected = refusal(refused_host("https://consent.example/p"))
+    net2 = wire(lambda r: httpx.Response(200, text="should never be read"))
+    with pytest.raises(HostRefused) as refused:
+        _fetcher().get("https://consent.example/p")
+    assert str(refused.value) == expected
+    assert net2.sent == []
+
+
+def test_consent_validation_refuses_bad_fields_and_accepts_today():
+    from datetime import date, timedelta
+
+    today = date.today()
+    tomorrow = (today + timedelta(days=1)).isoformat()
+
+    for bad_date in ("", "20270102", "2027-02-30", tomorrow):
+        with pytest.raises(ValueError, match="given_on"):
+            config.Consent(bad_date, "Legal Department", "equipment specs")
+
+    with pytest.raises(ValueError, match="given_by"):
+        config.Consent(today.isoformat(), "  ", "equipment specs")
+
+    with pytest.raises(ValueError, match="covers"):
+        config.Consent(today.isoformat(), "Legal Department", "")
+
+    valid = config.Consent(today.isoformat(), "Legal Department", "equipment specs")
+    assert valid.given_on == today.isoformat()

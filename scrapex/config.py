@@ -11,6 +11,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, fields
+from datetime import date
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -201,6 +202,48 @@ REFUSED_HOSTS: dict[str, RefusedHost] = {entry.host: entry for entry in [
     RefusedHost("ahrambc.com", "served a malware page", "#1644"),
 ]}
 
+CONSENT_REASON = "needs written consent and none is recorded"
+
+_CONSENT_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+
+
+@dataclass(frozen=True)
+class Consent:
+    given_on: str
+    given_by: str
+    covers: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.given_on, str) or not _CONSENT_DATE_RE.fullmatch(self.given_on):
+            raise ValueError(f"given_on must be YYYY-MM-DD, got {self.given_on!r}")
+        try:
+            parsed = date.fromisoformat(self.given_on)
+        except ValueError as exc:
+            raise ValueError(f"given_on is not a real date: {self.given_on!r}") from exc
+        if parsed > date.today():
+            raise ValueError(f"given_on cannot be in the future: {self.given_on!r}")
+        if not isinstance(self.given_by, str) or not self.given_by.strip():
+            raise ValueError("given_by must not be empty")
+        if not isinstance(self.covers, str) or not self.covers.strip():
+            raise ValueError("covers must not be empty")
+
+
+@dataclass(frozen=True)
+class ConsentHost:
+    host: str
+    record: str
+    consent: Consent | None = None
+
+
+# These sites' terms ask for written consent before automated collection.
+# The consent is recorded here, in a reviewed change, and nowhere else.
+# `given_by` is a role or a department and never a person's name, because this
+# repository is public.
+CONSENT_HOSTS: dict[str, ConsentHost] = {entry.host: entry for entry in [
+    ConsentHost("cat.com", "#2267"),
+    ConsentHost("caterpillar.com", "#2267"),
+]}
+
 _IDEOGRAPHIC_DOTS = re.compile("[。．｡]")
 
 
@@ -234,9 +277,13 @@ def refused_host(url: str) -> RefusedHost | None:
     host = canonical_host(url)
     labels = host.split(".")
     for start in range(len(labels)):
-        entry = REFUSED_HOSTS.get(".".join(labels[start:]))
+        name = ".".join(labels[start:])
+        entry = REFUSED_HOSTS.get(name)
         if entry is not None:
             return entry
+        gated = CONSENT_HOSTS.get(name)
+        if gated is not None and gated.consent is None:
+            return RefusedHost(gated.host, CONSENT_REASON, gated.record)
     return None
 
 
