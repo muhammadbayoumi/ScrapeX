@@ -264,9 +264,12 @@ const ageAdvice = (days, whose) => days
 
 /** One stopped site's sentence. The cause is the engine's own short form. Continue is
  *  named only where it is offered (`live`); the scheduled clause only where one will fire. */
-export function stoppedLine(stop, {site, live, next, staleDays = 0, onJobs = false}) {
+export function stoppedLine(stop, {site, live, next, staleDays = 0, onJobs = false,
+                                   latest = true}) {
   const cause = `The crawl of ${site} stopped: ${stop.why}.`;
-  if (!stop.kept) return `${cause} No page was kept: a new run reads it from the top.`;
+  if (!stop.kept) {
+    return `${cause} No page was kept${latest ? ": a new run reads it from the top" : ""}.`;
+  }
   if (!live) return `${cause} ${pageCount(stop.kept)} ${stop.kept === 1 ? "was" : "were"} kept then.`;
   const age = ageAdvice(staleDays, "Its");
   // Off the Jobs page there is no Continue to press: say where it is.

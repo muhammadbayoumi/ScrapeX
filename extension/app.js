@@ -6971,7 +6971,7 @@ function renderActivity(job) {
   // WHY IT ENDED, which only the Jobs row said: Activity read `failed` over counters
   // of 0 and no reason. The Jobs row's rule, so a skip's reason stays muted (#1596).
   const reason = $("act-error");
-  reason.textContent = job.error_summary || "";
+  if (job.error_summary || !reason.dataset.shape) reason.textContent = job.error_summary || "";
   reason.className =
     `${summaryClass(job.status)} job-clamp text-xs${job.error_summary ? "" : " hidden"}`;
   // MOCK-R4: Activity said "Stopped by site" and no reason: a stop has no error_summary.
@@ -6991,7 +6991,8 @@ function renderActivity(job) {
 }
 
 window.__mockRenderActivity = renderActivity;   // the drawing script's hooks, never built
-window.__mockNotice = (jobs) => noticeWords(jobs, state.sources, hostOfKey);
+// The built notice waits for the sources: written before them it calls a live Continue past.
+window.__mockNotice = async (jobs) => { await sourcesForJobNames(); return noticeWords(jobs, state.sources, hostOfKey); };
 
 // Every row states what it measures. The politeness rows (304s, pace) are the
 // owner's own asks: they are the clearest sign a recurring crawl is being cheap
@@ -7181,13 +7182,11 @@ function renderMiniplayer(job, queued) {
   const spoken = backoffLook(job)?.word.toLowerCase();
   const title = $("mini-title");
   if (title.textContent !== `${named} — ${spoken || statusWords(job.status)}`) {
-    title.textContent = spoken ? named : `${named} — ${statusWords(job.status)}`;
-    if (spoken) {
-      const aside = document.createElement("span");
-      aside.className = "visually-hidden";
-      aside.textContent = ` — ${spoken}`;
-      title.append(aside);
-    }
+    const aside = document.createElement("span");
+    aside.className = "visually-hidden";
+    aside.textContent = ` — ${spoken}`;
+    // One write, so the region speaks once.
+    title.replaceChildren(...(spoken ? [named, aside] : [`${named} — ${statusWords(job.status)}`]));
   }
   const prog = miniProgress(job);
   $("mini-pct").textContent = backoffShort(job, job.__now ?? Date.now()) || prog.text;   // MOCK-R2
@@ -7236,7 +7235,7 @@ function noticeActiveSet(jobs) {
   const changed = refs.size !== before.size || [...refs].some((ref) => !before.has(ref));
   if (changed && currentViewName() === "jobs") loadJobs();
   // Run's Continue chip follows the active jobs (crawlIsLive).
-  if (changed && currentViewName() === "run") { state.activeJobs = jobs; renderSites(); }
+  if (changed) { state.activeJobs = jobs; renderSites(); }
   // A FIRING MAKES A JOB AND RE-ARMS ITS SLOT: a job that appeared, and only that, has the
   // Schedules page read its list again. One that ended is drawn from the panel's own
   // reload (redrawWhatTheJobChanged, then schedulesAfterJobEnd), with no read of its own.
@@ -9668,7 +9667,7 @@ const hostOfKey = (key) => domainOf(sourceOf(key, state.sources)?.base_url || ke
 /** MOCK-R5 (#1772): the wait, or the site's stop, in words: one writer for the Jobs row and
  *  Activity. Each part is a node of its own, written only when its words change: a tick that
  *  rebuilt the sentence dropped what he had selected. The countdown is a role="timer". */
-function fillStopOrWait(note, job, {continuable = [], nextRun = () => "", onJobs = false} = {}) {
+function fillStopOrWait(note, job, {continuable = [], nextRun = () => "", onJobs = false, latest = true} = {}) {
   const wait = backoffParts(job, hostOfKey, job.__now ?? Date.now());
   const stops = stoppedSites(job);
   if (!wait && !stops.length) return false;
@@ -9677,7 +9676,7 @@ function fillStopOrWait(note, job, {continuable = [], nextRun = () => "", onJobs
     : !isSettled(job) ? `Stopped already: ${stops.map((stop) => `${hostOfKey(stop.key)} (${
       stop.kept ? `${pageCount(stop.kept)} kept` : "no page kept"})`).join(", ")}.`
     : stops.length > 1 ? stoppedSummary(stops, hostOfKey, {continuable, stale, onJobs})
-    : stoppedLine(stops[0], {site: hostOfKey(stops[0].key), onJobs,
+    : stoppedLine(stops[0], {site: hostOfKey(stops[0].key), onJobs, latest,
                              live: continuable.includes(stops[0].key),
                              next: nextRun(stops[0].key), staleDays: stale(stops[0].key)});
   if (note.dataset.shape !== "parts") {
@@ -9749,7 +9748,8 @@ function fillWaysOn(row, job, continuable, fresh, down) {
         if (press.getAttribute("aria-disabled") === "true") return;
         if (anew) setUpNewRun(key); else pressContinue(jobsPage.jobs.get(ref)?.job || job, key);
       });
-      (many ? several : slot).append(press);
+      // The longer label takes the line of its own too: beside it, 320 px cut the status.
+      (many || anew ? several : slot).append(press);
     }
     const busy = !anew && jobsPage.pressing.has(`${ref}:${key}`);
     jobsText(press, anew ? "Set up a new run" : busy ? "Continuing…"
@@ -9840,7 +9840,8 @@ function fillJobRow(row, job, { down = false } = {}) {
 
   jobsText(jobsPart(row, "time"), when);
 
-  const fraction = progressFraction(job);
+  // A stop that kept nothing got nowhere: an empty bar over "0 of 1 source(s)" says no more.
+  const fraction = isSettled(job) && stoppedSites(job).length ? null : progressFraction(job);
   const barline = jobsPart(row, "barline");
   barline.classList.toggle("hidden", fraction === null);
   if (fraction !== null) {
@@ -9858,13 +9859,14 @@ function fillJobRow(row, job, { down = false } = {}) {
     return one && one.enabled !== false && source?.active && one.next_run_at
       ? window.ScrapeXTime.format(one.next_run_at, "short") : "";
   };
-  if (!fillStopOrWait(note, job, {continuable, nextRun})) {
+  const fresh = needsNewRun(job, sources, (key) => newest.get(key));
+  if (!fillStopOrWait(note, job, {continuable, nextRun, latest: Boolean(fresh)})) {
     const waiting = jobWaitingLine(job);
     delete note.dataset.shape;
     jobsText(note, waiting);
     note.classList.toggle("hidden", !waiting);
   }
-  fillWaysOn(row, job, continuable, needsNewRun(job, sources, (key) => newest.get(key)), down);
+  fillWaysOn(row, job, continuable, fresh, down);
 
   // THE FAILURE: two lines, then View log (his choice B). Its toggle opens the log here.
   const failure = jobsPart(row, "failure");
