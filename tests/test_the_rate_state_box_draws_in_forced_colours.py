@@ -59,12 +59,16 @@ def test_in_forced_colours_the_box_has_a_border_and_its_dot_is_canvas_text(
     assert seen["border"] == ["solid", 1.0, seen["text"]], seen
     assert seen["dot"] == seen["text"], seen
     if selector.endswith("-excel"):
-        assert page.eval_on_selector(selector, """box => {
-          const style = getComputedStyle(box);
-          const detail = getComputedStyle(box.lastElementChild);
-          return style.flexDirection === 'column' && style.alignItems === 'flex-start'
-            && detail.maxWidth === 'none' && detail.textAlign === 'start';
+        # Where the detail is drawn, not align-items' word: Chromium 151 reads it back as
+        # `flex-start` and 159 as `flow-start`.
+        drawn = page.eval_on_selector(selector, """box => {
+          const title = box.firstElementChild.getBoundingClientRect();
+          const detail = box.lastElementChild.getBoundingClientRect();
+          const style = getComputedStyle(box.lastElementChild);
+          return {below: detail.top >= title.bottom, indent: detail.left - title.left,
+                  maxWidth: style.maxWidth, textAlign: style.textAlign};
         }""")
+        assert drawn == {"below": True, "indent": 0, "maxWidth": "none", "textAlign": "start"}
 
 
 @pytest.mark.parametrize("selector", BOXES)
