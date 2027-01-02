@@ -6,6 +6,11 @@ second Sheet runs the other way — the Apps Script staging inbox `scrapex funne
 posts to (`scrapex/funnel.py` → `apps_script/` → `scrapex/ingest.py`). **It collects in
 categories; price is one of them, not the whole tool.**
 
+**Before you plan or build, read the owner's platform architecture:**
+https://github.com/muhammadbayoumi/Xadd-in/blob/main/docs/platform/architecture.md.
+It is the one source for how all the owner's projects are built; nothing here copies it. With
+no network, your task quotes the rules you need: follow those.
+
 ## The loop
 
 1. **Measure before you change.** A real `file:line` beats a plausible reading.
