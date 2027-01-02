@@ -496,9 +496,10 @@ def joined_brand(arabic: str | None, latin: str | None) -> str:
 
     This is what reaches the price key, so that splitting a brand into two
     columns is a change of PRESENTATION and not of identity: every offer's
-    existing price hash stays byte-identical and no phantom price change is
-    reported. Rejoining latin-first would change every digest, which is the
-    whole reason the order is stated here once instead of at the call site.
+    existing price hash stays byte-identical, and no offer writes an observation
+    for a brand the shop did not change. Rejoining latin-first would change every
+    digest, which is the whole reason the order is stated here once instead of at
+    the call site.
     """
     return " ".join(part for part in ((arabic or "").strip(), (latin or "").strip()) if part)
 
