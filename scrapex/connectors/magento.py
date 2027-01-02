@@ -514,9 +514,10 @@ def _apply_charter(row: list[str], charter, product: dict | None = None) -> str 
         # where the weight agrees. A name is a size the gate covers, so outside a
         # believed category that kg is refused with the rest rather than kept
         # (#1873). Inside one it stands, as 1640's 25 kg does.
+        # Even there it goes when the offer's weight contradicts the size field (#2134).
         if refused is None and row[at("unit")] and not charter.believes(decision.category):
             refused = decision.category
-        if refused is not None:
+        if refused is not None or decision.refuted:
             row[at("unit")] = ""
             row[at("basis_quantity")] = ""
         return refused
@@ -582,13 +583,16 @@ class MagentoGraphqlConnector:
         # ASKED FIRST, BECAUSE A CHARTER THAT CONFIRMS ON THIS ANSWER CANNOT RUN WITHOUT
         # IT. Every row it confirms would be refused at once, not because the shop said
         # anything new but because one side request failed: 143 of madar's offers would
-        # lose the tonne and reopen a price period, and his warehouse holds a run where
-        # exactly this answer came back blank (crawl_run 109). So the run stops before
-        # any other request, with no offer moved and the reason on the job.
+        # lose the tonne, each writing an observation though no price moved, and his
+        # warehouse holds a run where exactly this answer came back blank (crawl_run
+        # 109). So the run stops before any other request, with no offer moved and the
+        # reason on the job.
+        # A charter that refutes on this answer needs it too, because without it
+        # the charter would read a size the offer's weight contradicts.
         ctx["weight_unit"] = self._weight_unit(
             endpoint, notes,
-            required=any(confirm and confirm["unit_field"] == "weight_unit"
-                         for confirm in (charter.confirms if charter else ())))
+            required=any(rule and rule["unit_field"] == "weight_unit"
+                         for rule in (charter.confirms + charter.refuters if charter else ())))
         # NOT REQUIRED, by his answer of 2026-12-07 on #1873 («أكمل الزحف كما في
         # main»): a tree that fails or names nothing leaves the run going, as on
         # main, with the warning its reader appends naming the failure. Every size
@@ -611,11 +615,12 @@ class MagentoGraphqlConnector:
         ctx["details_en"] = english.get("details", {})
         # The brand is HALF this store's, and the other half is in the price key.
         # So a failed English pass may not be allowed to publish the Arabic half
-        # alone: that keeps the field set identical while the digest changes,
-        # which the history layer can only read as a price change — on prices
-        # that never moved, into an append-only table. Suppressing BOTH halves
-        # drops `brand` out of the key's field set instead, and the run is then
-        # told apart as fields_changed, which is what actually happened.
+        # alone, as if it were the whole brand: the field set would stay identical
+        # while the digest changed, a key saying the brand changed when only a
+        # request failed. Suppressing BOTH halves drops `brand` out of the key's
+        # field set instead, which says the source told us less this run, which is
+        # what actually happened. Neither opens a price period: a period follows
+        # the price and its currency alone (#1903).
         #
         # Only when enrichment was asked for: without it details_en is empty by
         # design every run, the pair is Arabic-only every run, and suppressing it
@@ -925,12 +930,9 @@ class MagentoGraphqlConnector:
         owner's rule is that a translation the site publishes and we drop is a
         defect, and this store publishes every axis twice.
 
-        Failure degrades to Arabic-only WITH a note. That used to end "prices are
-        never at stake", and it stopped being true the day the brand entered the
-        price key: half a pair («السويدي» without "SWEDY") hashes to a different
-        digest under an UNCHANGED field set, which reads as every offer's price
-        moving. `ok` is therefore part of the answer, and the caller suppresses
-        the pair rather than publishing half of it — see _manufacturer.
+        Failure degrades to Arabic-only WITH a note. `ok` is part of the answer, and
+        the caller suppresses the brand pair WHOLE rather than store half of it,
+        a brand the shop did not publish — see _manufacturer.
         """
         names: dict[str, str] = {}
         axis_labels: dict[str, str] = {}
@@ -1482,11 +1484,12 @@ def _manufacturer(product: dict, details_en: dict,
     """madar's brand, per language, from the store that published it.
 
     `unreliable` is the English store having been asked and having failed. The
-    pair is then suppressed WHOLE. Publishing the Arabic half alone would keep
-    the price key's field set identical while changing its digest, and the only
-    reading of that is "the price moved" — recorded once, in an append-only
-    table, for every offer the source publishes. An absent brand is a smaller,
-    truthful, reversible loss: the next run that reaches the store restores it.
+    pair is then suppressed WHOLE. Both choices cost the same since #1903: each
+    moves every offer's price key, so each writes one observation per offer, and
+    neither opens a price period. What they store differs. Half a pair («السويدي»
+    without "SWEDY") keys every observation on a brand the shop did not publish;
+    no pair keys it on "no brand stated this run", which is what happened, and
+    the next run that reaches the store restores it.
 
     The same `manufacturer` attribute the "More information" panel prints. It
     stays a detail as well as becoming a column: the shop prints it on the page,
