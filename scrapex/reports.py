@@ -1517,21 +1517,11 @@ def _group_sorted(labels: list[str], groups: dict[str, str]) -> list[str]:
 
 def _promoted_pairs(conn: sqlite3.Connection, source_key: str,
                     ) -> tuple[dict[int, dict[str, str]], dict[str, str], dict[str, str]]:
-    """The details he promoted AND their language twins, for the table payload:
-    {source_product_id: {attribute_code: value}}, {attribute_code: label} and
-    {attribute_code: detail group}, keyed by CODE.
+    """Return each product's promoted values, the labels and the detail groups by code.
 
-    #1831 part (2), his ruling of 2026-10-26: under AR|EN a site-named column's
-    English and Arabic rows are ONE column, paired by code as the record panel
-    already pairs them (pairByLanguage, design/grid.js). The tick stores one code
-    (source_attribute_promotion, what POST /api/promotable writes); the twin is
-    read from rows the crawl already stored, so Choose Columns keeps listing the
-    code he ticked, and demoting it takes the whole pair out. Keyed by LABEL the
-    two languages were two columns — and «عدد الخطوط», the Arabic label of TWO
-    codes (`gangs_ar`, `number_of_ways_ar`), was one column for two facts.
-
-    The export keeps its label keys and no twins: `_filter_values` — the full
-    export does not change (#1828).
+    A tick stores one code. Read its other language too when the site supplies it.
+    The table pairs languages by code because two codes can share a label
+    (#1831). The export still uses `_filter_values`.
     """
     promoted = fields.promoted_attributes(conn, source_key)
     # The unmarked code is English, `_ar` is Arabic (0039) — the same rule the
@@ -2469,15 +2459,27 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
     extra: list[str] = []
     for row in shaped:
         for code in pivoted.get(row.get("source_product_id") or -1, {}):
-            if code not in extra and code not in labels:
+            if code not in extra:
                 extra.append(code)
     rank = {name: position for position, name in enumerate(DETAIL_GROUP_ORDER)}
     extra.sort(key=lambda code: (rank.get(pair_groups.get(code, ""), len(rank)),
                                  pair_labels.get(code, code), code))
+    # Choose Columns matches the label a publish registers. Two codes can
+    # share that label, and it can also be one of our own keys.
+    taken = set(labels)
+    for row in shaped:
+        taken.update(row)
+    pair_keys: dict[str, str] = {}
+    for code in extra:
+        label = pair_labels[code]
+        key = f"{label} ({code})" if label in taken else label
+        pair_keys[code] = key
+        taken.add(key)
+
     for row in shaped:
         values = pivoted.get(row.pop("source_product_id", None) or -1, {})
-        for code in extra:
-            row[code] = values.get(code, "")
+        for code, key in pair_keys.items():
+            row[key] = values.get(code, "")
 
     # NOTHING is normalised on the way out. This payload carries what the site
     # published, padding included, because the record is the record.
@@ -2504,14 +2506,9 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                         conn, source_key,
                         [key for key, _ in BROWSE_COLUMNS
                          if key in present and key not in hidden])]
-                   # Named the way the SITE names them, like the export — keyed
-                   # by CODE so a pair's two languages are two keys the switch
-                   # can swap, and two codes that share one Arabic label keep
-                   # two columns (#1831 part 2). The label is still the site's.
-                   # Hidden names either key: the code, or the label a publish
-                   # registers against the export it printed (#1828).
-                   + [{"key": code, "label": pair_labels[code]} for code in extra
-                      if code not in hidden and pair_labels[code] not in hidden],
+                   # Hiding a registered label hides every column that carries it.
+                   + [{"key": key, "label": pair_labels[code]}
+                      for code, key in pair_keys.items() if pair_labels[code] not in hidden],
         "rows": shaped,
         "tax_states": tax_states,
         "total": total,
@@ -2539,14 +2536,11 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
         "population": total,
         "filtered_by": {"nodes": [], "mode": "any"},
         "tree": _tree_shape(shaped),
-        # The pairs actually on offer for THIS source: the grid's AR|EN
-        # toggle flips exactly these, so it never hardcodes a field list.
-        # A promoted detail's pair rides the same switch (#1831 part 2): both
-        # of its keys are built above, so the toggle shows one per language.
+        # Match promoted pairs by code and give the AR|EN switch their column keys.
         "bilingual": {**{ar: en for ar, en in BILINGUAL_COLUMNS.items()
                          if ar in present and en in present},
-                      **{code: code[:-3] for code in extra
-                         if code.endswith("_ar") and code[:-3] in extra}},
+                      **{key: pair_keys[code[:-3]] for code, key in pair_keys.items()
+                         if code.endswith("_ar") and code[:-3] in pair_keys}},
         # Columns this source HAS but the owner moved out of the table. They
         # are not lost: the record panel lists them under Details, so hiding a
         # column is "move it to the details" and showing it is "move it back"
@@ -2559,15 +2553,10 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                              # never a real offer for it.
                              if key in present and key in hidden
                              and key != "product_link"],
-        # A DETAIL HE PROMOTED AND THEN HID is still a column of this table, so Choose
-        # Columns lists it under «In the details», where showing it brings it back. It is
-        # not in `moved_to_details`: the record already shows it as a detail in its own
-        # group, and a line on the card would print the one fact twice (#1828).
-        # The key is the code (#1831 part 2); a hide written against the export's
-        # registered label names the same column, so either name counts.
-        "hidden_promoted": [{"key": code, "label": pair_labels[code]}
-                            for code in extra
-                            if code in hidden or pair_labels[code] in hidden],
+        # Keep the same keys and labels so Choose Columns can bring them back.
+        # The card already shows each detail in its own group (#1828).
+        "hidden_promoted": [{"key": key, "label": pair_labels[code]}
+                            for code, key in pair_keys.items() if pair_labels[code] in hidden],
     }
 
 

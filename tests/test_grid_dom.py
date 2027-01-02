@@ -893,19 +893,17 @@ def test_the_toggle_is_absent_rather_than_present_and_lying(page_factory):
 
 
 def test_a_promoted_site_named_column_is_one_column_in_both_languages(page_factory):
-    """#1831 part (2), in the grid. A detail he promoted arrives as two columns
-    keyed by its code pair, with the pair carried in `bilingual` — and the AR|EN
-    switch flips it like any other pair: in EN the promoted column's header reads
-    Mounting Type, after AR it reads «طريقة التركيب» with the Arabic values."""
+    """#1831 part (2). The switch uses the site's two names in `bilingual`
+    to change the heading and the values together."""
     payload = _payload()
-    payload["columns"] += [{"key": "mounting_type", "label": "Mounting Type"},
-                           {"key": "mounting_type_ar", "label": "طريقة التركيب"}]
+    payload["columns"] += [{"key": "Mounting Type", "label": "Mounting Type"},
+                           {"key": "طريقة التركيب", "label": "طريقة التركيب"}]
     for row, english, arabic in zip(payload["rows"],
                                     ["Wall bracket", "Ceiling bracket", "", ""],
                                     ["حامل حائط", "حامل سقفي", "", ""]):
-        row["mounting_type"] = english
-        row["mounting_type_ar"] = arabic
-    payload["bilingual"]["mounting_type_ar"] = "mounting_type"
+        row["Mounting Type"] = english
+        row["طريقة التركيب"] = arabic
+    payload["bilingual"]["طريقة التركيب"] = "Mounting Type"
     page, context = page_factory(payload)
     try:
         def visible():
@@ -915,25 +913,25 @@ def test_a_promoted_site_named_column_is_one_column_in_both_languages(page_facto
             }""")
 
         page.wait_for_selector("#grid-lang-toggle", timeout=5000)
-        assert "mounting_type" in visible(), "EN did not open on the English column"
-        assert "mounting_type_ar" not in visible(), "EN left the Arabic twin visible"
+        assert "Mounting Type" in visible(), "EN did not open on the English column"
+        assert "طريقة التركيب" not in visible(), "EN left the Arabic twin visible"
         assert page.inner_text(
-            '.dg-col[data-field="mounting_type"] .dg-col-content') == "Mounting Type"
+            '.dg-col[data-field="Mounting Type"] .dg-col-content') == "Mounting Type"
         assert page.inner_text(
-            '.dg-cell[data-field="mounting_type"]') == "Wall bracket"
+            '.dg-cell[data-field="Mounting Type"]') == "Wall bracket"
 
         page.click('#grid-lang-toggle .grid-lang-option[aria-label="Show Arabic fields"]')
         page.wait_for_function(
             """() => {
                 const t = ScrapeXDataGrid.find('#grid');
-                const c = t.getColumn('mounting_type_ar');
+                const c = t.getColumn('طريقة التركيب');
                 return c && c.isVisible();
             }""", timeout=5000)
-        assert "mounting_type" not in visible(), "AR left the English column visible"
+        assert "Mounting Type" not in visible(), "AR left the English column visible"
         assert page.inner_text(
-            '.dg-col[data-field="mounting_type_ar"] .dg-col-content') == "طريقة التركيب"
+            '.dg-col[data-field="طريقة التركيب"] .dg-col-content') == "طريقة التركيب"
         assert page.inner_text(
-            '.dg-cell[data-field="mounting_type_ar"]') == "حامل حائط"
+            '.dg-cell[data-field="طريقة التركيب"]') == "حامل حائط"
     finally:
         context.close()
 

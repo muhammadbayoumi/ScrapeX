@@ -59,6 +59,13 @@ def _detail(conn, product_id, code, label, value, lang):
         (product_id, code, label, value, "Specifications", lang, 1))
 
 
+def _detail_on_both(conn, code, label, first, second, lang="en"):
+    products = conn.execute(
+        "SELECT source_product_id FROM source_product ORDER BY external_product_id")
+    for (product_id,), value in zip(products, (first, second), strict=True):
+        _detail(conn, product_id, code, label, value, lang)
+
+
 def _seed(conn, *, arabic=True, gangs=False):
     """Two active products; both languages of one fact, as MADAR files them."""
     entry = load_manifest(MANIFEST_FILE).get(SOURCE)
@@ -105,26 +112,19 @@ def _values(payload):
 
 # ---- the pair: one promotion, both languages, one switch ----------------------
 
-@pytest.mark.parametrize("promoted,twin", [
-    ("mounting_type", "mounting_type_ar"),
-    ("mounting_type_ar", "mounting_type"),
-])
-def test_one_promoted_language_builds_the_pair_and_the_switch_carries_it(conn, promoted, twin):
-    """Both languages stored and ONE promoted: the payload builds two columns
-    keyed as the pair (by code, as the record panel pairs them), `bilingual`
-    carries it so the AR|EN switch shows one per language, and each row holds
-    its own value under each key."""
+@pytest.mark.parametrize("promoted", ["mounting_type", "mounting_type_ar"])
+def test_one_promoted_language_builds_the_pair_and_the_switch_carries_it(conn, promoted):
+    """Promoting either code gives the switch both of the site's column names."""
     _seed(conn)
     fields.set_promotion(conn, SOURCE, promoted, True)  # what the panel's tick writes
 
     payload = table_payload(conn, SOURCE)
 
-    assert _named(payload) == [("mounting_type", "Mounting Type"),
-                               ("mounting_type_ar", AR_MOUNT)]
-    assert payload["bilingual"]["mounting_type_ar"] == "mounting_type"
+    assert _named(payload) == [("Mounting Type", "Mounting Type"), (AR_MOUNT, AR_MOUNT)]
+    assert payload["bilingual"][AR_MOUNT] == "Mounting Type"
     assert _values(payload) == {
-        "SKU1": {"mounting_type": "Wall Mount", "mounting_type_ar": "تركيب حائط"},
-        "SKU2": {"mounting_type": "Ceiling Mount", "mounting_type_ar": "تركيب سقفي"}}
+        "SKU1": {"Mounting Type": "Wall Mount", AR_MOUNT: "تركيب حائط"},
+        "SKU2": {"Mounting Type": "Ceiling Mount", AR_MOUNT: "تركيب سقفي"}}
 
 
 # ---- neither promoted, or one language only -----------------------------------
@@ -143,37 +143,97 @@ def test_with_neither_promoted_the_table_holds_neither_and_the_card_lists_one_fa
 
 
 def test_a_fact_stated_in_one_language_only_is_one_column_with_no_pair(conn):
-    """A source that states the fact in English only: promoting it makes one
-    column, and the switch has nothing to flip — nothing hidden. Passes on main."""
+    """The English column stays visible in both languages when it has no twin."""
     _seed(conn, arabic=False)
     fields.set_promotion(conn, SOURCE, "mounting_type", True)
 
     payload = table_payload(conn, SOURCE)
 
-    named = _named(payload)
-    assert [label for _, label in named] == ["Mounting Type"]
-    assert "mounting_type_ar" not in payload["bilingual"]
-    assert "mounting_type" not in payload["bilingual"]
-    assert _values(payload) == {"SKU1": {named[0][0]: "Wall Mount"},
-                                "SKU2": {named[0][0]: "Ceiling Mount"}}
+    assert _named(payload) == [("Mounting Type", "Mounting Type")]
+    assert payload["bilingual"] == {"product_name_ar": "product_name"}
+    assert _values(payload) == {"SKU1": {"Mounting Type": "Wall Mount"},
+                                "SKU2": {"Mounting Type": "Ceiling Mount"}}
 
 
 # ---- the latent collision: one Arabic label, two codes ------------------------
 
 def test_one_arabic_label_over_two_codes_is_two_columns_each_with_its_own_value(conn):
-    """«عدد الخطوط» is the Arabic label of TWO codes, `gangs_ar` and
-    `number_of_ways_ar`. Keyed by label the two facts shared one column and one
-    value silently lost; keyed by code each column keeps its own."""
+    """The first column keeps the registered name. The second adds its code."""
     _seed(conn, gangs=True)
     fields.set_promotion(conn, SOURCE, "gangs_ar", True)
     fields.set_promotion(conn, SOURCE, "number_of_ways_ar", True)
 
     payload = table_payload(conn, SOURCE)
 
-    assert _named(payload) == [("gangs_ar", AR_GANGS),
-                               ("number_of_ways_ar", AR_GANGS)]
-    assert _values(payload) == {"SKU1": {"gangs_ar": "4", "number_of_ways_ar": "12"},
-                                "SKU2": {"gangs_ar": "", "number_of_ways_ar": ""}}
+    second = f"{AR_GANGS} (number_of_ways_ar)"
+    assert _named(payload) == [(AR_GANGS, AR_GANGS), (second, AR_GANGS)]
+    assert _values(payload) == {"SKU1": {AR_GANGS: "4", second: "12"},
+                                "SKU2": {AR_GANGS: "", second: ""}}
+
+
+def test_hiding_one_registered_label_hides_both_columns_that_share_it(conn):
+    _seed(conn, gangs=True)
+    fields.set_promotion(conn, SOURCE, "gangs_ar", True)
+    fields.set_promotion(conn, SOURCE, "number_of_ways_ar", True)
+    fields.ensure_fields(conn, SOURCE, [AR_GANGS])
+    assert fields.set_visibility(conn, SOURCE, AR_GANGS, hidden=True)
+
+    payload = table_payload(conn, SOURCE)
+
+    assert _named(payload) == []
+    assert payload["hidden_promoted"] == [
+        {"key": AR_GANGS, "label": AR_GANGS},
+        {"key": f"{AR_GANGS} (number_of_ways_ar)", "label": AR_GANGS}]
+
+
+def test_a_detail_coded_sku_keeps_its_own_column_and_our_sku(conn):
+    _seed(conn)
+    _detail_on_both(conn, "sku", "SKU", "Site A", "Site B")
+    before = {row["offer_id"]: row["sku"] for row in table_payload(conn, SOURCE)["rows"]}
+    fields.set_promotion(conn, SOURCE, "sku", True)
+
+    payload = table_payload(conn, SOURCE)
+
+    assert _named(payload) == [("SKU", "SKU")]
+    assert _values(payload) == {"SKU1": {"SKU": "Site A"}, "SKU2": {"SKU": "Site B"}}
+    assert {row["offer_id"]: row["sku"] for row in payload["rows"]} == before
+
+    # Hiding our column must not hide a detail whose code happens to match it.
+    fields.ensure_fields(conn, SOURCE, ["sku"])
+    assert fields.set_visibility(conn, SOURCE, "sku", hidden=True)
+    payload = table_payload(conn, SOURCE)
+    assert _named(payload) == [("SKU", "SKU")]
+    assert payload["hidden_promoted"] == []
+
+
+@pytest.mark.parametrize("name", ["sku", "currency", "country"])
+def test_an_empty_label_falls_back_to_the_code_without_overwriting_a_row_cell(conn, name):
+    _seed(conn)
+    _detail_on_both(conn, name, "", "Site A", "Site B")
+    before = {row["offer_id"]: row[name] for row in table_payload(conn, SOURCE)["rows"]}
+    fields.set_promotion(conn, SOURCE, name, True)
+
+    payload = table_payload(conn, SOURCE)
+
+    key = f"{name} ({name})"
+    assert _named(payload) == [(key, name)]
+    assert _values(payload) == {"SKU1": {key: "Site A"}, "SKU2": {key: "Site B"}}
+    assert {row["offer_id"]: row[name] for row in payload["rows"]} == before
+
+
+def test_one_label_for_both_languages_pairs_the_two_distinct_keys(conn):
+    _seed(conn)
+    _detail_on_both(conn, "meta_title", "Meta Title", "First", "Second")
+    _detail_on_both(conn, "meta_title_ar", "Meta Title", "الأول", "الثاني", "ar")
+    fields.set_promotion(conn, SOURCE, "meta_title", True)
+
+    payload = table_payload(conn, SOURCE)
+
+    arabic = "Meta Title (meta_title_ar)"
+    assert _named(payload) == [("Meta Title", "Meta Title"), (arabic, "Meta Title")]
+    assert _values(payload) == {"SKU1": {"Meta Title": "First", arabic: "الأول"},
+                                "SKU2": {"Meta Title": "Second", arabic: "الثاني"}}
+    assert payload["bilingual"][arabic] == "Meta Title"
 
 
 # ---- Choose Columns is untouched by the pair ----------------------------------
