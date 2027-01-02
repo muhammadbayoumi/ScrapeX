@@ -9,9 +9,9 @@ import {
   addInLink, ALARM, checkSavedLink, isLocked, judgeLink, LINK_GRACE_MINUTES, linkNeedsAttention,
   linkText, LOCK_MINUTES, NO_LINK, outcomeOf, parsePublishLink, readEnginePage, readPublished,
   LINK_KEY, readStored, refusalText, saveLink, sheetNote, sheetStatus, STORE_KEY, updateSheet,
-  CHECK_KEY, withLink, writeCheck, writeLink, writeStored,
+  CHECK_KEY, readPublishedCells, withLink, writeCheck, writeLink, writeStored,
 } from "../ratesheet.js";
-import { appendRows, SheetsError } from "../sheets.js";
+import { appendRows, sheetHash, SheetsError } from "../sheets.js";
 import { listen, runAutomatic } from "../ratealarm.js";
 
 const HEADER = ["RATE_KEY", "RATE_DATE", "FROM_CCY", "TO_CCY", "RATE", "RATE_TYPE",
@@ -594,6 +594,12 @@ test("only a Publish-to-web TSV link on docs.google.com is taken, trimmed", () =
   }
 });
 
+test("readPublishedCells preserves every cell and drops only one final empty line", async () => {
+  const fetchImpl = async () => textReply(200, "a\tb\r\n\tc\t\r\n\r\n");
+  assert.deepEqual(await readPublishedCells(LINK, {fetchImpl}),
+                   {status: 200, cells: [["a", "b"], ["", "c", ""], [""]]});
+});
+
 test("a published link is read with no cookies, its rows counted with an empty key", async () => {
   const seen = [];
   const answer = (status, text) => async (url, init) => {
@@ -601,8 +607,10 @@ test("a published link is read with no cookies, its rows counted with an empty k
     return textReply(status, text);
   };
   const tsv = `${HEADER.join("\t")}\r\na|1\t2026-12-16\r\n\t\r\nb|2\t2026-12-17\r\n`;
+  const hash = await sheetHash([HEADER, ["a|1", "2026-12-16"], ["", ""],
+                                ["b|2", "2026-12-17"]]);
   assert.deepEqual(await readPublished(LINK, {fetchImpl: answer(200, tsv)}),
-                   {status: 200, header: HEADER, keys: ["a|1", "", "b|2"], rows: 3});
+                   {status: 200, header: HEADER, keys: ["a|1", "", "b|2"], rows: 3, hash});
   assert.deepEqual(seen[0], {credentials: "omit", cache: "no-store"});
   assert.deepEqual(await readPublished(LINK, {fetchImpl: answer(401, "<html>")}), {status: 401});
   assert.deepEqual(await readPublished(LINK, {fetchImpl: async () => { throw new TypeError(); }}),
@@ -612,7 +620,7 @@ test("a published link is read with no cookies, its rows counted with an empty k
       throw new TypeError("reset"); }})}),
     {status: null, unreachable: true});
   assert.deepEqual(await readPublished(LINK, {fetchImpl: answer(200, "")}),
-                   {status: 200, header: [""], keys: [], rows: 0});
+                   {status: 200, header: [""], keys: [], rows: 0, hash: await sheetHash([])});
 });
 
 const WRITTEN = "2026-12-18T09:02:00.000Z";

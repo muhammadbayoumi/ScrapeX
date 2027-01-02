@@ -404,6 +404,47 @@ export async function readColumn(token, spreadsheetId, {tab, column = "A", fetch
   return values.map((value) => String(value));
 }
 
+/** The displayed text is what Google publishes, including dates and leading zeroes. */
+export async function readTab(token, spreadsheetId, {tab, fetchImpl = fetch}) {
+  const found = await (await ask(
+    fetchImpl,
+    `${SHEETS}/${encodeURIComponent(spreadsheetId)}/values/` +
+    `${encodeURIComponent(`'${tab}'`)}?${new URLSearchParams({
+      majorDimension: "ROWS", valueRenderOption: "FORMATTED_VALUE",
+    })}`,
+    {headers: sheetsHeaders(token)}, `reading the tab ${tab}`)).json();
+  const rows = found.values ?? [];
+  if (!Array.isArray(rows) || !rows.every(Array.isArray)) {
+    throw new SheetsError(`Google did not return rows for the tab ${tab}.`, null, "shape");
+  }
+  return rows.map((row) => row.map((value) => String(value)));
+}
+
+/** The API and the published TSV differ in whitespace and how far empty cells extend. */
+export async function sheetHash(rows) {
+  const lines = rows.map((row) => {
+    const cells = row.map((cell) => cell.replace(/[\t\n\r ]+/g, " "));
+    while (cells.at(-1) === "") cells.pop();
+    return cells.join("\t");
+  });
+  while (lines.at(-1) === "") lines.pop();
+  const bytes = new TextEncoder().encode(lines.join("\n"));
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** A version change must leave every other cell in the owner's row alone. */
+export async function putCell(token, spreadsheetId, {tab, cell, value, fetchImpl = fetch}) {
+  await ask(
+    fetchImpl,
+    `${SHEETS}/${encodeURIComponent(spreadsheetId)}/values/` +
+    `${encodeURIComponent(`'${tab}'!${cell}`)}?${new URLSearchParams({
+      valueInputOption: "RAW",
+    })}`,
+    {method: "PUT", headers: jsonHeaders(token), body: JSON.stringify({values: [[value]]})},
+    `writing the cell ${cell} in the tab ${tab}`);
+}
+
 /** Write rows from a given sheet row down, RAW. */
 export async function putRows(token, spreadsheetId, {tab, row, rows, fetchImpl = fetch}) {
   await ask(

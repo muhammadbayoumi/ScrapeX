@@ -18,8 +18,8 @@
 
 import { accountFor, getToken } from "./identity.js";
 import {
-  appendRows, createSpreadsheet, fileState, putRows, readColumn, SheetsError, updateRows,
-  writeTab,
+  appendRows, createSpreadsheet, fileState, putRows, readColumn, sheetHash, SheetsError,
+  updateRows, writeTab,
 } from "./sheets.js";
 
 export const STORE_KEY = "exchangeRateSheet";
@@ -169,12 +169,8 @@ export function parsePublishLink(text) {
   return url.href;
 }
 
-/**
- * Read a published link with no cookies, as the add-in does. Answers `{unreachable}`,
- * `{status}` for a refusal, or `{status: 200, header, keys, rows}`: the first row's cells,
- * the first cell of every row under it, and how many rows that is, an empty key included.
- */
-export async function readPublished(url, {fetchImpl = fetch} = {}) {
+/** Read the published cells with no cookies, as the add-in does. */
+export async function readPublishedCells(url, {fetchImpl = fetch} = {}) {
   let response;
   try {
     response = await fetchImpl(url, {credentials: "omit", cache: "no-store"});
@@ -190,9 +186,17 @@ export async function readPublished(url, {fetchImpl = fetch} = {}) {
   }
   const lines = body.split(/\r?\n/);
   if (lines.length && lines[lines.length - 1] === "") lines.pop();
-  const header = (lines[0] || "").split("\t");
-  const keys = lines.slice(1).map((line) => line.split("\t")[0]);
-  return {status: 200, header, keys, rows: keys.length};
+  return {status: 200, cells: lines.map((line) => line.split("\t"))};
+}
+
+/** The link check counts every data row, even one whose first cell is empty. */
+export async function readPublished(url, {fetchImpl = fetch} = {}) {
+  const read = await readPublishedCells(url, {fetchImpl});
+  if (read.status !== 200) return read;
+  const {cells} = read;
+  const header = cells[0] || [""];
+  const keys = cells.slice(1).map((row) => row[0]);
+  return {status: 200, header, keys, rows: keys.length, hash: await sheetHash(cells)};
 }
 
 export const sameHeader = (a, b) => Array.isArray(b) && a.length === b.length

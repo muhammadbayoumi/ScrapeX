@@ -7,6 +7,7 @@
 
 import { getToken, signsIn } from "./identity.js";
 import { chooseSpreadsheet } from "./picker.js";
+import { CONFIG_KEY as REMEMBERED, CONFIG_TAB as SOURCES } from "./addinconfig.js";
 import { TAB_NAMES, parseWorkbook, inspect, vocabularies, SHEETS } from "./workbook.js";
 import { KNOWN_VOCABULARIES, SHEET_GIDS, LICENSE_TIERS, ENTITY_TYPES,
          STORAGE_STRATEGIES, BUSINESS_DOMAINS, VIEW_MODES, DATA_TYPES,
@@ -29,12 +30,6 @@ import { checkRibbonControlRow, rendersNowhere, buildsAMenu,
 const $ = (id) => document.getElementById(id);
 const SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets";
 
-//: Where the chosen workbook is remembered. storage.local, not session: this is
-//: a decision about which file the add-in reads, not a passing choice, and
-//: making the owner find it again every morning would be its own defect.
-const REMEMBERED = "scrapexConfigWorkbook";
-
-const SOURCES = "3.DataSource";
 const state = {token: "", fileId: "", name: "", workbook: null, editing: null};
 
 function say(id, text, tone = "") {
