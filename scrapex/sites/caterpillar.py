@@ -1,21 +1,22 @@
-"""Host-free parser for Caterpillar machine specification text lines (#2275).
+"""Host-free parser for a Caterpillar product page's HTML (#2275).
 
-The site may be read only under a recorded consent (`CONSENT_HOSTS` in
-`scrapex/config.py`), and every model and figure in the tests is invented.
+The site may be read only under a consent recorded on the computer that reads
+it (`CONSENT_HOSTS` in `scrapex/config.py`), and every model and figure in the
+tests is invented.
 
 This module makes no request, reads no file, and touches no database or window.
-It turns the cleaned text lines of a machine specification table into checked
-`SpecLine` records, failing loud when the layout does not match the expected
-section / label / US-value / metric-value sequence.
+It parses one product page (machine or attachment) into checked records and
+raises `PageChanged` when the expected HTML or JSON-LD structure is missing.
 """
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass
 
-_NUMBER = r"-?[0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?"
-_MEASURE_RE = re.compile(rf"{_NUMBER}(?: ?- ?{_NUMBER})? \S+")
+from bs4 import BeautifulSoup, Tag
+
+_FIT_PATH_RE = re.compile(r"/[a-z]{2}_[A-Z]{2}/products/new/[a-z0-9/-]+/\d+\.html", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -26,45 +27,200 @@ class SpecLine:
     metric: str
 
 
-def _clean(line: str) -> str:
-    return " ".join(line.split())
+@dataclass(frozen=True)
+class Fit:
+    group: str
+    subgroup: str
+    name: str
+    variant: str
+    path: str
 
 
-def _is_measure(text: str) -> bool:
-    return _MEASURE_RE.fullmatch(text) is not None
+@dataclass(frozen=True)
+class ProductPage:
+    name: str
+    model: str
+    brand: str
+    category: str
+    trail: tuple[str, ...]
+    specs: tuple[SpecLine, ...]
+    fits: tuple[Fit, ...]
 
 
-def _is_value_pair(us: str, metric: str) -> bool:
-    return us == metric or (_is_measure(us) and _is_measure(metric))
+class PageChanged(ValueError):
+    """The page does not have the shape this reader knows."""
 
 
-def _layout_error(pos: int, text: str) -> ValueError:
-    return ValueError(f"line {pos} ({text!r}): the page layout has changed")
+def _changed(part: str) -> PageChanged:
+    return PageChanged(f"the page layout has changed: {part}")
 
 
-def spec_lines(lines: Iterable[str]) -> tuple[SpecLine, ...]:
-    """Parse cleaned specification lines into `(section, label, us, metric)` records."""
-    cleaned = [text for raw in lines if (text := _clean(raw))]
-    records: list[SpecLine] = []
-    section: str | None = None
-    i = 0
-    total = len(cleaned)
+def _clean(text: str) -> str:
+    return " ".join(text.split())
 
-    while i < total:
-        if i + 2 < total and _is_value_pair(cleaned[i + 1], cleaned[i + 2]):
-            if section is None:
-                raise _layout_error(i + 1, cleaned[i])
-            records.append(SpecLine(
-                section=section,
-                label=cleaned[i],
-                us=cleaned[i + 1],
-                metric=cleaned[i + 2],
-            ))
-            i += 3
-        elif i + 3 < total and _is_value_pair(cleaned[i + 2], cleaned[i + 3]):
-            section = cleaned[i]
-            i += 1
-        else:
-            raise _layout_error(i + 1, cleaned[i])
 
-    return tuple(records)
+def _is_ld_json(tag: Tag) -> bool:
+    if tag.name != "script":
+        return False
+    script_type = tag.get("type")
+    return isinstance(script_type, str) and script_type.strip().lower() == "application/ld+json"
+
+
+def _read_product_and_trail(soup: BeautifulSoup) -> tuple[str, str, str, str, tuple[str, ...]]:
+    products: list[dict] = []
+    breadcrumbs: list[dict] = []
+    for script in soup.find_all(_is_ld_json):
+        raw = script.get_text().strip()
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise _changed("application/ld+json script is not valid JSON") from exc
+        if not isinstance(data, dict):
+            continue
+        kind = data.get("@type")
+        if kind == "Product":
+            products.append(data)
+        elif kind == "BreadcrumbList":
+            breadcrumbs.append(data)
+
+    if len(products) != 1:
+        raise _changed(f"expected 1 Product JSON-LD object, found {len(products)}")
+    product = products[0]
+    values: list[str] = []
+    for field in ("name", "model", "brand", "category"):
+        raw_val = product.get(field)
+        if not isinstance(raw_val, str) or not (cleaned := _clean(raw_val)):
+            raise _changed(f"Product JSON-LD missing or empty {field}")
+        values.append(cleaned)
+
+    if len(breadcrumbs) != 1:
+        raise _changed(f"expected 1 BreadcrumbList JSON-LD object, found {len(breadcrumbs)}")
+    items = breadcrumbs[0].get("itemListElement")
+    if not isinstance(items, list) or not items:
+        raise _changed("BreadcrumbList JSON-LD missing itemListElement")
+    ordered: list[tuple[int, str]] = []
+    for entry in items:
+        if not isinstance(entry, dict):
+            raise _changed("BreadcrumbList itemListElement entry is not an object")
+        pos = entry.get("position")
+        if not isinstance(pos, int) or isinstance(pos, bool):
+            raise _changed("BreadcrumbList itemListElement missing integer position")
+        item = entry.get("item")
+        raw_name = item.get("name") if isinstance(item, dict) else None
+        if not isinstance(raw_name, str) or not (label := _clean(raw_name)):
+            raise _changed("BreadcrumbList itemListElement missing or empty item.name")
+        ordered.append((pos, label))
+    trail = tuple(label for _, label in sorted(ordered, key=lambda pair: pair[0]))
+    return values[0], values[1], values[2], values[3], trail
+
+
+def _is_spec_node(tag: Tag) -> bool:
+    if tag.name == "tr":
+        return True
+    if tag.name == "h3":
+        classes = tag.get("class") or []
+        return "accordion__heading_download" in classes
+    return False
+
+
+def _read_specs(soup: BeautifulSoup) -> tuple[SpecLine, ...]:
+    container = soup.find(id="download--specifications")
+    if container is None:
+        raise _changed("missing download--specifications element")
+    tab = container.find(class_="pdp-tab__content_download")
+    if tab is None:
+        raise _changed("missing pdp-tab__content_download inside download--specifications")
+
+    specs: list[SpecLine] = []
+    section = ""
+    for node in tab.find_all(_is_spec_node):
+        if node.name == "h3":
+            section = _clean(node.get_text())
+            continue
+        strongs = node.find_all("strong")
+        if len(strongs) != 1:
+            raise _changed(
+                f"specification row in section {section!r} has {len(strongs)} strong elements"
+            )
+        label = _clean(strongs[0].get_text())
+        if not label:
+            raise _changed(f"specification row in section {section!r} has empty label")
+        us_nodes = node.find_all(class_="unit-us")
+        if len(us_nodes) != 1:
+            raise _changed(
+                f"specification row {label!r} in section {section!r} "
+                f"has {len(us_nodes)} unit-us elements"
+            )
+        metric_nodes = node.find_all(class_="unit-metric")
+        if len(metric_nodes) != 1:
+            raise _changed(
+                f"specification row {label!r} in section {section!r} "
+                f"has {len(metric_nodes)} unit-metric elements"
+            )
+        specs.append(SpecLine(
+            section=section,
+            label=label,
+            us=_clean(us_nodes[0].get_text()),
+            metric=_clean(metric_nodes[0].get_text()),
+        ))
+
+    if not specs:
+        raise _changed("no specification rows (tr) inside download--specifications")
+    return tuple(specs)
+
+
+def _read_fits(soup: BeautifulSoup) -> tuple[Fit, ...]:
+    compat = soup.find(class_="productPdpCompatible")
+    if compat is None:
+        return ()
+    articles = compat.find_all("article", class_="accordion__item")
+    if not articles:
+        return ()
+
+    fits: list[Fit] = []
+    for article in articles:
+        h2 = article.find("h2")
+        if h2 is None or not (group := _clean(h2.get_text())):
+            raise _changed("compatible group article missing h2")
+        for subgroup_el in article.find_all(class_="compatible-product-list-accordion"):
+            h3 = subgroup_el.find("h3")
+            if h3 is None or not (subgroup := _clean(h3.get_text())):
+                raise _changed(f"compatible subgroup in group {group!r} missing h3")
+            for link in subgroup_el.find_all("a"):
+                name = _clean(link.get_text())
+                if not name:
+                    raise _changed(f"compatible link in subgroup {subgroup!r} has empty text")
+                href = link.get("href")
+                if not isinstance(href, str) or not href:
+                    raise _changed(f"compatible link {name!r} in subgroup {subgroup!r} missing href")
+                if not _FIT_PATH_RE.fullmatch(href):
+                    raise _changed(
+                        f"compatible link {name!r} in subgroup {subgroup!r} has unexpected href {href!r}"
+                    )
+                raw_variant = link.get("data-nltext")
+                variant = _clean(raw_variant) if isinstance(raw_variant, str) else ""
+                fits.append(Fit(
+                    group=group,
+                    subgroup=subgroup,
+                    name=name,
+                    variant=variant,
+                    path=href,
+                ))
+    return tuple(fits)
+
+
+def read_product_page(html: str) -> ProductPage:
+    """Parse one product page's HTML into checked product, spec, and fit records."""
+    soup = BeautifulSoup(html, "lxml")
+    name, model, brand, category, trail = _read_product_and_trail(soup)
+    specs = _read_specs(soup)
+    fits = _read_fits(soup)
+    return ProductPage(
+        name=name,
+        model=model,
+        brand=brand,
+        category=category,
+        trail=trail,
+        specs=specs,
+        fits=fits,
+    )
