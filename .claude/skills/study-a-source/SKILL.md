@@ -53,7 +53,7 @@ Record the user-agent you used and whether it mattered.
 ## Pass 1 · Identity
 
 `scrapex/probe.py:70` answers one question — which of the families in
-`scrapex/connectors/factory.py:41` this is, or `TBD-probe` (`scrapex/vocab.py:449`) when it
+`scrapex/connectors/factory.py:42` this is, or `TBD-probe` (`scrapex/vocab.py:449`) when it
 is none of them. **Run it, then distrust it**: it reads a homepage for markers and stops.
 Say in the report what it would answer and where it would be wrong.
 
