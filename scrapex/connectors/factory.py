@@ -12,6 +12,7 @@ from ..source_settings import SourceRules
 from ..vocab import ConnectorFamily
 from .aramco import AramcoFuelConnector
 from .base import HttpFetcher, SiteConnector, resolve_fetcher
+from .centralbank import CentralBankRatesConnector
 from .custom_json import CustomJsonConnector
 from .gpp import GlobalPetrolPricesConnector
 from .heidelberg import HeidelbergPriceMatrixConnector
@@ -49,6 +50,7 @@ _BUILDERS = {
     ConnectorFamily.STATIC_HTML_TABLE: GlobalPetrolPricesConnector,
     ConnectorFamily.ARAMCO_FUEL_PAGE: AramcoFuelConnector,
     ConnectorFamily.WORLDBANK_PINK_SHEET: PinkSheetConnector,
+    ConnectorFamily.CENTRAL_BANK_RATES: CentralBankRatesConnector,
 }
 
 

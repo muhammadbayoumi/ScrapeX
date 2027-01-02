@@ -348,6 +348,13 @@ def stopped_because(blocked: CrawlBlocked) -> str:
     return f"blocked by the site ({blocked})"
 
 
+# A stated total longer than this is not a count: no shop lists a quintillion products,
+# 18 digits is the most a signed 64-bit count holds, and Python's own limit (4,300
+# digits) sits far above it -- past that limit int() raises and takes the run with it.
+# Such a total reads as no total (#2150, finding 1).
+_TOTAL_DIGITS_AT_MOST = 18
+
+
 def census_met(met: Iterable[str], totals: Iterable[object]) -> tuple[bool, str]:
     """Whether a walk met every product the site states it lists, and the line saying how
     close it came (#2136).
@@ -369,7 +376,9 @@ def census_met(met: Iterable[str], totals: Iterable[object]) -> tuple[bool, str]
     `unnamed` decide the same. An id is missing exactly when the row builder calls a field
     missing, None or "" (`rowspec.py:376`): a " " id lands as a product under that string,
     so it counts as one. A total not written in ASCII digits alone proves nothing: a float,
-    a negative, a boolean, an absent or empty header.
+    a negative, a boolean, an absent or empty header. A total too long to be a count
+    proves nothing either (`_TOTAL_DIGITS_AT_MOST`): reading it with `int()` would raise
+    past Python's own 4,300-digit limit and fail the run (#2150, finding 1).
 
     The line goes to the job log on every run, proven or not, so a source whose stated
     total is never met shows by how much (his ruling on #2136). It names the products
@@ -380,7 +389,8 @@ def census_met(met: Iterable[str], totals: Iterable[object]) -> tuple[bool, str]
     distinct = len(set(ids) - {""})
     nameless = f"; {unnamed} listed with no id" if unnamed else ""
     texts = [str(total).strip() for total in totals]   # None, True, 2.0: "None", "True", "2.0"
-    read = [int(text) for text in texts if text.isascii() and text.isdigit()]
+    read = [int(text) for text in texts if text.isascii() and text.isdigit()
+            and len(text) <= _TOTAL_DIGITS_AT_MOST]
     if not read:
         return False, (f"met {distinct}, and the site stated no total to check it "
                        f"against{nameless}")
@@ -470,8 +480,10 @@ class RobotsRead:
     url: str
     #: The file, when it was served (200). None for no file or no answer.
     text: str | None
-    #: Why it could not be read, when it could not: "HTTP 403", "ConnectError: ...".
-    #: Empty for a 200 and for a 404, which is an answer: there is no file.
+    #: Why it could not be read, when it could not: "HTTP 403", "HTML page" (a
+    #: 200 whose body is a web page, not the file -- #1410), "ConnectError: ...".
+    #: Empty for a readable 200 and for a 404, which is an answer: there is no
+    #: file.
     unreadable: str
     #: RFC 9309 §2.3.1.4: the crawl must pause (`robots.is_unreachable`).
     unreachable: bool
@@ -1042,7 +1054,21 @@ class HttpFetcher:
             assert answer is not None, "the loop ends on an answer or a failure"
             outcome = answer.status_code
             if answer.status_code == 200:
-                text = answer.text
+                if answer.headers.get("content-type", "").split(";")[0].strip().lower() \
+                        == "text/html":
+                    # A WEB PAGE IS NOT A RULES FILE (#1410, finding 3): a
+                    # single-page site answers every path with its shell --
+                    # sikaegshop's robots.txt came back as its Next.js page,
+                    # 200 text/html -- and parsing a page finds no rule, so the
+                    # look claimed a file the site never published. The owner's
+                    # ruling on #1413 names the answer: treated as if the site
+                    # had none, the tool's own rules apply, and the log says so.
+                    # A 200 is an ANSWER, not the server's or the network's
+                    # failure, so `unreachable` stays false and the crawl does
+                    # not pause (#1585's rule is for the server and the network).
+                    unreadable = "HTML page"
+                else:
+                    text = answer.text
             elif answer.status_code != 404:
                 # 404 is an ANSWER: the site has no file. Anything else means we
                 # never got to read one (#1413).
