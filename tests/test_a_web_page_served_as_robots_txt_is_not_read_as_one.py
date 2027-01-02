@@ -36,7 +36,7 @@ def _over(content_type: str | None) -> HttpFetcher:
     single-page site -- under the content type named (None sends none)."""
     def handler(request: httpx.Request) -> httpx.Response:
         headers = {} if content_type is None else {"Content-Type": content_type}
-        return httpx.Response(200, text=SHELL, headers=headers)
+        return httpx.Response(200, content=SHELL.encode(), headers=headers)
 
     fetcher = HttpFetcher(min_interval_s=0.0, jitter=0.0)
     fetcher._client = httpx.Client(transport=httpx.MockTransport(handler),
