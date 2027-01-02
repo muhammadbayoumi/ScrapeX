@@ -774,7 +774,6 @@ def test_redirect_into_consent_host_is_refused_without_contacting_it(wire):
         _fetcher().get("https://good.example/p")
     assert str(refused.value) == expected
     assert net.sent == ["https://good.example/robots.txt", "https://good.example/p"]
-    assert not any("cat.com" in url for url in net.sent)
 
 
 @pytest.mark.parametrize("active", [True, False])
