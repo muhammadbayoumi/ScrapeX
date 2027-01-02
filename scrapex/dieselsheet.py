@@ -9,7 +9,7 @@ per price change, under the column names the add-in's config already maps:
 
 The owner's answers on #2198 (2026-12-19): the lab makes its own sheet, every country the
 store holds is written and active, and `data_source` names the source. The global connector
-gives every country, except one whose official source is ruled first in `OFFICIAL_SOURCES`
+gives every country, except one whose own source is ruled first in `OFFICIAL_SOURCES`
 (#2199, one country at a time): from that source's first stored date its own readings are
 the country's series, and the global connector keeps the dates before it. Two sources are
 never averaged and never alternate: a source that lags the official one would otherwise
@@ -48,9 +48,12 @@ TAB = "T_DIESEL"
 
 #: The global connector: every country's source, unless OFFICIAL_SOURCES names a better one.
 SOURCE_KEY = "GPP_ENERGY"
-#: The countries whose official source comes first, by the owner's ruling on each (#2199:
-#: Saudi Arabia, 2027-01-02). A country joins this table on that ruling, never by itself.
-OFFICIAL_SOURCES = {"SA": "ARAMCO_FUEL_SA"}
+#: The countries whose own source comes first, by the owner's ruling on each. Saudi Arabia's
+#: is the seller itself (#2199). Palestine's and Kuwait's is an aggregator, not an official
+#: body (#2241): the global connector has no Palestine, and rounds Kuwait's 0.115 to 0.12.
+#: Bahrain stays with the global connector, which changed four times in the eleven months
+#: the other site stood still. A country joins on a ruling, never by itself.
+OFFICIAL_SOURCES = {"SA": "ARAMCO_FUEL_SA", "PS": "THEFUELPRICE", "KW": "THEFUELPRICE"}
 MATERIAL = "DIESEL"
 #: The stored unit this sheet accepts, and the word the add-in reads for it.
 UNITS = {"liter": "Litre"}

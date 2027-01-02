@@ -8,6 +8,7 @@ import pytest
 
 from scrapex import db as dbmod
 from scrapex import dieselsheet as ds
+from scrapex.config import MANIFEST_FILE, load_manifest
 
 
 @pytest.fixture()
@@ -205,9 +206,36 @@ def test_a_source_with_no_ruling_and_another_material_stay_out(conn):
     assert ds.sheet_rows(conn) == []
 
 
-def test_only_saudi_arabia_has_an_official_source_first():
-    """The owner's ruling of 2027-01-02: Aramco now, the other countries one by one (#2199)."""
-    assert ds.OFFICIAL_SOURCES == {"SA": "ARAMCO_FUEL_SA"}
+def test_only_the_countries_the_owner_ruled_have_a_source_of_their_own():
+    """The rulings of 2027-01-02: Aramco first, then the others one by one (#2199); Palestine
+    and Kuwait from thefuelprice.com, and Bahrain not (#2241)."""
+    assert ds.OFFICIAL_SOURCES == {"SA": "ARAMCO_FUEL_SA", "PS": "THEFUELPRICE",
+                                   "KW": "THEFUELPRICE"}
+    sources = {s.source_key: s for s in load_manifest(MANIFEST_FILE).sources}
+    for region, key in ds.OFFICIAL_SOURCES.items():
+        prices = next(e for e in sources[key].extract if e.kind == "commodity_price")
+        assert region in prices.regions
+
+
+def test_palestine_and_kuwait_come_from_the_site_and_bahrain_does_not(conn):
+    """The real figures of 2027-01-02, both sources holding Kuwait and Bahrain."""
+    site = (3, "THEFUELPRICE", "TheFuelPrice")
+    for region, currency, day, price in (("KW", "KWD", "2018-01-15", 0.12),
+                                         ("BH", "BHD", "2026-11-30", 0.25)):
+        _price(conn, _offer(conn, region, currency=currency), day, price, currency)
+    for region, currency, readings in (
+            ("PS", "ILS", (("2026-12-01", 8.49), ("2027-01-01", 8.12))),
+            ("KW", "KWD", (("2017-08-07", 0.105), ("2021-07-07", 0.115))),
+            ("BH", "BHD", (("2025-12-30", 0.2), ("2026-12-02", 0.245)))):
+        offer = _offer(conn, region, currency=currency, source=site)
+        for day, price in readings:
+            _price(conn, offer, day, price, currency, run=3)
+    assert [(r[0], r[1], r[2], r[4], r[5], r[10]) for r in ds.sheet_rows(conn)] == [
+        ("BHR", "Bahrain", "BHD", 0.25, "2026-11-30", "Global Petrol Prices"),
+        ("KWT", "Kuwait", "KWD", 0.105, "2017-08-07", "TheFuelPrice"),
+        ("KWT", "Kuwait", "KWD", 0.115, "2021-07-07", "TheFuelPrice"),
+        ("PSE", "Palestine, State of", "ILS", 8.49, "2026-12-01", "TheFuelPrice"),
+        ("PSE", "Palestine, State of", "ILS", 8.12, "2027-01-01", "TheFuelPrice")]
 
 
 def test_the_official_price_is_written_while_the_global_source_still_holds_the_old_one(conn):
