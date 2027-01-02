@@ -595,6 +595,38 @@ def test_two_local_currency_rows_are_ambiguous_and_never_guessed():
     assert page.price == "" and page.currency == ""
 
 
+@pytest.mark.parametrize("liter, gallon", [
+    ("10,000.000", "37,854.118"),      # Sudan, SDG, read 2026-11-29 (#2049)
+    ("17,392.000", "65,836.000"),      # Uzbekistan, UZS
+    ("1,400.000", "5,299.576"),        # Central African Republic, XAF
+    ("12,000,000.500", "45,424,941.000"),  # two groups
+])
+def test_a_price_with_a_thousands_separator_is_the_published_local_price(liter, gallon):
+    """GPP prints 1,000 or more with comma groups. The compact table of nine
+    countries' diesel was refused on that alone, so their current price was never
+    collected (#2049). The price text travels unchanged; ingest reads it."""
+    from scrapex.connectors.gpp import parse_country_page
+
+    page = parse_country_page(_compact_page(
+        _ccy_row("SDG", liter, gallon) + _ccy_row("USD", "16.636", "62.975")
+        + _ccy_row("EUR", "14.247", "53.931"), h1="Sudan Diesel prices, liter, 23-Nov-2026"))
+
+    assert (page.price, page.currency, page.price_usd) == (liter, "SDG", "16.636")
+
+
+@pytest.mark.parametrize("liter", ["10,00.000", "1,0000.000", ",000.000",
+                                   "10,000.", "10,000.000,5", "10,000,5", "10 000.000"])
+def test_a_misgrouped_price_still_refuses_the_table(liter):
+    """The template is recognised, never approximated: a group that is not three
+    digits is not a thousands separator, and the table is refused."""
+    from scrapex.connectors.gpp import parse_country_page
+
+    page = parse_country_page(_compact_page(
+        _ccy_row("SDG", liter, "1.000") + _ccy_row("USD", "16.636", "62.975")))
+
+    assert page.price == "" and page.currency == ""
+
+
 def test_the_header_date_is_the_sources_own_or_nothing():
     """House rule: the source's dating or nothing. A header without a date, an
     impossible day, or an unknown month leaves source_date EMPTY — the crawl
@@ -829,6 +861,55 @@ def test_a_series_that_cannot_be_anchored_is_skipped_not_stored():
     assert not any(r["as_of_date"] == "2016-08-01" for r in rows), \
         "an unanchored series was stored"
     assert any("cannot prove the currency" in w for w in table.warnings)
+
+
+def _anchor(page_price: str, chart: str) -> tuple[list, list]:
+    """`_history_rows` for one offer whose English page publishes `page_price`."""
+    from scrapex.connectors.gpp import CountryPrice
+
+    class _Mirror:
+        requests_count = 0
+
+        def get(self, url, **kwargs):
+            self.requests_count += 1
+            return _Resp(f"<script>data.addRows([{chart}]);</script>")
+
+        def close(self):
+            pass
+
+    connector = GlobalPetrolPricesConnector(_Mirror(), history=True)
+    builder = RowBuilder(COMMODITY_PRICE)
+    errors: list[str] = []
+    rows = connector._history_rows(
+        builder, "GASOLINE", "KR", CountryPrice(price=page_price, currency="KRW", unit="liter"),
+        "https://www.globalpetrolprices.com", "/South-Korea/gasoline_prices/", "KRW",
+        "liter", "1", errors)
+    view = RowView(COMMODITY_PRICE, builder.header)
+    return [(view.as_dict(r)["as_of_date"], view.as_dict(r)["price"]) for r in rows], errors
+
+
+@pytest.mark.parametrize("page_price, last_point", [
+    ("2,980.39", "2980.39"),       # the warning #2049 quotes
+    ("10,000.000", "10000"),       # the chart drops the trailing zeros
+    ("1,854.71", "1854.710"),
+])
+def test_a_series_ends_at_the_price_whatever_the_page_groups_it_with(page_price, last_point):
+    """40 offers priced at 1,000 or more had no weekly history at all: the page's
+    '2,980.39' was read with float() and the series was skipped as unanchored
+    (#2049). The same number is the same anchor."""
+    kept, errors = _anchor(page_price, "[' يوم 01 شهر 08 سنة 2016',1500],"
+                                       f"[' يوم 13 شهر 07 سنة 2026',{last_point}]")
+
+    assert errors == []
+    assert kept == [("2016-08-01", "1500"), ("2026-07-13", last_point)]
+
+
+@pytest.mark.parametrize("page_price", ["2,980.40", "298,039", "29,803.9"])
+def test_a_grouped_price_that_is_another_number_still_skips_the_series(page_price):
+    kept, errors = _anchor(page_price, "[' يوم 13 شهر 07 سنة 2026',2980.39]")
+
+    assert kept == []
+    assert len(errors) == 1 and "cannot prove the currency" in errors[0]
 
 
 def test_a_dead_mirror_costs_a_warning_never_the_current_price():

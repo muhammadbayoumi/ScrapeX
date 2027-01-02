@@ -374,6 +374,9 @@ class ExtractKind(StrEnum):
     PRODUCT_PRICES = "product_prices"
     COMMODITY_PRICE = "commodity_price"
     ENRICHMENT = "enrichment"
+    # A central bank's published exchange rates, one pair per row (#2185). Stored in
+    # `exchange_rate`, never in `currency_rate`: see migration 0029.
+    EXCHANGE_RATE = "exchange_rate"
 
 
 class ExtractScope(StrEnum):
@@ -451,6 +454,9 @@ class ConnectorFamily(StrEnum):
     # A part of the one source worldbank.org (#1912); its layout is its own, so #1900's
     # workbook, with months in columns, is not this family.
     WORLDBANK_PINK_SHEET = "worldbank-pink-sheet"
+    # A central bank's own rate page: one table of currencies against the bank's own,
+    # one parser per bank, the bank chosen by the source's host (#2185).
+    CENTRAL_BANK_RATES = "central-bank-rates"
 
 
 class RunStatus(StrEnum):
