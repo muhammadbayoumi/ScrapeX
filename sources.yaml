@@ -987,9 +987,11 @@ sources:
     notes: >
       /ar/what-we-do/energy-products/retail-fuels carries the month's retail
       prices as one heading — «أسعار المنتجات لشهر … (﷼ / لتر)» — followed by
-      value/label pairs; the heading month is the source's own dating and
-      rides source_date. robots.txt allows the path. Parsed from reading-order
-      text, not selectors: the React class names churn, the words do not.
+      value/label pairs. A fuel that starts on a day of its own prints it under
+      its label, «اعتبارًا من 1 يناير 2027», and only that fuel gets a dated row;
+      for the others the heading month rides source_date and dates no price.
+      robots.txt allows the path. Parsed from reading-order text, not selectors:
+      the React class names churn, the words do not.
 
   - source_key: SPARK_ESHOP
     # It was crawled before it was declared, and then the declaration was

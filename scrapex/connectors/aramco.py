@@ -3,9 +3,11 @@
 Probed live 2026-07-23: aramco.com/ar/what-we-do/energy-products/retail-fuels
 publishes the month's retail prices under one heading — «أسعار المنتجات لشهر
 يوليو 2026 م (﷼ / لتر)» — followed by value/label pairs (2.18 / بنزين 91 …).
-The heading's month is the SOURCE's own dating for every figure: each price
-lands twice, as what we read today and as the source's claim for the 1st of
-that month. robots.txt allows the path.
+The heading's month says nothing about the day a price started: on 2 January
+2027 it still read December 2026, and gasoline 98 changes around the 11th. A
+fuel that starts on a day of its own prints it on a third line, «اعتبارًا من 1
+يناير 2027»; that price lands twice, as what we read today and as the source's
+claim for that day. robots.txt allows the path.
 
 Parsed from the tag-stripped TEXT, deliberately: the page is a React build
 whose class names churn per release, while the reading order — heading, then
@@ -16,9 +18,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from datetime import UTC, datetime
+from typing import NamedTuple
 
 from ..config import SourceEntry
-from ..normalize import strip_markup
+from ..normalize import parse_date, strip_markup
 from ..rowspec import COMMODITY_PRICE, RowBuilder
 from .base import CrawlBlocked, HttpFetcher, ScrapedTable
 
@@ -36,6 +40,11 @@ _MONTH_IN_HEADING = re.compile(r"لشهر\s+(\S+)\s+(\d{4})")
 _MONTHS = {"يناير": 1, "فبراير": 2, "مارس": 3, "أبريل": 4, "مايو": 5,
            "يونيو": 6, "يوليو": 7, "أغسطس": 8, "سبتمبر": 9,
            "أكتوبر": 10, "نوفمبر": 11, "ديسمبر": 12}
+
+# «اعتبارًا من 1 يناير 2027». The tanween is typed more than one way, so the first
+# word is matched by its letters.
+_STARTS = re.compile(r"اعتبار\S*\s+من\b")
+_START_DAY = re.compile(_STARTS.pattern + r"\s+(\d{1,2})\s+(\S+)\s+(\d{4})(?:\s*م)?")
 
 # The labels the page prints, mapped to material keys. An unmapped label is a
 # warning, never a silent drop — that is how Turkey vanished from GPP.
@@ -83,21 +92,46 @@ def parse_month(heading: str) -> str:
     return f"{int(found.group(2)):04d}-{month:02d}-01"
 
 
-def parse_pairs(lines: list[str], start: int) -> list[tuple[str, str]]:
-    """(price, label) pairs in reading order after the heading.
+class Figure(NamedTuple):
+    price: str
+    label: str
+    note: str = ""      # the line under the label, when the page prints one
 
-    The sequence ends at the first line that breaks the number/label rhythm.
-    Fewer than three pairs is a redesigned page, not a small month — LOUD."""
-    pairs: list[tuple[str, str]] = []
+
+def parse_start(note: str) -> str:
+    """«اعتبارًا من 1 يناير 2027» -> '2027-01-01'. ValueError on any other line."""
+    found = _START_DAY.fullmatch(note.strip())
+    month = _MONTHS.get(found.group(2)) if found else None
+    if not month:
+        raise ValueError(f"{note[:80]!r} is not a start date")
+    return parse_date(f"{found.group(3)}-{month:02d}-{int(found.group(1)):02d}",
+                      "YYYY-MM-DD").isoformat()
+
+
+def parse_pairs(lines: list[str], start: int) -> list[Figure]:
+    """The figures in reading order after the heading: price, label, and the one
+    line some of them carry under the label.
+
+    A line under a label is a note when it opens as a start date does, or when the
+    next price follows it; anything else is the page's text after the list, and
+    ends it. Fewer than three figures is a redesigned page, not a small month — LOUD."""
+    figures: list[Figure] = []
     i = start + 1
     while i + 1 < len(lines) and _NUMBER.match(lines[i]):
-        pairs.append((lines[i], lines[i + 1]))
+        price, label = lines[i], lines[i + 1]
         i += 2
-    if len(pairs) < 3:
+        note = ""
+        if i < len(lines) and not _NUMBER.match(lines[i]) and (
+                _STARTS.match(lines[i])
+                or (i + 1 < len(lines) and _NUMBER.match(lines[i + 1]))):
+            note = lines[i]
+            i += 1
+        figures.append(Figure(price, label, note))
+    if len(figures) < 3:
         raise ValueError(
-            f"the Aramco prices section yielded only {len(pairs)} value/label "
+            f"the Aramco prices section yielded only {len(figures)} value/label "
             "pair(s) — the page layout has changed")
-    return pairs
+    return figures
 
 
 class AramcoFuelConnector:
@@ -120,14 +154,30 @@ class AramcoFuelConnector:
         month = parse_month(lines[start])
         vat = "1" if source.vat_mode.value == "incl" else "0"
         english = self._english_labels(source, warnings_out := [])
+        today = datetime.now(UTC).date().isoformat()     # the day ingest gives an observed row
         rows: list[list[str]] = []
+        unread = {m for spec in source.extract for m in spec.materials}
         warnings: list[str] = list(warnings_out)
-        for price, label in parse_pairs(lines, start):
+        for price, label, note in parse_pairs(lines, start):
             material = _MATERIALS.get(label)
             if material is None:
                 warnings.append(
                     f"price {price} carries the unmapped label {label!r} — "
                     "dropped OUT LOUD; extend the label map if it is a fuel")
+                continue
+            unread.discard(material)
+            starts = ""
+            if note:
+                try:
+                    starts = parse_start(note)
+                except ValueError:
+                    warnings.append(
+                        f"the line {note[:80]!r} under {label!r} is not a start date we can "
+                        "read, so its price is stored as of the day it was read")
+            if starts > today:
+                warnings.append(
+                    f"{label!r} at {price} starts on {starts}, which has not come yet — "
+                    "not stored this run; the first run from that day stores it")
                 continue
             # The site's own words, in both languages: «بنزين 91» here and
             # "Gasoline 91" from the English edition of the same page.
@@ -138,16 +188,22 @@ class AramcoFuelConnector:
                 "country_code_alpha2": source.default_region or "SA",
                 "currency": source.currency or "SAR", "unit": "liter",
                 "tax_included": vat, "price": price,
-                # The heading's month is the source's own dating — the pump
-                # price it announced FOR that month, not our crawl date.
-                "source_date": month,
+                # The source's own dating, never our crawl date: the fuel's start day
+                # where the page prints one, else the month of the heading.
+                "source_date": starts or month,
                 "price_basis": "original",
             }
             rows.append(builder.row(provenance="observed", **fields))
-            # Ingest dates an observed row by the crawl, so the month also lands as the
-            # source's own claim, the way gpp.country_rows lands its page's "Last update".
-            # Read late, the price still starts on the 1st it was announced for (#2199).
-            rows.append(builder.row(provenance="reported", as_of_date=month, **fields))
+            # Ingest dates an observed row by the crawl, so a start day the page prints also
+            # lands as the source's own claim, the way gpp.country_rows lands its page's "Last
+            # update". Read late, the price still starts on its day (#2199). A fuel with no
+            # such line gets no claim: the heading's month is not the day its price started.
+            if starts:
+                rows.append(builder.row(provenance="reported", as_of_date=starts, **fields))
+        if unread:
+            warnings.append(
+                "the page gave no price for " + ", ".join(sorted(unread)) + " — check whether "
+                "the page dropped it or its layout moved")
         yield ScrapedTable(source.source_key, COMMODITY_PRICE.kind, url,
                            builder.header, rows, warnings=warnings)
 
@@ -162,7 +218,7 @@ class AramcoFuelConnector:
             lines = page_lines(html)
             start = next(i for i, line in enumerate(lines) if _HEADING_EN in line)
             labels = {}
-            for _price, label in parse_pairs(lines, start):
+            for _price, label, _note in parse_pairs(lines, start):
                 material = _MATERIALS_EN.get(label.strip().lower())
                 if material:
                     labels[material] = label.strip()
