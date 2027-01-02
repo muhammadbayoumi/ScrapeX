@@ -1432,7 +1432,9 @@ export class DataGrid {
       else if (fresh && !this._measuredRowHeight && !row.getIsGrouped()) {
         const height = element.getBoundingClientRect().height;
         if (height > 0) {
-          this._measuredRowHeight = height;
+          // UP TO A WHOLE PIXEL, because rows are placed on whole pixels. At 40.89 px one row
+          // in nine began inside the row above it, and a pinned cell covered that row's rule.
+          this._measuredRowHeight = Math.ceil(height);
           this._bodyAgain = true;
           this._virtualizer.measure();
         }
