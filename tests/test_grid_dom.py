@@ -892,6 +892,50 @@ def test_the_toggle_is_absent_rather_than_present_and_lying(page_factory):
         context.close()
 
 
+def test_a_promoted_site_named_column_is_one_column_in_both_languages(page_factory):
+    """#1831 part (2). The switch uses the site's two names in `bilingual`
+    to change the heading and the values together."""
+    payload = _payload()
+    payload["columns"] += [{"key": "Mounting Type", "label": "Mounting Type"},
+                           {"key": "طريقة التركيب", "label": "طريقة التركيب"}]
+    for row, english, arabic in zip(payload["rows"],
+                                    ["Wall bracket", "Ceiling bracket", "", ""],
+                                    ["حامل حائط", "حامل سقفي", "", ""]):
+        row["Mounting Type"] = english
+        row["طريقة التركيب"] = arabic
+    payload["bilingual"]["طريقة التركيب"] = "Mounting Type"
+    page, context = page_factory(payload)
+    try:
+        def visible():
+            return page.evaluate("""() => {
+                const t = ScrapeXDataGrid.find('#grid');
+                return t.getColumns().filter(c => c.isVisible()).map(c => c.getField());
+            }""")
+
+        page.wait_for_selector("#grid-lang-toggle", timeout=5000)
+        assert "Mounting Type" in visible(), "EN did not open on the English column"
+        assert "طريقة التركيب" not in visible(), "EN left the Arabic twin visible"
+        assert page.inner_text(
+            '.dg-col[data-field="Mounting Type"] .dg-col-content') == "Mounting Type"
+        assert page.inner_text(
+            '.dg-cell[data-field="Mounting Type"]') == "Wall bracket"
+
+        page.click('#grid-lang-toggle .grid-lang-option[aria-label="Show Arabic fields"]')
+        page.wait_for_function(
+            """() => {
+                const t = ScrapeXDataGrid.find('#grid');
+                const c = t.getColumn('طريقة التركيب');
+                return c && c.isVisible();
+            }""", timeout=5000)
+        assert "Mounting Type" not in visible(), "AR left the English column visible"
+        assert page.inner_text(
+            '.dg-col[data-field="طريقة التركيب"] .dg-col-content') == "طريقة التركيب"
+        assert page.inner_text(
+            '.dg-cell[data-field="طريقة التركيب"]') == "حامل حائط"
+    finally:
+        context.close()
+
+
 # ---- a width he dragged is his, across a reload ------------------------------
 #
 # grid.js keeps the widths he chose under `scrapex-grid-widths-v1-<source>`: it
