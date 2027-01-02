@@ -47,7 +47,7 @@ import {
   dieselRefusalText, dieselStatus, readDieselStored, saveDieselLink, writeDieselAuto,
   writeDieselLink,
 } from "./dieselsheet.js";
-import { EXCEL_MESSAGE } from "./excelline.js";
+import { EXCEL_KEYS, EXCEL_MESSAGE, excelLine } from "./excelline.js";
 // `deadlineForLocalRequest` and `fetchWithDeadline` left with the request path
 // they belonged to; backend.js is their only caller now.
 import { afterIdle, afterNextPaint, isTimeoutError, markStartup, STARTUP_DEADLINES }
@@ -1547,8 +1547,8 @@ async function refreshGoogleFinance() {
 // after a newer edit is dropped, `refusal` is the last Save's refusal, and `copied` is
 // the Copy button's own word for a moment ("copied" or "failed").
 
-const fxSheet = {stored: {}, peek: null, readError: null, error: "", file: null, busy: "",
-                 copyTimer: null, draft: null, linkSeq: 0, checking: false, refusal: null,
+const fxSheet = {stored: {}, excel: null, peek: null, readError: null, error: "", file: null,
+                 busy: "", copyTimer: null, draft: null, linkSeq: 0, checking: false, refusal: null,
                  copied: ""};
 
 function fxSheetClock(iso) {
@@ -1560,6 +1560,32 @@ function fxSheetClock(iso) {
 function fxSheetWhen(iso) {
   const time = window.ScrapeXTime;
   return time && time.isInstant(iso) ? time.format(iso, "short") : String(iso || "");
+}
+
+async function readSheetCard(card, read, key) {
+  const [stored, progress] = await Promise.all([read(), chrome.storage.local.get(key)]);
+  card.stored = stored;
+  card.excel = progress[key];
+}
+
+function renderSheetExcel(prefix, stored, excel, rowKey, linkSays) {
+  const line = excelLine(stored, excel, {when: fxSheetWhen, rowKey, linkSays, now: Date.now()});
+  const box = $(prefix + "-sheet-excel");
+  box.classList.toggle("hidden", !line);
+  if (!line) return;
+  box.dataset.tone = line.tone;
+  // Replacing unchanged text would announce it again in the live region.
+  const title = $(prefix + "-sheet-excel-title");
+  const detail = $(prefix + "-sheet-excel-detail");
+  if (title.textContent !== line.title) title.textContent = line.title;
+  if (detail.textContent !== line.detail) detail.textContent = line.detail;
+}
+
+function savedLinkHint(stored, excel, fallback) {
+  if (excel?.sheetId !== stored.id || excel.url !== stored.link.url || !excel.foundAt) {
+    return fallback;
+  }
+  return `Found in the add-in's config sheet ${fxSheetWhen(excel.foundAt)}.`;
 }
 
 function fxSheetWritten(stored) {
@@ -1686,7 +1712,9 @@ function renderExchangeRateSheetLink(stored) {
   button.disabled = mode === "save" && !input.value.trim();
 
   const editing = mode !== "copy";
-  $("fx-sheet-link-hint").textContent = editing ? PUBLISH_STEPS : SAVED_HINT;
+  const hint = $("fx-sheet-link-hint");
+  const help = editing ? PUBLISH_STEPS : savedLinkHint(stored, fxSheet.excel, SAVED_HINT);
+  if (hint.textContent !== help) hint.textContent = help;
 
   let text;
   let problem = false;
@@ -1703,6 +1731,9 @@ function renderExchangeRateSheetLink(stored) {
   } else {
     text = stored.recreated ? RECREATED_LINK : NO_LINK;
   }
+  // Excel reads the saved link, whatever is being typed over it.
+  renderSheetExcel("fx", stored, fxSheet.excel, "mbiLab_EXCHANGE_RATES",
+                   saved && linkText(stored, {when: fxSheetWhen}));
   const result = $("fx-sheet-copy-result");
   if (result.textContent !== text) result.textContent = text;
   result.classList.toggle("err", problem);
@@ -1768,7 +1799,7 @@ function pressExchangeRateSheetLink() {
 }
 
 async function loadExchangeRateSheet({askGoogle = true} = {}) {
-  fxSheet.stored = await readStored();
+  await readSheetCard(fxSheet, readStored, EXCEL_KEYS.rates);
   fxSheet.readError = null;
   if (state.engineUp) {
     try {
@@ -1898,8 +1929,8 @@ async function switchExchangeRateSheet() {
 // dieselsheet.js's. `waiting` is a press the worker has not answered yet; `draft`,
 // `linkSeq`, `checking` and `refusal` are the link field's, as the exchange-rate card's.
 
-const dsSheet = {stored: {}, waiting: "", error: "", draft: null, linkSeq: 0, checking: false,
-                 refusal: null};
+const dsSheet = {stored: {}, excel: null, waiting: "", error: "", draft: null, linkSeq: 0,
+                 checking: false, refusal: null};
 
 function renderDieselSheet() {
   const stored = dsSheet.stored || {};
@@ -1968,8 +1999,11 @@ function renderDieselSheetLink(stored) {
   if (dsSheet.checking) button.setAttribute("aria-disabled", "true");
   else button.removeAttribute("aria-disabled");
   button.disabled = !dsSheet.checking && (!input.value.trim() || !editing);
-  $("ds-sheet-link-hint").textContent = !saved || editing
-    ? (stored.recreated && !saved ? DS_RECREATED : DS_PUBLISH_STEPS) : DS_SAVED_HINT;
+  const hint = $("ds-sheet-link-hint");
+  const help = !saved || editing
+    ? (stored.recreated && !saved ? DS_RECREATED : DS_PUBLISH_STEPS)
+    : savedLinkHint(stored, dsSheet.excel, DS_SAVED_HINT);
+  if (hint.textContent !== help) hint.textContent = help;
 
   let text = "\u00a0";
   let problem = false;
@@ -1986,6 +2020,8 @@ function renderDieselSheetLink(stored) {
   } else if (!editing) {
     text = NO_LINK;
   }
+  renderSheetExcel("ds", stored, dsSheet.excel, "SRC_Diesel",
+                   saved && dieselLinkText(stored, {when: fxSheetWhen}));
   const result = $("ds-sheet-save-result");
   if (result.textContent !== text) result.textContent = text;
   result.classList.toggle("err", problem);
@@ -1995,7 +2031,7 @@ function renderDieselSheetLink(stored) {
 
 async function loadDieselSheet({peek = true} = {}) {
   try {
-    dsSheet.stored = await readDieselStored();
+    await readSheetCard(dsSheet, readDieselStored, EXCEL_KEYS.diesel);
   } catch (err) {
     dsSheet.error = String((err && err.message) || err);
   }
@@ -13454,7 +13490,8 @@ function wireDeferredControls() {
   $("ds-sheet-auto").addEventListener("change", switchDieselSheet);
   // The worker writes while the card is open, and the card follows it (#2204).
   if (chrome.storage.onChanged) {
-    const dieselKeys = [DS_STORE_KEY, DS_ENGINE_KEY, DS_AUTO_KEY, DS_LINK_KEY, DS_CHECK_KEY];
+    const dieselKeys = [DS_STORE_KEY, DS_ENGINE_KEY, DS_AUTO_KEY, DS_LINK_KEY, DS_CHECK_KEY,
+                        EXCEL_KEYS.diesel];
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== "local" || !dieselKeys.some((key) => key in changes)) return;
       loadDieselSheet({peek: false});
@@ -13463,18 +13500,17 @@ function wireDeferredControls() {
   // The hourly check writes from the service worker; an open card follows it.
   if (chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== "local" || fxSheet.busy) return;
-      if (!(STORE_KEY in changes || LINK_KEY in changes || CHECK_KEY in changes)) return;
+      if (area !== "local") return;
+      // The worker reports progress while Update now still waits for its answer.
+      const progress = EXCEL_KEYS.rates in changes;
+      if (fxSheet.busy && !progress) return;
+      if (!(progress || STORE_KEY in changes || LINK_KEY in changes || CHECK_KEY in changes)) return;
       const sheet = changes[STORE_KEY];
-      if (sheet && (sheet.oldValue || {}).running && !(sheet.newValue || {}).running) {
+      if (sheet?.oldValue?.running && !sheet.newValue?.running) {
         loadExchangeRateSheet({askGoogle: false});
         return;
       }
-      // The record, the saved link and its check are three keys (#2196): read them as one.
-      readStored().then((stored) => {
-        fxSheet.stored = stored;
-        renderExchangeRateSheet();
-      }, (err) => {
+      readSheetCard(fxSheet, readStored, EXCEL_KEYS.rates).then(renderExchangeRateSheet, (err) => {
         fxSheet.readError = String((err && err.message) || err);
         renderExchangeRateSheet();
       });

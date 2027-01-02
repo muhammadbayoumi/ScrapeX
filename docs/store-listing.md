@@ -135,13 +135,17 @@ connection that is a button that appears to do nothing.
 
 ### `alarms`
 
-> Used only by two switches the user turns on: the Finance page's "Keep the
-> sheet up to date" and the Console's "Keep the diesel sheet up to date". While
-> Chrome is open, the first wakes ScrapeX once an hour to write any new
+> The Finance page's "Keep the sheet up to date" and the Console's "Keep the
+> diesel sheet up to date" each use an alarm. While Chrome is open, the first
+> wakes ScrapeX once an hour to write any new
 > central-bank exchange rates, and the second once a day to write any changed
 > diesel prices, from the user's own local engine into the Google Sheet ScrapeX
-> created for them. Off by default; turning a
-> switch off removes its alarm.
+> created for them. Both switches are off by default. Turning a switch off
+> removes its alarm.
+>
+> After an update, a separate alarm checks every 5 minutes until Excel can load
+> the new rows. ScrapeX makes at most 12 checks in a row for each step, first
+> for the published sheet and then for the add-in's published config sheet.
 
 ### `sidePanel`
 

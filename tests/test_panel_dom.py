@@ -17082,6 +17082,49 @@ def _open_finance(page):
         "'Reading the rates'")
 
 
+@pytest.mark.parametrize("fault, tone, title, detail", [
+    (None, "positive", "Excel can load this sheet",
+     "Rows written {when}. Start Excel, or press Data in the add-in"),
+    ("no-config", "neutral", "Excel is not told yet",
+     "In Console, press Open the Console and choose the add-in's config sheet"),
+    ("no-row", "error", "Excel is not told",
+     "The add-in's config sheet does not have this link. In its 3.DataSource tab, "
+     "paste it in the mbiLab_EXCHANGE_RATES row, under SOURCE_URI, then press Update now"),
+])
+def test_rates_say_if_excel_can_load_the_rows(open_panel, fault, tone, title, detail):
+    at = WRITTEN_SHEET["shown"]["at"]
+    excel = {"sheetId": WRITTEN_SHEET["id"], "url": PUBLISHED_LINK, "at": at, "stage": "done",
+             "fault": {"result": fault} if fault else None, "foundAt": "" if fault else at}
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(),
+                      local={**SAVED_LINK, "exchangeRateSheetExcel": excel})
+    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
+    _open_finance(page)
+    when = page.evaluate("at => ScrapeXTime.format(at, 'short')", at)
+    assert page.is_visible("#fx-sheet-excel")
+    assert page.get_attribute("#fx-sheet-excel", "data-tone") == tone
+    assert text_of(page, "#fx-sheet-excel-title") == title
+    assert text_of(page, "#fx-sheet-excel-detail") == detail.format(when=when)
+    if not fault:
+        assert text_of(page, "#fx-sheet-link-hint") == f"Found in the add-in's config sheet {when}."
+        _paste(page, PUBLISHED_LINK + "&gid=7")
+        assert text_of(page, "#fx-sheet-link-hint").startswith("In the sheet, choose File")
+
+
+def test_excel_names_the_saved_rates_links_fault_while_another_is_typed(open_panel):
+    excel = {"sheetId": WRITTEN_SHEET["id"], "url": PUBLISHED_LINK,
+             "at": WRITTEN_SHEET["shown"]["at"], "stage": "sheet", "fault": {"result": "link"}}
+    page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(), local={
+        **SAVED_LINK, "exchangeRateSheetExcel": excel,
+        "exchangeRateSheetLinkCheck": {**SAVED, "result": "status", "status": 404}})
+    _drive_says(page, {"status": 200, "body": {"id": "sheet1", "trashed": False}})
+    _open_finance(page)
+    told = text_of(page, "#fx-sheet-copy-result")
+    assert "404" in told and text_of(page, "#fx-sheet-excel-detail") == told
+    _paste(page, PUBLISHED_LINK + "&gid=7")
+    assert text_of(page, "#fx-sheet-copy-result") != told
+    assert text_of(page, "#fx-sheet-excel-detail") == told
+
+
 def test_the_sheet_card_offers_to_create_the_sheet_and_counts_what_is_ready(open_panel):
     page = open_panel(signed_in=AN_OWNER, rate_sheet=_rate_sheet(last_id=0, pending=540))
     _open_finance(page)
@@ -17549,11 +17592,21 @@ def test_update_now_asks_the_worker_to_check_the_rates_link(open_panel, answer, 
     page.evaluate("""() => {
       window.__runtimeMessages = [];
       window.__answerRuntime = () => new Promise(resolve => { window.__respond = resolve; });
+      window.__calls.length = 0;
     }""")
     page.click("#fx-sheet-update")
     page.wait_for_function("() => Boolean(window.__respond)", timeout=8_000)
     assert page.evaluate("() => window.__sx_read_back")
-    assert _kept(page, RATE_SHEET_KEY)["outcome"]["ok"]
+    # Its own writes do not reload the card in the middle of the press.
+    assert not [call for call in page.evaluate("() => window.__calls") if "peek" in call]
+    written = _kept(page, RATE_SHEET_KEY)
+    assert written["outcome"]["ok"]
+    # The worker reports its progress before it answers the press.
+    page.evaluate("r => chrome.storage.local.set({exchangeRateSheetExcel: r})",
+                  {"sheetId": written["id"], "url": PUBLISHED_LINK,
+                   "at": written["shown"]["at"], "stage": "telling"})
+    page.wait_for_function(
+        "() => document.getElementById('fx-sheet-excel-title').textContent === 'Telling Excel'")
     assert page.get_attribute("#fx-sheet-update", "aria-disabled") == "true"
     page.evaluate("(answer) => window.__respond(answer)", answer)
     page.wait_for_function(

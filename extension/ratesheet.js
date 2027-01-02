@@ -473,7 +473,7 @@ export function outcomeOf(error, {automatic = false, at = new Date().toISOString
   };
 }
 
-function googleTitle(outcome) {
+export function googleTitle(outcome) {
   return `Google returned ${outcome.status}: ${outcome.reason || outcome.message}`;
 }
 

@@ -2,8 +2,8 @@
 
 Forced colours drop the tone's background, so the box keeps a CanvasText border and its dot
 is drawn in CanvasText, whatever the tone. And beside a title of two lines the detail is never
-squeezed into a column one word wide: it keeps 8rem. Each is read from the panel's real
-`#finance-rate-state` and `#fx-sheet-state`, rendered.
+squeezed into a column one word wide: it keeps 8rem. Excel's longer detail goes below
+the title even where the other boxes put theirs beside it.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ TONES = ["neutral", "positive", "loading", "error"]
 #: no colour is read halfway through one.
 PLACE = """([selector, tone]) => {
   const box = document.querySelector(selector);
+  box.classList.remove('hidden');
   box.dataset.tone = tone;
   const holder = document.createElement('div');
   holder.style.width = '420px';
@@ -45,16 +46,25 @@ READ = """(selector) => {
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 @pytest.mark.parametrize("tone", TONES)
-@pytest.mark.parametrize("selector", BOXES)
+@pytest.mark.parametrize("selector", [*BOXES, "#fx-sheet-excel", "#ds-sheet-excel"])
 def test_in_forced_colours_the_box_has_a_border_and_its_dot_is_canvas_text(
         open_panel, selector, tone, scheme):
     page = open_panel()
+    # At 430px and below all the boxes stack, even without Excel's own rule.
+    page.set_viewport_size({"width": 480, "height": 800})
     page.emulate_media(forced_colors="active", color_scheme=scheme)
     assert page.evaluate("matchMedia('(forced-colors: active)').matches")
     page.evaluate(PLACE, [selector, tone])
     seen = page.evaluate(READ, selector)
     assert seen["border"] == ["solid", 1.0, seen["text"]], seen
     assert seen["dot"] == seen["text"], seen
+    if selector.endswith("-excel"):
+        assert page.eval_on_selector(selector, """box => {
+          const style = getComputedStyle(box);
+          const detail = getComputedStyle(box.lastElementChild);
+          return style.flexDirection === 'column' && style.alignItems === 'flex-start'
+            && detail.maxWidth === 'none' && detail.textAlign === 'start';
+        }""")
 
 
 @pytest.mark.parametrize("selector", BOXES)

@@ -1,6 +1,6 @@
 # ScrapeX — Privacy Policy
 
-*Last updated: 20 December 2026*
+*Last updated: 2 January 2027*
 
 ScrapeX is a Chrome extension and a companion program, **ScrapeX-Engine**, that
 run on your own computer. This policy describes every piece of data either of
@@ -34,9 +34,9 @@ your email address. The extension contains no telemetry of any kind.
 | The time zone dates are shown in | The same | You |
 | The address of your local engine — `127.0.0.1:8000` unless you change it | The same | You |
 | The spreadsheet you chose for exports — its name, its link, and Google's id for it | The same | You |
-| The spreadsheet holding your Excel add-in's configuration, if you open the Console — its name and id | The same | You |
-| The exchange-rate sheet, if you create it on the Finance page — Google's id for it, its link, the account that made it, how far it is written and when, the newest rate it wrote, the published link you pasted and when ScrapeX last checked it, and whether it keeps itself up to date | The same | You |
-| The diesel sheet, if you create it in the Console — the same as the exchange-rate sheet's, with how many rows and countries it wrote and the engine's last answer about the diesel prices | The same | You |
+| The spreadsheet holding your Excel add-in's configuration, if you open the Console — its name and id. ScrapeX changes one cell in it to record the version of the sheet you published | The same | You |
+| The exchange-rate sheet, if you create it on the Finance page — Google's id for it, its link, the account that made it, how far it is written and when, the newest rate it wrote, the published link you pasted and when ScrapeX last checked it, whether it keeps itself up to date, and the latest update's progress to Excel | The same | You |
+| The diesel sheet, if you create it in the Console — the same as the exchange-rate sheet's, with how many rows and countries it wrote, the engine's last answer about the diesel prices and the latest update's progress to Excel | The same | You |
 | How each source's table is arranged on the Data page — visible features, grouping, nesting, English or Arabic names, rows per product and column widths | This browser's storage for the extension | You |
 
 Nothing in that table leaves your computer unless you press a button that says
@@ -64,6 +64,9 @@ reads that link without your cookies, when you press Save, after every write,
 and once a day while its switch is on. That switch, **Keep the diesel sheet up
 to date**, wakes ScrapeX once a day to rewrite the tab when the prices in your
 engine changed.
+
+While an update is on its way to Excel, ScrapeX reads the two sheets' published
+links and the config sheet's published link every 5 minutes without signing in.
 
 **The accounts list is a list, not a keyring.** It holds no password and no
 sign-in token: those are Chrome's, and a token is obtained fresh each time one
