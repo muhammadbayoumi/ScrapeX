@@ -689,6 +689,17 @@
     gap: var(--sp-1);
   }
   .source-manager-tools > button[hidden] { display: none; }
+  /* Under the search it would take taps in the search's own box. */
+  @media (hover: none), (pointer: coarse) {
+    .source-manager-tools { row-gap: var(--touch-stack-gap); }
+  }
+  /* A short panel leaves the list under these controls no height of its own, so the page
+     scrolls in its place. */
+  @media (max-height: 500px) {
+    #view-sources { overflow-y: auto; }
+    #view-sources > .card { flex: none; overflow: visible; }
+    #view-sources .source-manager-list { flex: none; overflow-y: visible; }
+  }
   .source-manager-search:focus-within {
     border-color: var(--line-control-hover);
     outline: var(--focus-ring-width) solid var(--focus-ring-color);

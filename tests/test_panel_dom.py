@@ -11059,7 +11059,7 @@ def test_on_a_touch_screen_the_panels_stacks_stand_18px_apart_at_the_widths_they
     --touch-stack-gap, and a later rule scoped to a width that set the gap back to 8px passed
     it, and the sweep, which reads only 360px."""
     stacks = [where for where in STACK_GAP if where[0] == APP]
-    assert len(stacks) == 3, stacks
+    assert len(stacks) == 4, stacks
     page = open_panel(touch=True)
     off = []
     for width in (320, 420, 500):

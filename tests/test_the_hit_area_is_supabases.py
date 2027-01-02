@@ -120,6 +120,8 @@ STACK_GAP = {
         "the enrichment page's review actions, one row's over the next row's"),
     (APP, "#site-search + .toolbar-spaced", "margin-block"): (
         "Run's Select all and Clear, under the site search and over the site list"),
+    (APP, ".source-manager-tools", "row-gap"): (
+        "the Library page's search over Open the sources table (#1956)"),
     (APP, ".engine-detail-actions", "row-gap"): "the Engine screen's Download and Check again",
     (APP, "#db-browser-actions", "row-gap"): (
         "the Database page's DB Browser card: Copy database path over Open download page "
