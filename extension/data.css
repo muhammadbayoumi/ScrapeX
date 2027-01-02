@@ -113,6 +113,8 @@ body {
 
 /* The sources table's own cells (#1956). */
 .sources-table #grid [role="gridcell"][data-field="source"] { text-overflow: ellipsis; }
+.sources-table #grid.wrap-name [role="gridcell"][data-field="source"] { white-space: normal; overflow-wrap: anywhere; }
+.sources-table #grid.wrap-name .dg-tree-spacer { display: none; }
 .source-studies { display: inline-flex; gap: var(--sp-2); }
 .source-stages { margin-top: var(--sp-1); font-size: var(--fs-xs); color: var(--muted); }
 .source-stages summary { cursor: pointer; }

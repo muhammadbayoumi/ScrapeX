@@ -163,8 +163,18 @@ function studyOf(parts, studies) {
     issues: mine.map((one) => one.issue), says: mine.map((one) => one.says).join(" · "),
     stopped: mine.every((one) => one.stopped), building: mine.some((one) => one.building),
     needs: mine.some((one) => one.needs),
-    tables: mine.reduce((sum, one) => sum + one.tables, 0),
+    // `tables-N` COUNTS THE WHOLE SOURCE, so two studies of one source are not added up: two
+    // that each said 1 made "2 of 2", every table built, where a third was not.
+    tables: Math.max(...mine.map((one) => one.tables)),
   };
+}
+
+/** The studies that can only mean THIS table. A study names a host, and one host can hold
+ *  several: #1004 studied etendering.tenderboard.gov.om's vendors, and the tenders beside them
+ *  read as studied too. Its progress is then the source's alone. */
+function studiesOfTable(part, parts, studies) {
+  return studies.filter((one) => speaksFor(one, part)
+    && parts.filter((other) => speaksFor(one, other)).length === 1);
 }
 
 /** What one TABLE has come to. A label on the study speaks for the parts nobody has built. */
@@ -186,6 +196,10 @@ function sourceStage(tables, partly, study) {
   if (study?.needs) return "Needs you";
   if (study?.building) return "In build";
   if (partly) return "Partly built";
+  // No table of its own may be able to say it was studied (studiesOfTable).
+  if (study && tables.every((one) => one.observations === null)) {
+    return study.stopped ? "Study stopped" : "Not built";
+  }
   // FURTHEST ALONG: one scheduled table makes its source active, and Scheduled runs counts them.
   return tables.reduce((best, one) => (one.stage_rank < best.stage_rank ? one : best)).stage;
 }
@@ -252,12 +266,16 @@ function emptyFacts() {
 //: as a blank, because its source's own cell is empty.
 const RANKS = ["stored_rank", "last_crawl_rank", "last_error_rank", "last_success_rank",
   "products_rank"];
+//: How a crawl that went wrong ends. A stopped or a running one has no error to give.
+const FAILED = new Set(["failed", "partially_completed", "completed_with_errors"]);
 const momentOf = (value) => Date.parse(value) || null;
 
 function cells(row, source, stage, sched, schedulesRead) {
   // A directory or a tender source has a job of its own; a price source shares its jobs.
   const job = row.last_job || row.last_run || null;
   const unsettled = job && job.status !== "completed";
+  const why = unsettled ? String(job.error_summary || "")
+    || (FAILED.has(job.status) ? "No reason recorded" : "") : "";
   const built = Boolean(row.implemented);
   const rates = row.family === RATES_FAMILY;
   const stored = built ? Number((rates ? row.rates : row.observations) || 0) : null;
@@ -278,8 +296,7 @@ function cells(row, source, stage, sched, schedulesRead) {
     table_url: stored && row.kind !== "tender" && !rates ? tableLink(row.source_key, row.site_key) : "",
     last_crawl: lastCrawl, last_crawl_rank: momentOf(lastCrawl),
     last_crawl_word: unsettled ? capitalised(statusWords(job.status)) : "",
-    last_error: unsettled ? String(job.error_summary || "") : "",
-    last_error_rank: unsettled && job.error_summary ? momentOf(lastCrawl) : null,
+    last_error: why, last_error_rank: why ? momentOf(lastCrawl) : null,
     last_success: row.last_success?.started_at || "",
     last_success_rank: momentOf(row.last_success?.started_at),
     runs: Boolean(label) && label !== "Not scheduled" && scheduledRunsOn(row, sched),
@@ -341,7 +358,7 @@ function tableRow(group, schedules, studies, {studiesRead, schedulesRead}) {
   const title = alone ? domainOf(first.base_url) || group.domain : group.domain;
   const study = studyOf(group.parts, studies);
   const stageFor = (part) => stageOf(part, schedules.get(part.source_key),
-    studyOf([part], studies), studiesRead);
+    studyOf([part], studiesOfTable(part, group.parts, studies)), studiesRead);
   const cellsOf = (part, name, stage) => cells(part, name, stage,
     schedules.get(part.source_key), schedulesRead);
   const tables = group.parts.flatMap((part) => {

@@ -1342,7 +1342,8 @@ export class DataGrid {
 
   _startVirtualizer() {
     // Wrapped rows are as tall as their text, so only they are measured one by one.
-    this._wraps = this.element.classList.contains("wrap");
+    // `wrap-name` is a page's own: one column wraps and the rest do not.
+    this._wraps = ["wrap", "wrap-name"].some((name) => this.element.classList.contains(name));
     this._virtualizer = new Virtualizer(this._virtualizerOptions());
     this._unmountVirtualizer = this._virtualizer._didMount();
     this._virtualizer._willUpdate();

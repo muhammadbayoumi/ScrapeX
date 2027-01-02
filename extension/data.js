@@ -130,7 +130,7 @@ async function loadTable(path) {
     }
     show("data-blocked", "");
     // 290 px is wider than a 320 px window shows: a name was cut with the next column out of
-    // sight. The edge still drags, and the cell's title reads the whole name.
+    // sight. Its text wraps (`wrap-name`).
     if (window.innerWidth < 640) {
       answer.columns.find((column) => column.key === "source").width = 170;
     }
@@ -355,6 +355,9 @@ function dressForSources() {
   legend.append(opener, document.createElement("dl"));
   $("data-summary").after(legend);
   document.body.classList.add("sources-table");
+  // A narrow window cut both World Bank tables to "World Bank ...", and a touch screen shows
+  // no title. Read once, as the column's width is, because the grid measures rows from it.
+  $("grid").classList.toggle("wrap-name", window.innerWidth < 640);
   sayStages({studies_read: true});
   document.querySelector("input[data-feature='rows']").closest("label").hidden = true;
   $("data-summary").textContent = "Loading sources…";

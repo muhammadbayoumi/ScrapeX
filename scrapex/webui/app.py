@@ -2423,11 +2423,13 @@ def create_app(
         try:
             runs: dict[str, dict] = {}
             for run in conn.execute(
-                    "SELECT s.source_key AS key, r.status, r.finished_at FROM crawl_run AS r "
+                    "SELECT s.source_key AS key, r.status, r.finished_at, r.first_warning "
+                    "FROM crawl_run AS r "
                     "JOIN source_site AS s ON s.source_id = r.source_id "
                     "WHERE r.status != 'running' AND r.finished_at IS NOT NULL ORDER BY r.run_id"):
                 runs[run["key"]] = {"status": _RUN_STATUS.get(run["status"], run["status"]),
-                                    "finished_at": run["finished_at"]}
+                                    "finished_at": run["finished_at"],
+                                    "error_summary": run["first_warning"]}
             # A CENTRAL BANK'S RATES ARE IN A TABLE OF THEIR OWN (#2185), so the price count
             # beside them is 0 and says nothing of what is stored.
             rates = dict(conn.execute(
