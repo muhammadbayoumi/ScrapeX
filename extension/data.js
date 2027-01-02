@@ -29,9 +29,10 @@ import { api, backendBase, backendGeneration } from "./backend.js";
 // page cannot be imported under `node --test` — it reads window.location and
 // starts loading the moment it is imported.
 import { sourceKeyFrom, tableRequest, whyNoTable } from "./datatable.js";
+import { CHECK_TIMEOUT_MS } from "./releases.js";
 import {
-  SOURCE_TABLE_KEY, STUDIES_PAGES, STUDIES_URL, STUDIES_WAIT_MS, STUDY_ISSUES, sourceTable,
-  sourceTableSummary, stageSentences, stageTone, whyNoStudies,
+  SOURCE_TABLE_KEY, STUDIES_LIST, sourceTable, sourceTableSummary, stageSentences, stageTone,
+  studiesFrom,
 } from "./sourcetable.js";
 import {
   filterSummary, modeLabel, selectionFrom, selectionUrl, treeFrom, undeclaredLine,
@@ -101,7 +102,7 @@ async function loadTable(path) {
       // NEITHER CAN STOP THE TABLE, and the line above it says which was not read.
       const [schedules, studies] = await Promise.all([
         api("/api/schedules").then((read) => read.schedules, () => null), readStudies()]);
-      answer = {sources: answer.sources, schedules, issues: studies.issues, whyNoIssues: studies.why};
+      answer = {sources: answer.sources, schedules, ...studies};
     }
   } catch (error) {
     if (generation !== backendGeneration()) throw new Error(MOVED);
@@ -128,7 +129,7 @@ async function loadTable(path) {
       throw error;
     }
     show("data-blocked", "");
-    sayStages(answer.studies_read);
+    sayStages(answer);
   }
   // The first table says what an address's selection left. A refresh says it
   // through its own outcome, below.
@@ -313,35 +314,21 @@ function sayMode() {
   $("data-activities-mode-label").textContent = modeLabel(mode());
 }
 
-/** The study issues, by their label, whole or not at all: part of the list would call every
- *  study it missed "Under study". The reason is said on the page, because a table with no
- *  study state is still a true table of what the engine knows. */
+/** The published list of studies. It never rejects: a table with no study state is still a
+ *  true table of what the engine knows, and the line above it says why.
+ *  BUILD: the minute in the address is `manifestUrl`'s, from releases.js, shared. */
 async function readStudies() {
-  const issues = [];
-  // ONE LIMIT FOR THE WHOLE READ, its bodies included: the table waits for this answer.
-  const signal = AbortSignal.timeout(STUDIES_WAIT_MS);
+  let status = 0, body = null;
   try {
-    for (let page = 1; page <= STUDIES_PAGES; page += 1) {
-      const response = await fetch(`${STUDIES_URL}&page=${page}`,
-        {signal, headers: {Accept: "application/vnd.github+json"}});
-      if (!response.ok) {
-        const reset = Number(response.headers.get("x-ratelimit-reset"));
-        return {issues: null, why: whyNoStudies(response.status, response.headers.get("x-ratelimit-remaining"),
-          reset ? window.ScrapeXTime.format(new Date(reset * 1000).toISOString(), "time") : "")};
-      }
-      const list = await response.json();
-      if (!Array.isArray(list) || !list.every((one) => Number.isInteger(one?.number))) {
-        return {issues: null, why: "GitHub's answer was not a list of issues"};
-      }
-      issues.push(...list);
-      if (list.length < 100) return {issues, why: ""};
-    }
-  } catch (error) {
-    // A page that is not JSON is an answer, and not one this can read.
-    return {issues: null, why: error instanceof SyntaxError
-      ? "GitHub's answer could not be read" : whyNoStudies(0)};
+    const response = await fetch(`${STUDIES_LIST}?t=${Math.floor(Date.now() / 60000)}`,
+      {cache: "no-store", signal: AbortSignal.timeout(CHECK_TIMEOUT_MS)});
+    status = response.status;
+    body = await response.json();
+  } catch (_) {
+    // No answer leaves no status, and a body that is not the list leaves none to read: each
+    // has its own sentence in `studiesFrom`.
   }
-  return {issues: null, why: `there are more than ${STUDIES_PAGES * 100} studies`};
+  return studiesFrom(status, body);
 }
 
 /** The frame says what this table is, and draws no control it has no route for (#1956):
@@ -361,7 +348,7 @@ function dressForSources() {
   legend.append(opener, document.createElement("dl"));
   $("data-summary").after(legend);
   document.body.classList.add("sources-table");
-  sayStages(true);
+  sayStages({studies_read: true});
   document.querySelector("input[data-feature='rows']").closest("label").hidden = true;
   $("data-summary").textContent = "Loading sources…";
   $("grid-note").classList.add("hidden");
@@ -381,9 +368,10 @@ function dressForSources() {
 let studiesRead = false;
 
 /** The legend, as far as this load read: an unread study is not called a study. */
-function sayStages(read) {
+function sayStages({studies_read: read, studies_published: published}) {
   studiesRead = read;
-  document.querySelector(".source-stages dl").replaceChildren(
+  const box = document.querySelector(".source-stages");
+  box.querySelector("dl").replaceChildren(
     ...Object.entries(stageSentences(read)).flatMap(([word, sentence]) => {
       const term = document.createElement("dt");
       term.textContent = word;
@@ -391,6 +379,13 @@ function sayStages(read) {
       meaning.textContent = sentence;
       return [term, meaning];
     }));
+  box.querySelector("p")?.remove();
+  if (!published) return;
+  // HOW OLD THIS IS: a list that stopped being published would read as today's.
+  const when = document.createElement("p");
+  when.append("Study and build state is each study's labels, published ",
+    window.ScrapeXTime.node(published, "datetime"), ".");
+  box.append(when);
 }
 
 /** What a cell of this table draws. Built with nodes and `textContent`: a name came from a
@@ -443,10 +438,10 @@ function sourceCell(key) {
       box.className = "source-studies";
       issues.forEach((issue) => {
         const link = document.createElement("a");
-        link.href = STUDY_ISSUES + Number(issue);
+        link.href = /^https:\/\/github\.com\//.test(issue.url) ? issue.url : "";
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        link.textContent = `#${Number(issue)}`;
+        link.textContent = `#${issue.number}`;
         box.append(link);
       });
       return box;

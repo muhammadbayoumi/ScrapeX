@@ -46,7 +46,8 @@ EXT = ROOT / "extension"
 #: otherwise say so. `taxonomyfilter.js` sits beside `datatable.js` for the same
 #: reason it exists: `data.js` reads both and neither reads anything of the page.
 DATA_PAGE_MODULES = ("startup.js", "transport.js", "engine.js", "backend.js",
-                     "datatable.js", "taxonomyfilter.js", "jobsview.js", "sourcetable.js", "data.js")
+                     "datatable.js", "taxonomyfilter.js", "jobsview.js", "releases.js",
+                     "sourcetable.js", "data.js")
 
 #: The engine address the stub answers for: one nothing listens on (#1264). The stub
 #: replaces `window.fetch` only, so a navigation (Excel), a link (a record's Full record)

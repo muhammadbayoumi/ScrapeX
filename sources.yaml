@@ -1156,6 +1156,7 @@ sources:
     source_name: Central Bank of Egypt
     base_url: https://www.cbe.org.eg
     family: central-bank-rates
+    category: exchange_rates
     default_language: en
     cadence: daily
     authority: official
@@ -1179,6 +1180,7 @@ sources:
     source_name: Central Bank of the UAE
     base_url: https://centralbank.ae
     family: central-bank-rates
+    category: exchange_rates
     default_language: en
     cadence: daily
     authority: official
@@ -1202,6 +1204,7 @@ sources:
     source_name: Central Bank of Kuwait
     base_url: https://www.cbk.gov.kw
     family: central-bank-rates
+    category: exchange_rates
     default_language: en
     cadence: daily
     authority: official
@@ -1225,6 +1228,7 @@ sources:
     source_name: Central Bank of Libya
     base_url: https://cbl.gov.ly
     family: central-bank-rates
+    category: exchange_rates
     default_language: en
     cadence: daily
     authority: official
@@ -1248,6 +1252,7 @@ sources:
     source_name: Central Bank of Iraq
     base_url: https://cbi.iq
     family: central-bank-rates
+    category: exchange_rates
     default_language: en
     cadence: daily
     authority: official
@@ -1271,6 +1276,7 @@ sources:
     source_name: Central Bank of Bahrain
     base_url: https://www.cbb.gov.bh
     family: central-bank-rates
+    category: exchange_rates
     default_language: en
     cadence: daily
     authority: official
@@ -1294,6 +1300,7 @@ sources:
     source_name: European Central Bank
     base_url: https://www.ecb.europa.eu
     family: central-bank-rates
+    category: exchange_rates
     default_language: en
     cadence: daily
     authority: official
@@ -1317,6 +1324,7 @@ sources:
     source_name: Saudi Central Bank
     base_url: https://www.sama.gov.sa
     family: central-bank-rates
+    category: exchange_rates
     default_language: en
     cadence: daily
     authority: official
@@ -1340,6 +1348,7 @@ sources:
     source_name: Qatar Central Bank
     base_url: https://www.qcb.gov.qa
     family: central-bank-rates
+    category: exchange_rates
     default_language: en
     cadence: daily
     authority: official
@@ -1363,6 +1372,7 @@ sources:
     source_name: Central Bank of Oman
     base_url: https://cbo.gov.om
     family: central-bank-rates
+    category: exchange_rates
     default_language: en
     cadence: daily
     authority: official

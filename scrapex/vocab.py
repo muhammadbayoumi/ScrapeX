@@ -416,11 +416,15 @@ class SourceCategory(StrEnum):
     TENDERS, ITS OWN CATEGORY, because a tender is not a company. His answer, 2026-11-01,
     asked whether to add a third category for the five tender domains: «نعم، أضفها». Tender
     sources register in `scrapex/tenders.py`.
+
+    EXCHANGE RATES, ITS OWN CATEGORY, because a central bank sells nothing. His answer,
+    2027-01-02, asked where the ten banks belong: «تصنيف جديد: أسعار صرف».
     """
 
     PRODUCTS = "products"
     ORGANIZATIONS = "organizations"
     TENDERS = "tenders"
+    EXCHANGE_RATES = "exchange_rates"
 
 
 class ConnectorFamily(StrEnum):

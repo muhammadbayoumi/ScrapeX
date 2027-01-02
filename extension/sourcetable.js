@@ -6,35 +6,40 @@
 // WHAT COMES FROM WHERE. The engine knows whether a collector exists, what is stored and how
 // the last crawl ended. The stored schedule says whether anything runs it. Only a study's own
 // issue knows that it was studied, stopped, is being built or waits on him, so those come
-// from that issue's labels, read when the page opens.
+// from that issue's labels, as the published list gives them when the page opens.
 
 import { domainOf, statusWords } from "./jobsview.js";
+import { PUBLIC_REPO } from "./releases.js";
 
 export const SOURCE_TABLE_KEY = "source-table";
-export const STUDY_ISSUES = "https://github.com/muhammadbayoumi/ScrapeX/issues/";
-export const STUDIES_URL = "https://api.github.com/repos/muhammadbayoumi/ScrapeX/issues"
-  + "?labels=source-study&state=all&per_page=100";
+//: ONE SMALL FILE ON THE PUBLIC HUB, NEVER GITHUB'S API, as the engine's version is read
+//: (`PLATFORM-PLAN` decisions 31 and 32): no limit of reads an hour, no address the privacy
+//: policy does not list, and it outlives the source repository going private. A workflow
+//: writes it when a study's labels change.
+export const STUDIES_LIST =
+  `https://raw.githubusercontent.com/${PUBLIC_REPO}/main/ScrapeX/json/studies.json`;
 
-//: 100 issues a page, so this is 600 studies. Past it the read is not whole, and a part of the
-//: list would call every study it missed "Under study".
-export const STUDIES_PAGES = 6;
-//: The table is drawn by then, with the studies or without them.
-export const STUDIES_WAIT_MS = 8000;
-
-/** Why the labels were not read, in the sentence the page says. Rate-limited is an answer. */
-export function whyNoStudies(status, remaining, resetsAt) {
-  if ((status === 403 || status === 429) && String(remaining) === "0") {
-    return `GitHub's limit of 60 reads an hour is used up${resetsAt ? ` until ${resetsAt}` : ""}`;
+/** The published studies, or the reason the page says in their place. The list is whole or
+ *  refused: part of one would call every study it missed "Under study". */
+export function studiesFrom(status, body) {
+  const not = (why) => ({studies: null, published: "", why});
+  if (!status) return not("GitHub did not answer");
+  if (status === 404) return not("no list of studies is published yet");
+  if (status !== 200) return not(`GitHub refused the read (HTTP ${status})`);
+  const studies = body?.studies;
+  if (!Array.isArray(studies) || !studies.every((one) => Number.isInteger(one?.number)
+      && typeof one.title === "string" && Array.isArray(one.labels))) {
+    return not("the published list could not be read");
   }
-  return status ? `GitHub refused the read (HTTP ${status})` : "GitHub did not answer";
+  return {studies, published: String(body.published_at || ""), why: ""};
 }
 
 export const SOURCE_TABLE_COLUMNS = Object.freeze([
   {key: "source", label: "Source", width: 290},
-  {key: "category", label: "Category", width: 170},
-  {key: "stage", label: "Stage", width: 160, sort_by: "stage_rank"},
+  {key: "category", label: "Category", width: 222},
+  {key: "stage", label: "Stage", width: 140, sort_by: "stage_rank"},
   {key: "tables", label: "Tables", width: 140},
-  {key: "study", label: "Study", width: 170},
+  {key: "study", label: "Study", width: 140},
   {key: "observations", label: "Stored", width: 150, sort_by: "stored_rank"},
   {key: "last_crawl", label: "Last crawl", width: 280},
   {key: "last_error", label: "Last error", width: 320},
@@ -44,18 +49,19 @@ export const SOURCE_TABLE_COLUMNS = Object.freeze([
   {key: "name", label: "Name", width: 280},
   {key: "name_ar", label: "Arabic name", width: 220},
   {key: "address", label: "Address", width: 320},
-  {key: "country", label: "Country", width: 140},
+  {key: "country", label: "Country", width: 160},
   {key: "connector", label: "Connector", width: 220},
-  {key: "products", label: "Products", width: 150},
-  {key: "cadence", label: "Cadence", width: 150},
-  {key: "currency", label: "Currency", width: 150},
+  {key: "products", label: "Products", width: 170},
+  {key: "cadence", label: "Cadence", width: 170},
+  {key: "currency", label: "Currency", width: 170},
   {key: "vat", label: "VAT", width: 190},
   {key: "robots", label: "Robots (ScrapeX)", width: 270},
   {key: "pace", label: "Pace (ScrapeX)", width: 200},
   {key: "key", label: "Key", width: 280},
 ]);
 
-const CATEGORY_WORDS = {products: "Products", organizations: "Organizations", tenders: "Tenders"};
+const CATEGORY_WORDS = {products: "Products", organizations: "Organizations", tenders: "Tenders",
+  exchange_rates: "Exchange rates"};
 //: A bank's rates: stored in their own table, sold by nobody, opened by no page yet.
 const RATES_FAMILY = "central-bank-rates";
 //: Furthest along first. Each is one or two words, as `badge.mdx` asks of a Badge.
@@ -101,19 +107,15 @@ export function scheduledRunsOn(source, sched) {
 
 const STUDY_TITLE = /^STUDY(?: \([a-z]+\))?: (?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)[ :—]/;
 
-function labelsOf(issue) {
-  return new Set((issue.labels || []).map((label) => String(label?.name || "")));
-}
-
-/** One study of `issues`, as the table reads it. A title that names no host is reported. */
-function parsedStudies(issues) {
-  return issues.map((issue) => {
-    const title = String(issue.title || "");
+/** Each published study, as the table reads it. A title that names no host is reported. */
+function parsedStudies(studies) {
+  return studies.map((study) => {
+    const title = study.title;
     const match = STUDY_TITLE.exec(title);
-    const labels = labelsOf(issue);
-    const planned = [...labels].map((name) => /^tables-(\d+)$/.exec(name)).find(Boolean);
+    const labels = new Set(study.labels);
+    const planned = study.labels.map((name) => /^tables-(\d+)$/.exec(name)).find(Boolean);
     return {
-      issue: Number(issue.number), host: match ? match[1] : "",
+      issue: {number: study.number, url: String(study.url || "")}, host: match ? match[1] : "",
       says: title.replace(/^STUDY(?: \([a-z]+\))?: /, ""),
       stopped: labels.has("study-stopped"), building: labels.has("building"),
       needs: labels.has("needs-him"), tables: planned ? Number(planned[1]) : 0,
@@ -220,8 +222,9 @@ function cells(row, source, stage, sched) {
     country: row.country === "*" ? "Worldwide" : row.country || "",
     connector: connector(row),
     products: built && !row.kind && !rates ? Number(row.products || 0) : null,
-    cadence: row.cadence || "", currency: row.currency || "",
-    vat: rates ? "" : VAT_WORDS[row.vat_mode] || "",
+    // A LIST ENTRY MUST NAME ALL THREE, so a source nobody has built holds a placeholder.
+    cadence: (built && row.cadence) || "", currency: (built && row.currency) || "",
+    vat: built && !rates ? VAT_WORDS[row.vat_mode] || "" : "",
     robots: ROBOTS_WORDS[row.robots] || String(row.robots || ""),
     pace: built ? (row.crawl_pace_s ? `${row.crawl_pace_s} s` : "Use the tool default") : "",
     key: row.source_key,
@@ -240,16 +243,17 @@ function coverageRows(row, part) {
   }));
 }
 
-/** worldbank.org publishes prices and tenders: each is said, because "Mixed" answers nothing. */
+/** worldbank.org publishes prices and tenders: each is said, because "Mixed" answers nothing.
+ *  "And", because a column's filter lists two chosen values with a comma between them. */
 function everyCategory(parts) {
   const order = Object.values(CATEGORY_WORDS);
   return [...new Set(parts.map((part) => part.category))]
-    .sort((a, b) => order.indexOf(a) - order.indexOf(b)).join(", ");
+    .sort((a, b) => order.indexOf(a) - order.indexOf(b)).join(" and ");
 }
 
 function withStudy(row, study) {
   if (!study) return row;
-  return {...row, study: study.issues.map((issue) => `#${issue}`).join(" "),
+  return {...row, study: study.issues.map((issue) => `#${issue.number}`).join(" "),
     study_issues: study.issues, study_says: study.says};
 }
 
@@ -296,7 +300,8 @@ function tableRow(group, schedules, studies, studiesRead) {
 }
 
 /** The table, in the shape grid.js reads. A list that is not one fails here, by name. */
-export function sourceTable(sources, {schedules = null, issues = null, whyNoIssues = ""} = {}) {
+export function sourceTable(sources,
+  {schedules = null, studies = null, published = "", why = ""} = {}) {
   if (!Array.isArray(sources) || !sources.every((row) => row && typeof row === "object"
       && typeof row.source_key === "string")) {
     throw new Error("The engine's answer is not a list of sources.");
@@ -307,16 +312,17 @@ export function sourceTable(sources, {schedules = null, issues = null, whyNoIssu
       + "Restart it from the panel.");
   }
   const bySource = new Map((schedules || []).map((one) => [one.source_key, one]));
-  const studies = parsedStudies(issues || []);
+  const studied = parsedStudies(studies || []);
   const groups = sourceGroups(sources);
-  const rows = groups.map((group) => tableRow(group, bySource, studies, issues !== null));
+  const rows = groups.map((group) => tableRow(group, bySource, studied, studies !== null));
   rows.sort((a, b) => a.stage_rank - b.stage_rank || a.source.localeCompare(b.source));
   const domains = groups.map((group) => group.domain);
-  const unmatched = studies.filter((one) => !one.host || !domains.some((domain) =>
-    one.host === domain || one.host.endsWith("." + domain))).map((one) => one.issue);
+  const unmatched = studied.filter((one) => !one.host || !domains.some((domain) =>
+    one.host === domain || one.host.endsWith("." + domain))).map((one) => one.issue.number);
   return {columns: SOURCE_TABLE_COLUMNS.map((column) => ({...column})), rows,
     tree: "source", total: rows.length, returned: rows.length, unmatched,
-    schedules_read: schedules !== null, studies_read: issues !== null, why_no_studies: whyNoIssues};
+    schedules_read: schedules !== null, studies_read: studies !== null,
+    studies_published: published, why_no_studies: why};
 }
 
 /** "96 sources, 19 tables: 4 active, ..." One count per domain, furthest along first. */
