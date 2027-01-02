@@ -139,6 +139,17 @@ def test_an_entry_url_on_this_host_is_judged_beside_one_on_another_host():
     assert report.obeying_would_block_everything is True
 
 
+def test_a_host_written_in_another_case_is_the_same_host():
+    """A host name has no case, so a base url written with a capital still has
+    its entry url judged from its own file."""
+    report = inspect("https://Shop.test/", MADAR_FILE,
+                     user_agent=DEFAULT_USER_AGENT,
+                     entry_urls=("https://shop.test/graphql",))
+
+    assert report.entry_urls == ["https://shop.test/graphql"]
+    assert report.obeying_would_block_everything is True
+
+
 def test_an_allowed_entry_url_on_this_host_keeps_the_crawl_alive_beside_another_hosts():
     """The same pairing with the this-host url allowed: not everything is
     blocked, whatever the other host's file would have said."""
@@ -248,7 +259,11 @@ def panel(tmp_path_factory):
     [madar] = [s for s in real.sources if s.source_key == "MADAR"]
     manifest = root / "sources.yaml"
     manifest.write_text(
-        yaml.safe_dump({"sources": [madar.model_dump(mode="json")]}),
+        yaml.safe_dump({"sources": [
+            madar.model_dump(mode="json"),
+            # The same shop, collected through the browser transport.
+            dict(madar.model_dump(mode="json"), source_key="MADAR_BROWSER",
+                 fetcher="browser")]}),
         encoding="utf-8")
     database = root / "engine.db"
     made = subprocess.run([sys.executable, "-m", "scrapex.cli", "init-db",
@@ -302,6 +317,18 @@ def test_the_route_claims_nothing_when_madar_publishes_no_robots_txt(
     assert shown["found"] is False, shown
     assert shown["would_block_everything"] is False, shown
     assert "no robots.txt" in shown["summary"], shown
+
+
+def test_the_route_judges_a_browser_source_on_the_base_url_alone(
+        panel, monkeypatch):
+    """The browser transport reads no robots.txt, so the look claims nothing
+    about that crawl's own urls."""
+    shown = _ask_the_route(panel, monkeypatch,
+                           httpx.Response(200, text=MADAR_FILE),
+                           key="MADAR_BROWSER")
+
+    assert shown["crawl_reads_robots"] is False, shown
+    assert shown["summary"].startswith("www.madar.com: allows this source"), shown
 
 
 # ---- the two kinds the route meets that are not SourceEntry ---------------------
