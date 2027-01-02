@@ -229,7 +229,12 @@ export function progressFraction(job) {
  * an assumed file path.
  */
 
-// ---- MOCK-R2 (#1772): a site's stop, and the wait before a retry -------------------
+// ---- MOCK-R5 (#1772): a site's stop, and the wait before a retry -------------------
+//
+// THE WAIT LIVES ON THE SITE'S OWN SLOT, `fetch.sources[key].backoff`, and not on the job:
+// one job reads one site per lane, so one can wait while another is still being read.
+
+const slotsOf = (job) => job?.fetch?.sources || job?.counters?.sources || {};
 
 /** "2m 30s", Studio's RetryCountdown units (RetryCountdown.tsx@86c813ec:75-95). */
 export function countdownWords(ms) {
@@ -240,8 +245,7 @@ export function countdownWords(ms) {
 
 /** The sources a site stopped in this job, from the engine's own slots. */
 export function stoppedSites(job) {
-  const slots = job?.fetch?.sources || job?.counters?.sources || {};
-  return Object.entries(slots)
+  return Object.entries(slotsOf(job))
     .filter(([, slot]) => slot && slot.state === "stopped_by_site")
     .map(([key, slot]) => ({key, kept: Number(slot.kept_pages || 0),
                             why: String(slot.stopped_because || "")}));
@@ -250,87 +254,165 @@ export function stoppedSites(job) {
 /** "212 pages": the one plural rule for a kept count. */
 export const pageCount = (n) => `${n.toLocaleString()} page${n === 1 ? "" : "s"}`;
 
-/** One stopped site's sentence. The frame is true of every cause, a block or an unreachable
- *  robots.txt alike; the cause is the engine's own short form. "Continue goes on" only on
- *  the job Continue goes on from (`live`); the scheduled clause only where one will fire. */
-export function stoppedLine(stop, {site, live, next, onJobs = false}) {
+const listed = (names) => names.length < 2 ? names.join("")
+  : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+/** His ruling on #1449: kept pages are never deleted for their age; the panel advises an
+ *  update beside Continue. The engine sends the days, and only past its own limit. */
+const ageAdvice = (days, whose) => days
+  ? ` ${whose} pages are ${days} days old: an update reads fresh ones.` : "";
+
+/** One stopped site's sentence. The cause is the engine's own short form. Continue is
+ *  named only where it is offered (`live`); the scheduled clause only where one will fire. */
+export function stoppedLine(stop, {site, live, next, staleDays = 0, onJobs = false}) {
   const cause = `The crawl of ${site} stopped: ${stop.why}.`;
-  if (!stop.kept) return `${cause} No page was kept. Start a new run to fetch it from the top.`;
-  // Off the Jobs page there is no Continue to press: say where it is (the notice's words).
-  if (live && onJobs) return `${cause} ${pageCount(stop.kept)} kept; Jobs has Continue.`;
+  if (!stop.kept) return `${cause} No page was kept: a new run reads it from the top.`;
   if (!live) return `${cause} ${pageCount(stop.kept)} ${stop.kept === 1 ? "was" : "were"} kept then.`;
+  const age = ageAdvice(staleDays, "Its");
+  // Off the Jobs page there is no Continue to press: say where it is.
+  if (onJobs) return `${cause} ${pageCount(stop.kept)} kept; Jobs has Continue.${age}`;
   const them = stop.kept === 1 ? "it" : "them";
   return `${cause} ${pageCount(stop.kept)} kept` + (next
     ? `. Its next scheduled run (${next}) continues from ${them}; Continue goes on now.`
-    : `; Continue goes on from ${them}.`);
+    : `; Continue goes on from ${them}.`) + age;
 }
 
-/** Two or more stopped sites in one job: the count first, one short clause per site. Each
- *  full cause stays in the job's log. */
-export function stoppedSummary(stops, hostOf, {onJobs = false} = {}) {
-  const parts = stops.map((stop) => `${hostOf(stop.key)} (${stop.kept
-    ? `${pageCount(stop.kept)} kept` : "no page kept"})`);
-  return `Stopped by ${stops.length} sites: ${parts.join(", ")}. `
-    + (onJobs ? "Jobs has Continue for each site whose pages are kept."
-      : "Each Continue below goes on from its site's pages; View log has the causes.");
+/** Two or more stopped sites in one job: the count, one clause per site, and Continue only
+ *  for the sites that offer it. Each full cause stays in the job's log. */
+export function stoppedSummary(stops, hostOf, {continuable = [], stale = () => 0,
+                                              onJobs = false} = {}) {
+  const on = new Set(continuable);
+  const parts = stops.map((stop) => `${hostOf(stop.key)} (${!stop.kept ? "no page kept"
+    : `${pageCount(stop.kept)} kept${on.has(stop.key) ? "" : " then"}`})`);
+  const names = listed(continuable.map(hostOf));
+  const way = !continuable.length ? ""
+    : onJobs ? ` Jobs has Continue for ${names}.`
+      : continuable.length > 1 ? " Each Continue goes on from its site's pages."
+        : ` Continue goes on from the pages of ${names}.`;
+  return `Stopped by ${stops.length} sites: ${parts.join(", ")}.${way}`
+    + continuable.map((key) => ageAdvice(stale(key), `${hostOf(key)}'s`)).join("")
+    + (onJobs ? "" : " View log has the causes.");
 }
 
 /** Which stopped sites offer Continue on THIS row: the engine names the job each source
- *  continues from (`continues_from_job`, `/api/sources`), pages are still kept, and no
- *  run of the source is live. */
-export function continuableSites(job, sources, liveKeys = new Set()) {
+ *  continues from (`continues_from_job`, `/api/sources`) and pages are still kept. `newest`
+ *  answers the newest crawl the list holds of a source, so a row a later run has passed
+ *  offers nothing even before the sources are read again. */
+export function continuableSites(job, sources, newest = () => job?.job_ref) {
+  if (!isSettled(job)) return [];
   return stoppedSites(job).filter((stop) => {
     const source = (sources || []).find((one) => one?.source_key === stop.key);
     return source && source.continues_from_job === job.job_ref
-      && Number(source.kept_pages || 0) > 0 && !liveKeys.has(stop.key);
+      && Number(source.kept_pages || 0) > 0 && newest(stop.key) === job.job_ref;
   }).map((stop) => stop.key);
 }
 
-const STOP_CLAUSE = "at 60 min the crawl stops and keeps its pages";
+/** The one stopped site whose only way on is a new run, or "": nothing is kept for it, and
+ *  no later crawl of it is in the list. */
+export function needsNewRun(job, sources, newest = () => job?.job_ref) {
+  const stops = stoppedSites(job);
+  if (!isSettled(job) || stops.length !== 1 || newest(stops[0].key) !== job.job_ref) return "";
+  const source = (sources || []).find((one) => one?.source_key === stops[0].key);
+  return source && !Number(source.kept_pages || 0) ? stops[0].key : "";
+}
 
-/** "the site refused (429) for 42 min": the reason and its clock, in one form. */
-function waitingReason(b, since) {
+const STOP_AFTER_MIN = 60;      // his ruling on #1772; the built payload carries it
+
+/** The sites of a running job that wait out a refusal, the soonest retry first. */
+export function waitingSites(job) {
+  if (job?.status !== "running") return [];
+  return Object.entries(slotsOf(job))
+    .filter(([, slot]) => slot?.state === "fetching" && slot.backoff
+      && slot.backoff.reason !== "slowed")
+    .map(([key, slot]) => ({key, ...slot.backoff}))
+    .sort((a, b) => Date.parse(a.next_attempt_at) - Date.parse(b.next_attempt_at));
+}
+
+const shortCause = (b) => b.reason === "told_to_wait" ? "asked us to wait"
+  : b.reason === "challenged" ? "showed a bot check" : `refused, ${b.http_status}`;
+
+/** "the site refused (429) for 42 min": the reason, its clock, and when it ends. The crawl
+ *  stops at the first refused retry past the hour, so the words never name a clock time the
+ *  countdown beside them contradicts. */
+function waitingReason(b, who, whose, now) {
+  const since = Math.floor((now - Date.parse(b.refused_since)) / 60000);
   const span = since > 60 ? `${Math.floor(since / 60)} h ${since % 60} min` : `${since} min`;
   const long = since >= 10;
   if (b.reason === "told_to_wait") {
-    return `the site asked us to wait${long ? `, ${span} so far` : ""}`;
+    return `${who} asked us to wait${long ? `, ${span} so far` : ""}`;
   }
-  const what = b.reason === "challenged" ? "the site showed a bot check"
-    : `the site refused (${b.http_status})`;
+  const what = b.reason === "challenged" ? `${who} showed a bot check`
+    : `${who} refused (${b.http_status})`;
   if (!long) return what;
-  return since >= 60
-    ? `${what} for ${span}; if this retry is refused, the crawl stops and keeps its pages`
-    : `${what} for ${span}; ${STOP_CLAUSE}`;
+  const at = (Date.parse(b.next_attempt_at) - Date.parse(b.refused_since)) / 60000;
+  return at >= STOP_AFTER_MIN
+    ? `${what} for ${span}; if this retry is refused, ${whose} crawl stops`
+    : `${what} for ${span}; ${whose} crawl stops if it still refuses after ${STOP_AFTER_MIN} min`;
 }
 
-/** A running job waiting out a refusal: the static reason, and the time for a timer. */
-export function backoffParts(job, now = Date.now()) {
-  const b = job?.backoff;
-  if (!b || job.status !== "running") return null;
-  if (b.reason === "slowed") {
+/** A running job with a site waiting, or slowed: the static reason, and the time for a
+ *  timer. The site is named wherever the job has more than one. */
+export function backoffParts(job, hostOf = (key) => key, now = Date.now()) {
+  const many = (job?.source_keys || []).length > 1;
+  const waits = waitingSites(job);
+  if (!waits.length) {
+    const slow = job?.status === "running" && Object.entries(slotsOf(job))
+      .find(([, slot]) => slot?.state === "fetching" && slot.backoff?.reason === "slowed");
+    if (!slow) return null;
+    const [key, {backoff: b}] = slow;
+    const who = many ? hostOf(key) : "the site";
     return {why: b.in_flight < b.from_in_flight
-      ? `the site slowed — reading ${b.in_flight} at a time from it, down from ${b.from_in_flight}`
-      : `the site slowed — already reading ${b.in_flight} at a time from it`,
+      ? `${who} slowed — reading ${b.in_flight} at a time from it, down from ${b.from_in_flight}`
+      : `${who} slowed — already reading ${b.in_flight} at a time from it`,
     label: "", duration: ""};
   }
-  const left = Date.parse(b.next_attempt_at) - now;
-  const since = Math.floor((now - Date.parse(b.refused_since)) / 60000);
-  return {why: waitingReason(b, since),
-          label: left > 999 ? "next retry in" : "retrying soon…",
-          duration: left > 999 ? countdownWords(left) : ""};
+  const [first] = waits;
+  const left = Date.parse(first.next_attempt_at) - now;
+  const why = waits.length > 1
+    ? `${waits.length} sites are waiting: ${waits.map((b) => `${hostOf(b.key)} (${shortCause(b)})`).join(", ")}`
+    : waitingReason(first, many ? hostOf(first.key) : "the site", many ? "its" : "the", now);
+  return {why, label: left > 999 ? (waits.length > 1 ? "first retry in" : "next retry in")
+    : "retrying soon…", duration: left > 999 ? countdownWords(left) : ""};
 }
 
-/** The look of a running job that is waiting out a refusal (not of a slowed one). */
+/** The look of a running job whose every open site waits. One site still being read, and
+ *  the job is running. */
 export function backoffLook(job) {
-  if (job?.status !== "running" || !job?.backoff || job.backoff.reason === "slowed") return null;
-  return {word: "Waiting for the site", glyph: "material-schedule", tone: "warning"};
+  const waits = waitingSites(job).length;
+  const open = Object.values(slotsOf(job)).filter((slot) => slot?.state === "fetching").length;
+  return waits && waits === open
+    ? {word: waits > 1 ? "Waiting for the sites" : "Waiting for the site",
+       glyph: "material-schedule", tone: "warning"} : null;
 }
 
-/** The mini-player's figure while waiting. */
+/** The mini-player's figure while the whole job waits. */
 export function backoffShort(job, now = Date.now()) {
   if (!backoffLook(job)) return "";
-  const left = Date.parse(job.backoff.next_attempt_at) - now;
+  const left = Date.parse(waitingSites(job)[0].next_attempt_at) - now;
   return left > 999 ? `retry in ${countdownWords(left)}` : "retrying soon";
+}
+
+/** The notice where the panel opens (part 4), written from the same payload as the rows. */
+export function noticeWords(jobs, sources, hostOf) {
+  const stale = (key) => (sources || []).find((s) => s?.source_key === key)?.kept_stale_days || 0;
+  if (jobs.length === 1) {
+    const stops = stoppedSites(jobs[0]);
+    const on = continuableSites(jobs[0], sources);
+    return stops.length > 1
+      ? {title: `A crawl stopped on ${stops.length} sites`, about: "this crawl",
+         body: stoppedSummary(stops, hostOf, {continuable: on, stale, onJobs: true})}
+      : {title: "A crawl stopped", about: hostOf(stops[0].key),
+         body: stoppedLine(stops[0], {site: hostOf(stops[0].key), live: on.length > 0,
+                                     staleDays: stale(stops[0].key), onJobs: true})};
+  }
+  const keys = [...new Set(jobs.flatMap((job) => stoppedSites(job).map((stop) => stop.key)))];
+  const on = new Set(jobs.flatMap((job) => continuableSites(job, sources)));
+  const names = keys.length > 3
+    ? `${keys.slice(0, 2).map(hostOf).join(", ")} and ${keys.length - 2} more sites`
+    : listed(keys.map(hostOf));
+  return {title: `${jobs.length} crawls stopped`, about: `${jobs.length} crawls`,
+          body: `Stopped by ${names}.` + (on.size
+            ? ` Jobs has Continue for ${on.size === keys.length ? "each" : `${on.size} of them`}.` : "")};
 }
 
 export function jobWaitingLine(job) {

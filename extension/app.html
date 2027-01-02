@@ -2677,8 +2677,10 @@
        runtime, so this is a collapsible remote control, not the job itself. -->
   <details id="miniplayer" class="sx-mini hidden">
     <summary class="mini-statusbar" title="Open or minimize crawl controls">
-      <span class="mini-status-line" role="status" aria-live="polite">
-        <span id="mini-title" class="name content"></span>
+      <!-- ONLY THE TITLE SPEAKS (#1772): the figure beside it changes on every tick, and in
+           the same live region a 30-minute wait was announced every 1.5 s. -->
+      <span class="mini-status-line">
+        <span id="mini-title" class="name content" role="status" aria-live="polite"></span>
         <span id="mini-pct" class="n tech"></span>
         <svg class="mini-toggle sx-icon sm" aria-hidden="true">
           <use href="#material-chevron-right"></use>

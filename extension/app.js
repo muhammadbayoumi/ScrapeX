@@ -13,7 +13,8 @@ import { capabilityProblem, deployedFrom, installedVersion, CAPABILITY_REPORTING
 import { PROTOCOL_VERSION } from "./transport.js";
 import { ENGINE_CANDIDATES, latestEngineRelease } from "./releases.js";
 import {
-  backoffLook, backoffParts, backoffShort, continuableSites, pageCount, stoppedLine, stoppedSites, stoppedSummary,
+  backoffLook, backoffParts, backoffShort, continuableSites, needsNewRun, noticeWords, pageCount,
+  stoppedLine, stoppedSites, stoppedSummary,
   jobsCountLine, jobsNoun, domainOf, filterOptions, isSettled, jobLabel, jobLead, jobMatches,
   NO_LOG_LINE, statusChangeLine,
   jobWaitingLine, liveJob, menuControls, noResultsLine, observeRate, othersLine,
@@ -2222,6 +2223,11 @@ const keptPages = (source) => Number(source?.kept_pages || 0);
 const fmtStopped = (iso) => window.ScrapeXTime.markup(iso, "short");
 
 
+/** Whether a run of this source is queued, running or paused: what its pages are is that
+ *  run's business, and nothing was interrupted (#1501). */
+const crawlIsLive = (key) => (state.activeJobs || [])
+  .some((job) => (job.source_keys || []).includes(key));
+
 /** Start a run that CONTINUES the journal instead of clearing it. */
 async function resumeSource(key, button) {
   const source = state.sources.find((s) => s.source_key === key);
@@ -2239,7 +2245,7 @@ async function resumeSource(key, button) {
     await pollJob();
   } catch (e) {
     button.disabled = false;
-    $("run-blocked").textContent = "Couldn't resume: " + e.message;
+    $("run-blocked").textContent = "Couldn't continue: " + e.message;
   }
 }
 
@@ -2281,7 +2287,7 @@ function renderSites() {
       // that explains it second, the same shape as the run button and its
       // hint: the list is a short scrollport, and the half of this block that
       // has to survive being scrolled past is the half he came here to press.
-      const kept = keptPages(s);
+      const kept = crawlIsLive(s.source_key) ? 0 : keptPages(s);
       const stopped = kept ? fmtStopped(s.kept_at) : "";
       const keptBlock = kept ? `<span class="source-row-kept">
           <button type="button" class="chip accent" data-resume="${esc(s.source_key)}"
@@ -2289,7 +2295,8 @@ function renderSites() {
               esc(pageCount(kept))}</button>
           <span><strong>${esc(pageCount(kept))} kept</strong> from a run that
           stopped${stopped ? " " + stopped : ""}. Continue goes on from
-          there and re-fetches none of them; starting a new run discards them.</span>
+          there and re-fetches none of them; starting a new run discards them.${
+            s.kept_stale_days ? ` They are ${Number(s.kept_stale_days)} days old: an update reads fresh ones.` : ""}</span>
         </span>` : "";
       // A FIRST CRAWL THAT STOPPED PARTWAY, said on its own row. The source holds rows, so
       // Run offers Update, and Update reads what changed; the engine reads the areas the
@@ -3181,6 +3188,9 @@ function adoptSources(sources, { run = true } = {}) {
   }
   if (run) renderSites();
   renderSourceManager();
+  // A row's Continue rests on this answer too (#1772): without it a crawl that stopped while
+  // Jobs was open never offered one.
+  if (currentViewName() === "jobs" && jobsPage.loaded) renderJobs();
 }
 
 const CHANGE_LABELS = {
@@ -6655,11 +6665,11 @@ async function startRun() {
   // kept are gone the moment this is queued — silently, and for elburoj that
   // is 871 pages and most of a day. Say it before it happens.
   const discarding = state.sources.filter(
-    (s) => state.selected.has(s.source_key) && keptPages(s) > 0);
+    (s) => state.selected.has(s.source_key) && !crawlIsLive(s.source_key) && keptPages(s) > 0);
   if (discarding.length && !confirm(
       "Starting a run throws away pages that an interrupted crawl kept:\n\n" +
       discarding.map((s) => `  ${s.source_key} — ${pageCount(keptPages(s))}`).join("\n") +
-      "\n\nResume, on the site's own row, continues from them instead and " +
+      "\n\nContinue, on the site's own row, goes on from them instead and " +
       "re-fetches none of them.\n\nDiscard them and start from the top?")) return;
   state.starting = true;
   // Whether the engine answered this press at all: a refusal is its answer, a request cut
@@ -6966,9 +6976,12 @@ function renderActivity(job) {
     `${summaryClass(job.status)} job-clamp text-xs${job.error_summary ? "" : " hidden"}`;
   // MOCK-R4: Activity said "Stopped by site" and no reason: a stop has no error_summary.
   // Continue is on Jobs, so Activity states what was kept and offers nothing.
-  if (!job.error_summary && (backoffLook(job) || stoppedSites(job).length)) {
+  if (!job.error_summary && fillStopOrWait(reason, job, {
+    continuable: continuableSites(job, state.sources), onJobs: true })) {
     reason.className = "text-xs muted";
-    fillStopOrWait(reason, job, continuableSites(job, state.sources), undefined, true);
+  } else if (reason.dataset.shape) {
+    delete reason.dataset.shape;
+    reason.textContent = job.error_summary || "";
   }
   renderProgress(job);
   renderQueue(job);
@@ -6977,7 +6990,8 @@ function renderActivity(job) {
     `<span>${esc(k)}</span><span class="tech">${esc(v)}</span></div>`).join("");
 }
 
-window.__mockRenderActivity = renderActivity;   // MOCK-R4: the drawing script's hook, never built
+window.__mockRenderActivity = renderActivity;   // the drawing script's hooks, never built
+window.__mockNotice = (jobs) => noticeWords(jobs, state.sources, hostOfKey);
 
 // Every row states what it measures. The politeness rows (304s, pace) are the
 // owner's own asks: they are the clearest sign a recurring crawl is being cheap
@@ -7162,7 +7176,19 @@ function renderMiniplayer(job, queued) {
   // ONE NAME FOR ONE JOB (#1542): the same `jobLabel` the Jobs row and the cancel
   // question use, from the Sources identity -- "3 sites" named none of them.
   const named = jobLabel(job, state.sources);
-  $("mini-title").textContent = backoffLook(job) ? named : `${named} — ${statusWords(job.status)}`;   // MOCK-R4: the figure carries the wait
+  // ONE ANNOUNCER: this title is the strip's live region, written only when it changes. While
+  // the job waits the figure carries the word, so the title says it to a screen reader alone.
+  const spoken = backoffLook(job)?.word.toLowerCase();
+  const title = $("mini-title");
+  if (title.textContent !== `${named} — ${spoken || statusWords(job.status)}`) {
+    title.textContent = spoken ? named : `${named} — ${statusWords(job.status)}`;
+    if (spoken) {
+      const aside = document.createElement("span");
+      aside.className = "visually-hidden";
+      aside.textContent = ` — ${spoken}`;
+      title.append(aside);
+    }
+  }
   const prog = miniProgress(job);
   $("mini-pct").textContent = backoffShort(job, job.__now ?? Date.now()) || prog.text;   // MOCK-R2
   // MOCK-R3: while it waits, how far it really got, never the 100% an unknown total draws.
@@ -7209,6 +7235,8 @@ function noticeActiveSet(jobs) {
   if (!before) return;
   const changed = refs.size !== before.size || [...refs].some((ref) => !before.has(ref));
   if (changed && currentViewName() === "jobs") loadJobs();
+  // Run's Continue chip follows the active jobs (crawlIsLive).
+  if (changed && currentViewName() === "run") { state.activeJobs = jobs; renderSites(); }
   // A FIRING MAKES A JOB AND RE-ARMS ITS SLOT: a job that appeared, and only that, has the
   // Schedules page read its list again. One that ended is drawn from the panel's own
   // reload (redrawWhatTheJobChanged, then schedulesAfterJobEnd), with no read of its own.
@@ -9237,6 +9265,16 @@ async function loadJobs() {
   await sourcesForJobNames();
   if (seq !== jobsReadSeq) return;
   const jobs = payload.jobs || [];
+  // A CRAWL ITS SITE HAS JUST STOPPED is drawn once, with the sources read after the stop:
+  // drawn before, its pages read as spoken for and its Continue was missing (#1772).
+  const wasLive = (job) => {
+    const held = jobsPage.jobs.get(job?.job_ref)?.job;
+    return held && !isSettled(held);
+  };
+  if (jobs.some((job) => stoppedSites(job).length && isSettled(job) && wasLive(job))) {
+    await loadSources({ownsRun: false});
+    if (seq !== jobsReadSeq) return;
+  }
   jobsPage.bounded = jobs.length > JOBS_LIMIT;
   jobsTake(jobs.slice(0, JOBS_LIMIT), order, { history: true });
   jobsPage.loaded = true;
@@ -9331,6 +9369,7 @@ function renderJobs() {
   let before = null;
   // The zone a row's times were drawn in is one of its inputs: a change of zone redraws it.
   const zoneNow = window.ScrapeXTime.zone();
+  const newest = newestCrawls();
   for (const job of shown) {
     let row = jobsPage.rows.get(job.job_ref);
     if (!row) { row = buildJobRow(job.job_ref); jobsPage.rows.set(job.job_ref, row); }
@@ -9340,7 +9379,10 @@ function renderJobs() {
     // objects only for the jobs it carries.
     const ref = job.job_ref;
     const inputs = [job, down, jobsPage.pressing.get(ref), jobsPage.notes.get(ref),
-      jobsPage.openLogs.has(ref), jobsPage.logs.get(ref), state.sources, zoneNow];
+      jobsPage.openLogs.has(ref), jobsPage.logs.get(ref), state.sources, zoneNow,
+      // A stopped row also reads which crawl of each site is the newest, and each press.
+      stoppedSites(job).map((stop) => `${newest.get(stop.key)} ${
+        jobsPage.pressing.has(`${ref}:${stop.key}`)}`).join()];
     const drawn = jobsRowInputs.get(row);
     if (!drawn || inputs.some((value, i) => value !== drawn[i])) {
       fillJobRow(row, job, { down });
@@ -9621,30 +9663,122 @@ function jobsText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-/** MOCK-R4 (#1772): the wait, or the site's stop, in words: one writer for the Jobs row and
- *  Activity. The countdown is its own role="timer", so no poll re-announces it. */
-function fillStopOrWait(note, job, continuable, nextRun = () => "", onJobs = false) {
-  const waitingOut = backoffParts(job, job.__now ?? Date.now());
+const hostOfKey = (key) => domainOf(sourceOf(key, state.sources)?.base_url || key);
+
+/** MOCK-R5 (#1772): the wait, or the site's stop, in words: one writer for the Jobs row and
+ *  Activity. Each part is a node of its own, written only when its words change: a tick that
+ *  rebuilt the sentence dropped what he had selected. The countdown is a role="timer". */
+function fillStopOrWait(note, job, {continuable = [], nextRun = () => "", onJobs = false} = {}) {
+  const wait = backoffParts(job, hostOfKey, job.__now ?? Date.now());
   const stops = stoppedSites(job);
-  if (waitingOut) {
-    const reason = document.createElement("span");
-    reason.textContent = `${waitingOut.why}${waitingOut.label ? " — " : ""}`;
-    const timer = document.createElement("span");
+  if (!wait && !stops.length) return false;
+  const stale = (key) => sourceOf(key, state.sources)?.kept_stale_days || 0;
+  const ended = !stops.length ? ""
+    : !isSettled(job) ? `Stopped already: ${stops.map((stop) => `${hostOfKey(stop.key)} (${
+      stop.kept ? `${pageCount(stop.kept)} kept` : "no page kept"})`).join(", ")}.`
+    : stops.length > 1 ? stoppedSummary(stops, hostOfKey, {continuable, stale, onJobs})
+    : stoppedLine(stops[0], {site: hostOfKey(stops[0].key), onJobs,
+                             live: continuable.includes(stops[0].key),
+                             next: nextRun(stops[0].key), staleDays: stale(stops[0].key)});
+  if (note.dataset.shape !== "parts") {
+    note.dataset.shape = "parts";
+    const part = (name) => {
+      const span = document.createElement("span");
+      span.dataset.say = name;
+      return span;
+    };
+    const timer = part("timer");
     timer.setAttribute("role", "timer");
-    const figure = document.createElement("span");
+    const figure = part("figure");
     figure.className = "tech";
-    figure.textContent = waitingOut.duration;
-    timer.append(`${waitingOut.label}${waitingOut.duration ? " " : ""}`, figure);
-    note.replaceChildren(...(waitingOut.label ? [reason, timer] : [reason]));
-  } else if (stops.length && isSettled(job)) {
-    const hostOf = (key) => domainOf(sourceOf(key, state.sources)?.base_url || key);
-    jobsText(note, stops.length > 1 ? stoppedSummary(stops, hostOf, {onJobs})
-      : stoppedLine(stops[0], {site: hostOf(stops[0].key),
-                               live: continuable.includes(stops[0].key),
-                               next: nextRun(stops[0].key), onJobs}));
-  } else return false;
+    timer.append(part("label"), figure);
+    note.replaceChildren(part("why"), timer, part("ended"));
+  }
+  const say = (name, text) => jobsText(note.querySelector(`[data-say="${name}"]`), text);
+  say("why", wait ? `${wait.why}${wait.label ? " — " : ""}` : "");
+  say("label", wait?.label ? `${wait.label}${wait.duration ? " " : ""}` : "");
+  say("figure", wait?.duration || "");
+  note.querySelector('[data-say="timer"]').classList.toggle("hidden", !wait?.label);
+  say("ended", ended && wait ? `. ${ended}` : ended);
   note.classList.remove("hidden");
   return true;
+}
+
+/** The newest crawl the list holds of each source: job_ref by source key. */
+function newestCrawls() {
+  const newest = new Map();
+  for (const ref of jobsPage.order) {
+    const job = jobsPage.jobs.get(ref)?.job;
+    if (!job || job.job_kind !== "crawl") continue;
+    for (const key of job.source_keys || []) if (!newest.has(key)) newest.set(key, ref);
+  }
+  return newest;
+}
+
+/** The ways on from a stop: one Continue per site that can go on, or a new run where nothing
+ *  was kept. ONE NODE PER SITE FOR AS LONG AS IT IS OFFERED, as the row's Pause is, so focus
+ *  survives a press and every redraw. A job of several sites names each and takes a line of
+ *  its own, so the status column keeps its width at 320 px. */
+function fillWaysOn(row, job, continuable, fresh, down) {
+  const ref = job.job_ref;
+  const slot = jobsPart(row, "primary");
+  let several = row.querySelector('[data-part="continues"]');
+  if (!several) {
+    several = document.createElement("p");
+    several.dataset.part = "continues";
+    several.className = "job-full admonition-actions";
+    jobsPart(row, "note").after(several);
+  }
+  const many = (job.source_keys || []).length > 1;
+  const wanted = [...continuable, ...(fresh ? [`new:${fresh}`] : [])];
+  const had = row.contains(document.activeElement) ? document.activeElement : null;
+  for (const old of row.querySelectorAll("[data-continue]")) {
+    if (!wanted.includes(old.dataset.continue)) old.remove();
+  }
+  for (const id of wanted) {
+    const anew = id.startsWith("new:");
+    const key = anew ? id.slice(4) : id;
+    const site = hostOfKey(key);
+    let press = [...row.querySelectorAll("[data-continue]")].find((b) => b.dataset.continue === id);
+    if (!press) {
+      press = document.createElement("button");
+      press.type = "button";
+      press.className = "ghost";
+      press.dataset.continue = id;
+      press.addEventListener("click", () => {
+        if (press.getAttribute("aria-disabled") === "true") return;
+        if (anew) setUpNewRun(key); else pressContinue(jobsPage.jobs.get(ref)?.job || job, key);
+      });
+      (many ? several : slot).append(press);
+    }
+    const busy = !anew && jobsPage.pressing.has(`${ref}:${key}`);
+    jobsText(press, anew ? "Set up a new run" : busy ? "Continuing…"
+      : many ? `Continue ${site}` : "Continue");
+    press.setAttribute("aria-label", anew ? `Set up a new run of ${site}`
+      : busy ? `Continuing… ${site}` : `Continue ${site} from its kept pages`);
+    if (busy) press.setAttribute("aria-busy", "true"); else press.removeAttribute("aria-busy");
+    if (busy || down) press.setAttribute("aria-disabled", "true");
+    else press.removeAttribute("aria-disabled");
+  }
+  several.classList.toggle("hidden", !several.childElementCount);
+  const inSlot = Boolean(slot.querySelector("[data-continue]"));
+  if (inSlot) slot.classList.remove("hidden");
+  else if (isSettled(job)) slot.classList.add("hidden");
+  slot.firstElementChild.classList.toggle("hidden", inSlot);   // a settled job has no Pause
+  // FOCUS GOES TO THE NEXT WAY ON, else to ⋮, as the row's primary action does.
+  if (had && !had.isConnected) {
+    (row.querySelector("[data-continue]") || jobsPart(row, "kebab")).focus();
+  }
+}
+
+/** Run, with this site alone selected and the start control focused: one press from a run. */
+function setUpNewRun(key) {
+  state.selected.clear();
+  state.selected.add(key);
+  showView("run");
+  renderSites();
+  refreshRunButton();
+  $("run").focus();
 }
 
 function fillJobRow(row, job, { down = false } = {}) {
@@ -9668,7 +9802,7 @@ function fillJobRow(row, job, { down = false } = {}) {
   const line = jobsPart(row, "statusline");
   const lookKey = `${(backoffLook(job) || statusLook(job.status)).word} ${job.job_kind}`;   // MOCK-R4
   if (line.dataset.drawn !== lookKey) {
-    if (line.dataset.drawn && backoffLook(job)) jobsAnnounce(`${jobLabel(job, sources)}: waiting for the site`);
+    if (line.dataset.drawn && backoffLook(job) && state.job?.job_ref !== ref) jobsAnnounce(`${jobLabel(job, sources)}: waiting for the site`);
     line.dataset.drawn = lookKey;
     line.replaceChildren(...jobStatusNodes(job));
   }
@@ -9681,7 +9815,8 @@ function fillJobRow(row, job, { down = false } = {}) {
   const pressing = jobsPage.pressing.get(ref);
   const primary = jobsPart(row, "primary");
   const button = primary.firstElementChild;
-  primary.classList.toggle("hidden", !control && !pressing);
+  // A stopped row keeps its Continue in this slot (fillWaysOn), and its focus with it.
+  primary.classList.toggle("hidden", !control && !pressing && !primary.querySelector("[data-continue]"));
   // A JOB THAT ENDS UNDER HIS FOCUS: the action he was on is hidden, and a hidden element
   // drops focus to <body>. It goes to the row's ⋮, as after a press that changed the verb.
   if (primary.classList.contains("hidden") && primary.contains(document.activeElement)) {
@@ -9715,68 +9850,21 @@ function fillJobRow(row, job, { down = false } = {}) {
     jobsText(jobsPart(row, "progress"), progressLine(job));
   }
   const note = jobsPart(row, "note");
-  // MOCK-R2: the reason is static text; the countdown is its own role="timer" element
-  // (implicit aria-live off), so nothing re-announces it on every poll (must fix F).
-  const stops = stoppedSites(job);
-  const liveKeys = new Set([...jobsPage.jobs.values()].map((held) => held.job)
-    .filter((other) => other && !isSettled(other) && other.job_ref !== ref)
-    .flatMap((other) => other.source_keys || []));
-  const continuable = continuableSites(job, sources, liveKeys);
+  const newest = newestCrawls();
+  const continuable = continuableSites(job, sources, (key) => newest.get(key));
   const nextRun = (key) => {
     const one = state.schedules?.get(key);
     const source = sourceOf(key, sources);
     return one && one.enabled !== false && source?.active && one.next_run_at
       ? window.ScrapeXTime.format(one.next_run_at, "short") : "";
   };
-  if (!fillStopOrWait(note, job, continuable, nextRun)) {
+  if (!fillStopOrWait(note, job, {continuable, nextRun})) {
     const waiting = jobWaitingLine(job);
+    delete note.dataset.shape;
     jobsText(note, waiting);
     note.classList.toggle("hidden", !waiting);
   }
-  // MOCK-R2: one Continue per site that can go on, named by its site (must fix C, D).
-  const primarySlot = jobsPart(row, "primary");
-  primarySlot.querySelectorAll("[data-continue]").forEach((b) => b.remove());
-  // MOCK-R2: one Continue sits in the action slot; several take a line of their own under
-  // the sentence, so the status and time column keeps its width at 320 px.
-  let several = row.querySelector('[data-part="continues"]');
-  if (!several) {
-    several = document.createElement("p");
-    several.dataset.part = "continues";
-    several.className = "job-full admonition-actions";   // MOCK-R4: the same 8px gap, never touching
-    note.after(several);
-  }
-  several.replaceChildren();
-  several.classList.toggle("hidden", continuable.length < 2);
-  for (const key of continuable) {
-    const site = domainOf(sourceOf(key, sources)?.base_url || key);
-    const press = document.createElement("button");
-    press.type = "button";
-    press.className = "ghost";
-    press.dataset.continue = key;
-    const busy = jobsPage.pressing.get(`${ref}:${key}`);
-    press.textContent = busy ? "Continuing…" : continuable.length > 1 ? `Continue ${site}` : "Continue";
-    press.setAttribute("aria-label", `Continue ${site} from its kept pages`);
-    if (busy) { press.setAttribute("aria-busy", "true"); press.setAttribute("aria-disabled", "true"); }
-    press.addEventListener("click", () => pressContinue(job, key, press));
-    (continuable.length > 1 ? several : primarySlot).append(press);
-  }
-  // MOCK-R3: nothing kept, so the way on is a new run: the row says so and offers it.
-  if (stops.length === 1 && !stops[0].kept) {
-    const fresh = document.createElement("button");
-    fresh.type = "button";
-    fresh.className = "ghost";
-    fresh.dataset.continue = stops[0].key;
-    fresh.textContent = "Start a new run";
-    fresh.setAttribute("aria-label", `Start a new run of ${domainOf(sourceOf(stops[0].key, sources)?.base_url || stops[0].key)}`);
-    fresh.addEventListener("click", () => document.querySelector('nav.side-rail button[data-view="run"]').click());
-    primarySlot.append(fresh);
-    primarySlot.classList.remove("hidden");
-    primarySlot.firstElementChild.classList.add("hidden");
-  }
-  if (continuable.length === 1) {
-    primarySlot.classList.remove("hidden");
-    primarySlot.firstElementChild.classList.toggle("hidden", !primaryControl(job));
-  }
+  fillWaysOn(row, job, continuable, needsNewRun(job, sources, (key) => newest.get(key)), down);
 
   // THE FAILURE: two lines, then View log (his choice B). Its toggle opens the log here.
   const failure = jobsPart(row, "failure");
@@ -9981,26 +10069,32 @@ async function openJobLog(ref) {
  * (webui/app.py:4779-4780); any other answer says its own detail; no answer is the
  * engine-lost path. Then the list is re-read, and the player is given a fresh read.
  */
-/** MOCK-R2 (#1772): Continue goes on from a stopped site's kept pages: a new run seeded
- *  from the journal, the route the Sources row's Continue uses (POST /api/jobs resume). */
-async function pressContinue(job, key, button) {
+/** Continue (#1772): a new run seeded from a stopped site's kept pages, in the stopped
+ *  run's own mode: the engine reads it from the job, and this says the same. */
+async function pressContinue(job, key) {
   const ref = job.job_ref;
-  if (jobsPage.pressing.get(`${ref}:${key}`)) return;
-  jobsPage.pressing.set(`${ref}:${key}`, "continue");
+  const press = `${ref}:${key}`;
+  if (jobsPage.pressing.has(press)) return;
+  const label = jobLabel({...job, source_keys: [key]}, state.sources);
+  const kept = keptPages(sourceOf(key, state.sources) || {});
+  jobsPage.pressing.set(press, "continue");
   jobsPage.notes.delete(ref);
-  fillJobRow(jobsPage.rows.get(ref), job);
+  renderJobs();
+  let note = "";
   try {
-    const source = sourceOf(key, state.sources);
-    await post("/api/jobs", {source_keys: [key], resume: true,
-                             run_mode: Number(source?.observations || 0) > 0 ? "update" : "initial_crawl"});
-    jobsPage.pressing.delete(`${ref}:${key}`);
-    loadJobs();
+    await post("/api/jobs", {source_keys: [key], resume: true, run_mode: job.run_mode});
+    jobsAnnounce(`${label}: continuing from ${pageCount(kept)}`);
   } catch (error) {
-    jobsPage.pressing.delete(`${ref}:${key}`);
-    jobsPage.notes.set(ref, `Continue was refused: ${error.message}`);
-    await loadSources({ownsRun: false});   // MOCK-R3: so the sentence above stops promising it
-    fillJobRow(jobsPage.rows.get(ref), job);
+    note = error && error.kind === "http" ? `Continue was refused: ${error.message}`
+      : "Continue got no answer from the engine. Try again once it answers.";
   }
+  // THE SOURCES FIRST, so the sentence above a refusal stops promising what was refused.
+  await loadSources({ownsRun: false});
+  if (note) jobsPage.notes.set(ref, note);
+  await loadJobs();
+  jobsPage.pressing.delete(press);
+  renderJobs();
+  pollJob({fresh: true});
 }
 
 async function pressJobControl(job, control, button) {
