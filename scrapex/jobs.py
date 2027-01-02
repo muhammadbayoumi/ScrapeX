@@ -756,7 +756,8 @@ def _run_source(run: _SourceRun, conn: sqlite3.Connection, source_key: str) -> b
     spent: int | None = None      # requests this source cost, once it is known
     try:
         entry = run.manifest.get(source_key)
-        previous = previous_rows_seen(conn, source_key)
+        history = run.job["run_mode"] == RunMode.HISTORY_BACKFILL.value
+        previous = previous_rows_seen(conn, source_key, history=history)
         # Keywords travel only when the situation asks for them, so every
         # existing capture fake with the plain (conn, entry, job_id)
         # signature keeps working untouched. `resume` fires for exactly
@@ -768,7 +769,7 @@ def _run_source(run: _SourceRun, conn: sqlite3.Connection, source_key: str) -> b
             # doing it here meant a failed capture (a held lock, a dead
             # site) left the catalogue archived and nothing re-crawled.
             extras["archive_first"] = True
-        if run.job["run_mode"] == RunMode.HISTORY_BACKFILL.value:
+        if history:
             extras["history"] = True
         if run.checkpoint.get("partial_source") == source_key:
             extras["resume"] = True
