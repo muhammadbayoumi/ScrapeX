@@ -2964,6 +2964,12 @@ def create_app(
         if new_key in known:
             raise HTTPException(status_code=409,
                                 detail=f"{new_key!r} already names another source")
+        if source_key in (dieselsheet.SOURCE_KEY, *dieselsheet.OFFICIAL_SOURCES.values()):
+            # The diesel sheet finds this source by its key. Under another name its
+            # countries would leave the sheet, or go back to the older price, silently.
+            raise HTTPException(status_code=409,
+                                detail=f"{source_key!r} feeds the add-in's diesel sheet, which "
+                                       "finds it by this name, so it cannot be renamed")
 
         entry = app.state.manifest.get(source_key)
         renamed = entry.model_copy(update={"source_key": new_key})
