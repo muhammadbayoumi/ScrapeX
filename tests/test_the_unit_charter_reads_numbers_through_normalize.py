@@ -204,6 +204,27 @@ def test_a_decimal_comma_is_still_a_decimal():
     assert (resolution.unit, resolution.basis) == ("kg", "2.5")
 
 
+def test_a_decimal_comma_after_a_lone_zero_is_still_a_decimal():
+    """`0,750 l` reads 0.75, as `float` read it: no grouped number starts with 0."""
+    resolution = charter_for(_source("SIKAEGSHOP")).resolve(
+        _sika(product_name="Sika Primer 0,750 l"))
+
+    assert resolution is not None
+    assert (resolution.unit, resolution.basis) == ("liter", "0.75")
+
+
+def test_the_pair_shape_reads_every_thousands_group_and_survives_a_malformed_number():
+    """One million is read whole, and "1.2.3" has a number's shape and is none."""
+    charter = Charter({"witnesses": [{"field": "weight", "lang": "en",
+                                      "provenance": "stated_field", "shape": "pair",
+                                      "unit_field": "weight_unit"}],
+                       "scales": {"pack": ["kg"]}})
+
+    million = charter.resolve({"weight": "1,234,567", "weight_unit": "Kg"})
+    assert million is not None and million.basis == "1234567"
+    assert charter.resolve({"weight": "1.2.3", "weight_unit": "Kg"}) is None
+
+
 def test_a_pair_charter_reads_its_plain_number():
     """`20 Kg` as a weight beside its unit field reads 20 kg. No declared
     charter uses the pair shape today, so this one is built here. Passes on
@@ -290,6 +311,20 @@ def test_the_literal_keeps_the_shops_own_digits():
     assert resolution is not None
     assert resolution.quantity == 0.3
     assert resolution.raw == _ZERO_EAST + _DEC_AR + _THREE_EAST + " كجم"
+
+
+@pytest.mark.parametrize("name, basis, raw", [
+    ("Sikaflex" + chr(0x2122) + " 11 FC 20 kg", "20", "20 kg"),
+    (chr(0xFDFA) + " 2,5 kg", "2.5", "2,5 kg"),
+    ("Sika 20 " + chr(0x338F), "20", "20 kg"),
+], ids=["trademark", "a ligature", "a one-character kg"])
+def test_the_literal_survives_a_character_that_normalising_makes_longer(name, basis, raw):
+    """NFKC writes one character as several, so the reading and its literal are both
+    cut from the normalised text."""
+    resolution = charter_for(_source("SIKAEGSHOP")).resolve(_sika(product_name=name))
+
+    assert resolution is not None
+    assert (resolution.unit, resolution.basis, resolution.raw) == ("kg", basis, raw)
 
 
 def test_the_module_holds_no_second_digit_table_and_no_second_reader():
