@@ -114,6 +114,8 @@ DOCUMENTS = (
     # profile joins on the same footing as the three above. Measured before it joined: no
     # citation and no table.
     ".claude/mbi-diagnose-profile.md",
+    # `mbi-ask` was written in mbi-skills too, and its profile joins the same way.
+    ".claude/mbi-ask-profile.md",
     # `study-a-source` JOINED THE MAP IN `CLAUDE.md` AND SO JOINS THIS TUPLE, in the same
     # commit -- `docs/ORCHESTRATION.md` is the precedent above for what happens when the
     # two are separated. It is a governed rule a session acts on: it tells a session which
