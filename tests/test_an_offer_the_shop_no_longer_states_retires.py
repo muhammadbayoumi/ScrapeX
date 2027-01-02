@@ -208,7 +208,10 @@ def test_a_unit_stated_again_after_the_offer_went_blank_and_retired_is_shown(con
 
     result = crawl(conn, [box(price="30.00")], day=5)
 
-    assert table(conn) == [("box", 30.00)], "his table shows an old figure"
+    # The box's own unit text names what it holds now (#1829); the figure is
+    # what this test is about — day 5's price, not an old one.
+    assert table(conn) == [("box of 4 kilograms", 30.00)], (
+        "his table shows an old figure")
     assert [o[0] for o in offers(conn) if o[4] == "active"] == [the_box], (
         "the box's price series was not continued")
     assert any("1 retired offer(s) are stated again" in notice for notice in result.notices)
@@ -236,7 +239,7 @@ def test_a_new_unit_lands_on_the_retired_blank_offer_when_no_other_stands(conn):
     crawl(conn, [row(price="12.00")], day=3)
     crawl(conn, [box(price="99.00")], day=4)
 
-    assert table(conn) == [("box", 99.00)]
+    assert table(conn) == [("box of 4 kilograms", 99.00)]  # what it holds (#1829)
     assert sum(1 for o in offers(conn) if o[4] == "active") == 1
 
 

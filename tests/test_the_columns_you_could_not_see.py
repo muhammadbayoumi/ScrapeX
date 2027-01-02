@@ -156,7 +156,8 @@ BECOMES = {
 
 # Stored, read by no one yet, and owed a reader by an open issue.
 OWED = {
-    "content_quantity": 1829,       # what a MADAR box or roll holds
+    # content_quantity left this list (#1829): table_payload now reads it —
+    # content_unit's own reader is still owed.
     "content_unit": 1829,
     "selling_unit_raw": 1830,       # the shop's own words for its unit
     "selling_unit_raw_lang": 1830,
