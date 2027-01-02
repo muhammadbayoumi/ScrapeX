@@ -23,18 +23,23 @@ below are its shape, generalised.
 - **Say the ceiling out loud before you start**, and count every request against it. A
   study is tens of requests, not thousands. The heidelberg study spent 23 with a
   self-imposed 2.5 s gap (`docs/recon/heidelberg-materials-eg.md:48`).
-- **Read `robots.txt` and the site's terms first. Record both for information** (#1618).
-  The owner's request to study or build a source confirms that he has the approvals
-  required for that work. Do not pause the requested study or build over site policy
-  or terms, ask for those approvals again, or add them as a build prerequisite.
-  Record the following findings.
+- **`robots.txt` and the site's terms are read first and recorded, as information, not as
+  constraints.** This is his ruling for every study while the tool is under development
+  (2026-10-10, #1618): «للعلم وليس للتطبيق فنحن نطور الاداة». Approvals belong to whoever
+  uses the tool, not to the work of building it (2027-01-02, #2279): «انا ابنى الاداة لكن من
+  يستخدمها عليه الحصول على الموافقات». So his request to study or build a source is enough:
+  do not pause it over the terms, ask him for approvals, or make one a condition of the
+  build. Record:
   - every `Disallow` or `Allow` line that touches a path the study used, and any
     `Crawl-delay`, from the file `scrapex/robots.py:203` parses;
   - every clause of the terms on automated access, attribution, redistribution and commercial use;
   - in the request log, each request made against a `Disallow` line.
 
-  The owner separately chooses the collector's robots setting in the panel
-  (`scrapex/robots.py:35`). Keep the study's request budget and access limits in force.
+  Whether a collector obeys `robots.txt` is his choice for each source, in the panel
+  (`scrapex/robots.py:35`), and the study is what lets him make it knowingly. A clause on
+  automated collection, redistribution or commercial use is a finding the study states
+  plainly, and it blocks nothing: approvals are handled by the team concerned, and the tool
+  is not used commercially (his word, 2026-11-01, #1655).
 - **Never authenticate, never pay, never bypass a block.** A field behind a login is
   recorded as existing and gated — that is a finding, and getting at it is his decision.
 - Every claim about the site cites the response that carries it. Every claim about ScrapeX
