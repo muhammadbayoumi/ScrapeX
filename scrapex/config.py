@@ -201,6 +201,80 @@ REFUSED_HOSTS: dict[str, RefusedHost] = {entry.host: entry for entry in [
     RefusedHost("ahrambc.com", "served a malware page", "#1644"),
 ]}
 
+CONSENT_USES = ("READ", "LICENSED_TOOL", "PICTURES", "PUBLISH")
+
+
+@dataclass(frozen=True)
+class Consent:
+    stated_on: str
+    stated_by: str
+    covers: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        from datetime import date
+
+        if not isinstance(self.stated_on, str) or not re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}", self.stated_on):
+            raise ValueError("stated_on must be YYYY-MM-DD")
+        try:
+            stated = date.fromisoformat(self.stated_on)
+        except ValueError as exc:
+            raise ValueError("stated_on must be a real date") from exc
+        if stated > date.today():
+            raise ValueError("stated_on cannot be in the future")
+        if not isinstance(self.stated_by, str) or not self.stated_by.strip():
+            raise ValueError("stated_by must name who gave consent")
+        if not isinstance(self.covers, tuple) or not self.covers:
+            raise ValueError("covers must be a non-empty tuple")
+        if any(use not in CONSENT_USES for use in self.covers):
+            raise ValueError(f"covers must contain only uses from {CONSENT_USES}")
+        if len(set(self.covers)) != len(self.covers):
+            raise ValueError("covers must not repeat a use")
+
+
+# These sites' terms ask for written consent before automated collection.
+# Consent belongs to the person who got it, so it is recorded on their own
+# computer in the file named by consents_file(), never in this code.
+CONSENT_HOSTS: dict[str, str] = {"cat.com": "#2267", "caterpillar.com": "#2267"}
+CONSENT_MISSING = "needs written consent and none is recorded here"
+CONSENT_UNREADABLE = "needs written consent and its record cannot be read"
+
+
+class ConsentUnreadable(ValueError):
+    """The local file or the requested host's entry could not be read."""
+
+
+def consents_file() -> Path:
+    from .databases.registry import DATABASE_ROOT
+
+    return DATABASE_ROOT / "consents.json"
+
+
+def recorded_consent(host: str) -> Consent | None:
+    import json
+
+    try:
+        records = json.loads(consents_file().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ConsentUnreadable(f"Cannot read consents for {host}") from exc
+
+    if not isinstance(records, dict):
+        raise ConsentUnreadable("Expected an object of consents by host")
+    if host not in records:
+        return None
+    entry = records[host]
+    if not isinstance(entry, dict) or entry.keys() != {"stated_on", "stated_by", "covers"}:
+        raise ConsentUnreadable(f"Invalid consent fields for {host}")
+    if not isinstance(entry["covers"], list):
+        raise ConsentUnreadable(f"covers for {host} must be a list")
+    try:
+        return Consent(entry["stated_on"], entry["stated_by"], tuple(entry["covers"]))
+    except ValueError as exc:
+        raise ConsentUnreadable(f"Invalid consent for {host}: {exc}") from exc
+
+
 _IDEOGRAPHIC_DOTS = re.compile("[。．｡]")
 
 
@@ -234,9 +308,18 @@ def refused_host(url: str) -> RefusedHost | None:
     host = canonical_host(url)
     labels = host.split(".")
     for start in range(len(labels)):
-        entry = REFUSED_HOSTS.get(".".join(labels[start:]))
+        name = ".".join(labels[start:])
+        entry = REFUSED_HOSTS.get(name)
         if entry is not None:
             return entry
+        record = CONSENT_HOSTS.get(name)
+        if record is not None:
+            try:
+                consent = recorded_consent(name)
+            except ConsentUnreadable:
+                return RefusedHost(name, CONSENT_UNREADABLE, record)
+            if consent is None or "READ" not in consent.covers:
+                return RefusedHost(name, CONSENT_MISSING, record)
     return None
 
 
