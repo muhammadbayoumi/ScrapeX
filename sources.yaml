@@ -208,7 +208,9 @@ sources:
         #    جرام», and are not read: 37 of the 42 grams madar's names state are
         #    «جم/م²».
         #    The name is the product's, never the child's, so it is a family's
-        #    figure like the size field; no product's members read alike by it.
+        #    figure like the size field. Four products' members read alike by it,
+        #    among them 755 and its five siblings at 12.5 kg. Each member's own
+        #    weight is within 2% of the figure its product's name states.
         - {field: product_name_ar, lang: ar, provenance: stated_in_name, shape: quantity, gate: category, units: [kg]}
         - {field: product_name,    lang: en, provenance: stated_in_name, shape: quantity, gate: category, units: [kg]}
         #
@@ -244,6 +246,9 @@ sources:
         #    readings; the two within 1%, nail cartons stating 13 and 12.3 kg that
         #    weigh 13.1 and 12.4, are their packaging. A weight in another unit, or
         #    none, refutes nothing.
+        #    The older rule had read 25 kg from the names of the grout pair's
+        #    variants (offers 1642 and 1643, kept as history). On 2027-01-02 he
+        #    confirmed, «بلا وحدة كما اخترت (موصى به)», that this unit goes too.
         - field: spec_size
           lang: und
           provenance: stated_field
@@ -307,9 +312,10 @@ sources:
       # Construction Chemicals parent is listed for its own one product, and
       # believes none of its leaves. Containers and the tonne sentence are not
       # gated (#1829, #1848). The names are (#2134), so the log counts a name's
-      # kilograms refused here too: on the crawl of 2026-12-07, 114 offers in 18
-      # categories where it was 62 in 11, 16 of them buckets and barrels filed
-      # under Liquid & Cementitious Waterproofing, a category not on the list.
+      # kilograms refused here too. Over the 4,955 offers active on 2026-12-07,
+      # the count is 114 offers in 18 categories where it was 62 in 11, 16 of them
+      # buckets and barrels filed under Liquid & Cementitious Waterproofing, a
+      # category not on the list.
       believed_categories:
         - Building Materials > Cement, Mortar & Concrete > Cement
         - Building Materials > Cement, Mortar & Concrete > Masonry & Block-Laying Mortar

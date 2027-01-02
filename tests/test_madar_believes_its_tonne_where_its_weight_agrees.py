@@ -359,12 +359,27 @@ def test_a_store_that_will_not_state_its_weight_unit_runs_no_crawl(answer, says)
         f"the refusal came after {len(fetcher.asked) - 1} other requests")
 
 
-def test_a_charter_that_confirms_on_nothing_keeps_crawling_without_it():
-    """The refusal is for a charter that needs the answer. Any other source keeps the
-    old rule: no basis this run, and a note saying so."""
+def _without_sold_by():
     entry = _madar().model_copy(deep=True)
     entry.unit_charter.witnesses = [w for w in entry.unit_charter.witnesses
                                     if w.shape != "sold_by"]
+    return entry
+
+
+def test_a_charter_that_only_refutes_on_weight_stops_without_its_unit():
+    """The size field alone needs the weight's unit to hear a contradiction."""
+    fetcher = _Fetcher(weight_unit="")
+    with pytest.raises(GraphqlRefused, match="no weight_unit"):
+        list(MagentoGraphqlConnector(fetcher).fetch(_without_sold_by()))
+    assert len(fetcher.asked) == 1 and "storeConfig" in fetcher.asked[0]
+
+
+def test_a_charter_that_asks_the_weight_nothing_keeps_crawling_without_its_unit():
+    """Where the weight neither confirms nor refutes a reading, the crawl carries on
+    with a note that the store stated no weight unit."""
+    entry = _without_sold_by()
+    for witness in entry.unit_charter.witnesses:
+        witness.refuted_by = None
     fetcher = _Fetcher(weight_unit="")
 
     tables = [t for t in MagentoGraphqlConnector(fetcher).fetch(entry)

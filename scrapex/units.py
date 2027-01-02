@@ -132,6 +132,9 @@ class Decision:
     a witness it does not gate answered after it, so a refusal is counted even where
     another statement stood in. None when no gated witness spoke there. "" is a real
     answer, an offer the site files in no category at all.
+
+    `refuted` is True when a witness read a quantity its `refuted_by` contradicted,
+    whether or not a later witness answered.
     """
 
     resolution: Resolution | None
@@ -139,6 +142,7 @@ class Decision:
     #: The category the gate compared: the English path the row files, or the one
     #: path a single-language tree states, where the row leaves category_path empty.
     category: str = ""
+    refuted: bool = False
 
 
 class Charter:
@@ -242,15 +246,19 @@ class Charter:
         if not self or self._named_whole(fields):
             return Decision(None, category=category)
         refused = None
+        refuted = False
         for index in range(len(self.witnesses)):
             heard = self._hear(index, fields)
             if heard is None:
                 continue
+            if self._refuted(self.refuters[index], heard.quantity, heard.unit, fields):
+                refuted = True
+                continue
             if self.gates[index] == "category" and not self.believes(category):
                 refused = category
                 continue
-            return Decision(heard, refused, category)
-        return Decision(None, refused, category)
+            return Decision(heard, refused, category, refuted)
+        return Decision(None, refused, category, refuted)
 
     def _named_whole(self, fields: dict[str, str | None]) -> bool:
         """Whether a field the charter names holds one of its whole-thing words."""
@@ -320,8 +328,6 @@ class Charter:
         if found is None:
             return None
         quantity, unit, literal = found
-        if self._refuted(self.refuters[index], quantity, unit, fields):
-            return None
         return Resolution(
             unit=unit,
             quantity=quantity,
@@ -434,6 +440,8 @@ class Charter:
         madar's grout pair states «20 Kg» in its size field and weighs 25, and his
         answer of 2026-12-06 was no unit at all (#2134): the shop disagreeing with
         itself reads nothing, as «يباع بالطن» does where the weight says otherwise.
+        `decide` reports the contradiction so the connector keeps no older unit
+        either, as he confirmed on 2027-01-02.
         Two statements are compared, so a field that states nothing, a weight of zero
         or one in another unit refutes nothing, and the reading stands.
         """

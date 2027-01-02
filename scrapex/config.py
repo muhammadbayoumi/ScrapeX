@@ -472,6 +472,8 @@ class UnitRefute(BaseModel):
     reading away from it. A field that states nothing, or states another unit,
     refutes nothing. His answer of 2026-12-06 on #2134, «بلا وحدة (موصى به)»: madar's
     grout pair states «20 Kg» in its size field and weighs 25, and reads no unit.
+    In `magento._apply_charter` the unit an older rule read from the variant's own
+    name goes with it.
     """
 
     model_config = ConfigDict(extra="forbid")

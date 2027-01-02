@@ -514,9 +514,10 @@ def _apply_charter(row: list[str], charter, product: dict | None = None) -> str 
         # where the weight agrees. A name is a size the gate covers, so outside a
         # believed category that kg is refused with the rest rather than kept
         # (#1873). Inside one it stands, as 1640's 25 kg does.
+        # Even there it goes when the offer's weight contradicts the size field (#2134).
         if refused is None and row[at("unit")] and not charter.believes(decision.category):
             refused = decision.category
-        if refused is not None:
+        if refused is not None or decision.refuted:
             row[at("unit")] = ""
             row[at("basis_quantity")] = ""
         return refused
@@ -585,10 +586,12 @@ class MagentoGraphqlConnector:
         # lose the tonne and reopen a price period, and his warehouse holds a run where
         # exactly this answer came back blank (crawl_run 109). So the run stops before
         # any other request, with no offer moved and the reason on the job.
+        # A charter that refutes on this answer needs it too, because without it
+        # the charter would read a size the offer's weight contradicts.
         ctx["weight_unit"] = self._weight_unit(
             endpoint, notes,
-            required=any(confirm and confirm["unit_field"] == "weight_unit"
-                         for confirm in (charter.confirms if charter else ())))
+            required=any(rule and rule["unit_field"] == "weight_unit"
+                         for rule in (charter.confirms + charter.refuters if charter else ())))
         # NOT REQUIRED, by his answer of 2026-12-07 on #1873 («أكمل الزحف كما في
         # main»): a tree that fails or names nothing leaves the run going, as on
         # main, with the warning its reader appends naming the failure. Every size

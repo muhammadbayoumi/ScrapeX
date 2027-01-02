@@ -6,8 +6,9 @@ His answer of 2026-12-06, typed after he looked at real offers: «الوزن ا�
 هو الادق», the weight the product's name states is the most accurate. Read everywhere, a
 name's weight changed 127 of 4,955 active offers and 67 of them wrongly, so he chose by
 dialog the same day where it is read: «بالكيلو داخل فئات #1873 (موصى به)», kilograms only,
-in the categories #1873 believes. For the grout pair, whose name states no weight, whose
-size field says 20 kg and whose weight says 25: «بلا وحدة (موصى به)», no unit.
+in the categories #1873 believes. For the grout pair, whose PRODUCT's name states no weight,
+whose size field says 20 kg and whose weight says 25, he chose «بلا وحدة (موصى به)», no unit.
+The older rule reads 25 kg from the variants' own names.
 
 Every offer quoted is a real one from his warehouse, read 2026-12-07 with mode=ro and named
 by its offer id. A case built because no offer reaches its rule today says so.
@@ -19,6 +20,7 @@ import pytest
 from pydantic import ValidationError
 
 from scrapex.config import MANIFEST_FILE, UnitCharter, UnitWitness, load_manifest
+from scrapex.connectors import magento
 from scrapex.connectors.magento import MagentoGraphqlConnector
 from scrapex.rowspec import PRODUCT_PRICES
 from scrapex.units import Charter, Decision, charter_for
@@ -27,9 +29,16 @@ from tests.test_a_product_no_longer_listed_is_marked import (
     _MagentoFetcher,
     _manifest,
     _real,
+    _simple,
     warehouse,  # the fixture, by name
 )
-from tests.test_a_size_counts_only_in_a_believed_category import _prices, _sized, _unit
+from tests.test_a_size_counts_only_in_a_believed_category import (
+    _HAMMERS,
+    _prices,
+    _row,
+    _sized,
+    _unit,
+)
 
 _ADHESIVES = "Building Materials > Construction Chemicals > Construction Adhesives"
 _MORTAR = "Building Materials > Cement, Mortar & Concrete > Masonry & Block-Laying Mortar"
@@ -192,7 +201,7 @@ def test_a_container_answers_before_the_name():
 @pytest.mark.parametrize("offer", [_14349, _14350], ids=["14349", "14350"])
 def test_the_size_field_its_weight_contradicts_reads_no_unit(offer):
     """«20 كجم» here, weight 25. Not a refusal of the gate: Tiling is believed."""
-    assert _charter().decide(offer) == Decision(None, None, _TILING)
+    assert _charter().decide(offer) == Decision(None, None, _TILING, refuted=True)
 
 
 @pytest.mark.parametrize("offer, basis", [(_18408, "13"), (_19201, "12.3")],
@@ -201,7 +210,9 @@ def test_a_size_field_within_one_percent_of_its_weight_is_read(offer, basis):
     """Nail cartons stating 13 and 12.3 kg that weigh 13.1 and 12.4, their packing. Their
     names state the same, so the size field is heard here with the names taken away."""
     assert _charter().decide(offer).resolution.basis == basis
-    found = _charter().decide(_nameless(offer)).resolution
+    decision = _charter().decide(_nameless(offer))
+    assert decision.refuted is False
+    found = decision.resolution
     assert (found.unit, found.basis, found.witness.split(":")[0]) == (
         "kg", basis, "spec_size@und/v4")
 
@@ -253,7 +264,9 @@ def test_a_contradicted_size_lets_a_later_witness_answer():
     """Built: the size field silenced, the sentence after it still speaks where the weight
     confirms it, as rebar's «يباع بالطن» does at weight 1000."""
     offer = {**_14349, "weight": "1000", "description_ar": "حديد تسليح يباع بالطن"}
-    found = _charter().decide(offer).resolution
+    decision = _charter().decide(offer)
+    assert decision.refuted is True
+    found = decision.resolution
     assert (found.unit, found.witness.split(":")[0]) == ("tonne", "description_ar@ar/v4")
 
 
@@ -334,6 +347,53 @@ def test_a_sold_by_witness_takes_no_refuter():
 
 # ---- the crawl, and the warehouse it writes ----------------------------------------------
 
+@pytest.mark.parametrize("category, unit, basis, refused", [
+    (_TILING, "kg", "25", None),
+    (_HAMMERS, "kg", "25", _HAMMERS),
+    (_HAMMERS, "", "", None),
+], ids=["inside", "outside", "outside without a unit"])
+def test_a_contradicted_size_clears_the_old_unit_and_only_the_gate_counts_a_refusal(
+        category, unit, basis, refused):
+    """Outside the list the gate can refuse the older rule's kg alone. The weight has
+    already silenced the size field before the gate hears it."""
+    row = _row(category, unit=unit, basis_quantity=basis, weight="25", weight_unit="kgs")
+    assert magento._apply_charter(row, _charter(), _sized("G", "20 كجم")) == refused
+    assert _unit(row) == ("", "")
+
+
+def _grout(uid: str, size: str | None, *, weight: int = 25, named: bool = True) -> dict:
+    """The grout pair in Tiling. The variant names are built because the warehouse
+    does not store them."""
+    product = _simple(uid)
+    product["__typename"] = "ConfigurableProduct"
+    product["name"] = _14349["product_name_ar"]
+    if size is not None:
+        product["custom_attributesV2"] = {"items": [{"code": "size", "value": size}]}
+    product["variants"] = []
+    for colour in ("White", "SAVETO-61F"):
+        child = _simple(f"{uid}-{colour}")
+        child["name"] = f"Pool Grout {colour}" + (f" {weight} kg" if named else "")
+        child["weight"] = weight
+        product["variants"].append({"attributes": [], "product": child})
+    return product
+
+
+@pytest.mark.parametrize("size, unit, witness", [
+    ("20 كجم", ("", ""), ""),
+    (None, ("kg", "25"), ""),
+    ("25 كجم", ("kg", "25"), "spec_size@und/v4: 25 كجم"),
+], ids=["contradicted", "absent", "agrees"])
+def test_a_crawl_keeps_the_variant_name_s_kg_only_where_the_size_is_silent(
+        size, unit, witness):
+    connector = MagentoGraphqlConnector(_MagentoFetcher([[_grout("G", size)]]))
+    prices = _prices(list(connector.fetch(_manifest("MADAR"))))
+    assert set(prices) == {"SKU-G-White", "SKU-G-SAVETO-61F"}
+    for row in prices.values():
+        assert _unit(row) == unit
+        assert row[_AT("unit_basis_witness")] == witness
+    assert connector.size_refusals == ""
+
+
 def _product(uid: str, name: str, size: str, weight: float) -> dict:
     """A product of MADAR's store filed in Tiling, the fixture's one leaf, with its name,
     its Specifications size and its weight."""
@@ -408,3 +468,16 @@ def test_a_size_its_weight_now_contradicts_leaves_the_offer_without_a_unit(
         ("kg", 20.0, "stated_field", "spec_size@und/v4: 20 كجم", "active", 1)]
     _crawl(conn, _product("G", _14349["product_name_ar"], "20 كجم", 25))
     assert _stored(path, "G") == [(None, 1.0, None, None, "active", 1)]
+
+
+def test_the_grout_pair_loses_its_unit_without_gaining_offers_at_25_kg(warehouse):
+    """The same two offers lose the panel's 20 kg even where the variants now name 25 kg."""
+    path, conn = warehouse
+    _crawl(conn, _grout("G", "20 كجم", weight=20, named=False))
+    assert _stored(path, "G") == [
+        ("kg", 20.0, "stated_field", "spec_size@und/v4: 20 كجم", "active", 1)] * 2
+    offers = _fresh(path, "SELECT offer_id FROM source_offer ORDER BY offer_id")
+
+    _crawl(conn, _grout("G", "20 كجم"))
+    assert _stored(path, "G") == [(None, 1.0, None, None, "active", 1)] * 2
+    assert _fresh(path, "SELECT offer_id FROM source_offer ORDER BY offer_id") == offers
