@@ -160,6 +160,9 @@ class Decision:
     a witness it does not gate answered after it, so a refusal is counted even where
     another statement stood in. None when no gated witness spoke there. "" is a real
     answer, an offer the site files in no category at all.
+
+    `refuted` is True when a witness read a quantity its `refuted_by` contradicted,
+    whether or not a later witness answered.
     """
 
     resolution: Resolution | None
@@ -167,6 +170,7 @@ class Decision:
     #: The category the gate compared: the English path the row files, or the one
     #: path a single-language tree states, where the row leaves category_path empty.
     category: str = ""
+    refuted: bool = False
 
 
 class Charter:
@@ -191,10 +195,15 @@ class Charter:
         self.shapes = tuple(w.get("shape", "quantity") for w in block.get("witnesses", ()))
         self.unit_fields = tuple(w.get("unit_field", "") for w in block.get("witnesses", ()))
         # A "sold_by" witness's own words, the units they may name, and the
-        # statement another field must make before the sentence counts.
+        # statement another field must make before the sentence counts. A
+        # "quantity" witness may name its units too, to read fewer than the pack
+        # admits: madar's product name is read for kilograms only (#2134).
         self.phrases = tuple(tuple(w.get("phrases") or ()) for w in block.get("witnesses", ()))
-        self.sold_units = tuple(tuple(w.get("units") or ()) for w in block.get("witnesses", ()))
+        self.witness_units = tuple(tuple(w.get("units") or ()) for w in block.get("witnesses", ()))
         self.confirms = tuple(w.get("confirm") for w in block.get("witnesses", ()))
+        # The statement in another field that silences a "quantity" witness where
+        # the two disagree (#2134).
+        self.refuters = tuple(w.get("refuted_by") for w in block.get("witnesses", ()))
         # Which words name a CONTAINER on this site, and what each canonicalises
         # to. The canonicalising IS the point: a site that writes «صندوق» on the
         # Arabic axis and "box" on the English one would otherwise carry two
@@ -265,15 +274,19 @@ class Charter:
         if not self or self._named_whole(fields):
             return Decision(None, category=category)
         refused = None
+        refuted = False
         for index in range(len(self.witnesses)):
             heard = self._hear(index, fields)
             if heard is None:
                 continue
+            if self._refuted(self.refuters[index], heard.quantity, heard.unit, fields):
+                refuted = True
+                continue
             if self.gates[index] == "category" and not self.believes(category):
                 refused = category
                 continue
-            return Decision(heard, refused, category)
-        return Decision(None, refused, category)
+            return Decision(heard, refused, category, refuted)
+        return Decision(None, refused, category, refuted)
 
     def _named_whole(self, fields: dict[str, str | None]) -> bool:
         """Whether a field the charter names holds one of its whole-thing words."""
@@ -321,7 +334,7 @@ class Charter:
                 content_quantity=count, content_unit=content_unit)
 
         if shape == "sold_by":
-            found = self._read_sold_by(text, self.phrases[index], self.sold_units[index])
+            found = self._read_sold_by(text, self.phrases[index], self.witness_units[index])
             if found is None:
                 return None
             unit, literal = found
@@ -336,7 +349,7 @@ class Charter:
         if not text:
             return None
         corroborators = [fields.get(name) for name in self.corroborators]
-        found = self._read(str(text), corroborators)
+        found = self._read(str(text), corroborators, self.witness_units[index])
         if found is None:
             return None
         quantity, unit, literal = found
@@ -443,7 +456,33 @@ class Charter:
             return None
         return f" (with {confirm['field']} {value} {word})"
 
-    def _read(self, text: str, corroborators=()) -> tuple[float, str, str] | None:
+    @staticmethod
+    def _refuted(refute: dict | None, quantity: float, unit: str, fields: dict) -> bool:
+        """Whether another field of the row states this reading's unit, and a quantity
+        more than `beyond_pct` per cent of the reading away from it.
+
+        madar's grout pair states «20 Kg» in its size field and weighs 25, and his
+        answer of 2026-12-06 was no unit at all (#2134): the shop disagreeing with
+        itself reads nothing, as «يباع بالطن» does where the weight says otherwise.
+        `decide` reports the contradiction so the connector keeps no older unit
+        either, as he confirmed on 2027-01-02.
+        Two statements are compared, so a field that states nothing, a weight of zero
+        or one in another unit refutes nothing, and the reading stands.
+        """
+        if not refute or unit != refute["unit"]:
+            return False
+        word = str(fields.get(refute["unit_field"]) or "").strip().lower()
+        if _WORD_TO_UNIT.get(word) != unit:
+            return False
+        stated = _number(fields.get(refute["field"]))
+        if stated is None or stated <= 0:
+            return False
+        # Exactly the bound is no disagreement. The 1e-9 absorbs binary rounding:
+        # 0.303 - 0.3 is 0.0030000000000000027, a hair over 1% of 0.3.
+        return abs(stated - quantity) - quantity * refute["beyond_pct"] / 100 > 1e-9
+
+    def _read(self, text: str, corroborators=(),
+              units: tuple[str, ...] = ()) -> tuple[float, str, str] | None:
         """The first pack-scale quantity, unless a corroborator disambiguates.
 
         "Sika Fiber Polypropylene 18mm ® 900 gm" is the shape that defeats a
@@ -455,7 +494,12 @@ class Charter:
         Nothing here ranks or scores. The site's own words are read in the
         order the site wrote them, and only the words it declared can be a
         unit are eligible.
+
+        `units`, where the witness names them, narrows the pack: a word of
+        another unit is not read at all, so «140جم/م²» in a name read for
+        kilograms says nothing rather than standing in for a weight (#2134).
         """
+        scale = units or self.pack
         # fold_digits after the NFKC, because the number pattern below matches
         # ASCII digits and `.` or `,` only: the Arabic decimal separator and
         # the Eastern Arabic-Indic digits must fold before it, or «٢٫٥ كجم»
@@ -470,7 +514,7 @@ class Charter:
         if self.dimension:
             cleaned = self._pattern_for(self.dimension).sub(
                 lambda match: " " * (match.end() - match.start()), cleaned)
-        matches = list(self._pattern_for(self.pack).finditer(cleaned))
+        matches = list(self._pattern_for(scale).finditer(cleaned))
         if not matches:
             return None
         candidates = []
@@ -480,7 +524,7 @@ class Charter:
                 continue
             word = match.group(2).lower()
             unit = _WORD_TO_UNIT.get(word)
-            if unit is not None and unit in self.pack:
+            if unit is not None and unit in scale and unit in self.pack:
                 candidates.append(
                     (number, unit, text[match.start():match.end()].strip()))
         if not candidates:

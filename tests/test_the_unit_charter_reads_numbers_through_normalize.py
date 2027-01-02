@@ -131,27 +131,65 @@ def test_the_tonne_sentence_confirms_on_a_comma_grouped_weight():
     assert resolution.witness.endswith("(with weight 1,000 kgs)")
 
 
-def test_a_corroborator_in_arabic_digits_confirms_a_thousand():
-    """The platform's weight written «١٠٠٠» (U+0661, U+0660, U+0660) confirms
-    the 1000 kg candidate. Today the candidate itself was misread as 1.0 —
-    the comma in «1,000 kg» read as a decimal — so nothing in the row read a
-    thousand for it to confirm."""
-    resolution = charter_for(_source("SIKAEGSHOP")).resolve(
-        _sika(product_name="Sika Bag 1,000 kg", weight=_ONE_THOUSAND))
+@pytest.mark.parametrize("weight", ["1,000", _ONE_THOUSAND_SEP])
+def test_a_weight_that_agrees_refutes_no_size_however_it_is_written(weight):
+    """`_refuted` (#2134) reads the weight through the same reader: a size of 1000 kg
+    beside a weight written «1,000» or «١٬٠٠٠» is one statement made twice. `float`
+    read the first as 1, which would take the size's unit away."""
+    resolution = _madar_charter().resolve({
+        "spec_size": "1000 كجم", "weight": weight, "weight_unit": "kgs",
+        "category_path": "Building Materials > Tiling",
+    })
 
     assert resolution is not None
     assert (resolution.unit, resolution.basis) == ("kg", "1000")
 
 
-def test_a_corroborator_with_an_arabic_thousands_separator_confirms_too():
-    """«١٬٠٠٠» (U+0661, U+066C, U+0660, U+0660) confirms the same candidate.
-    Today the separator survived the fold, `float` refused the whole value,
-    and the corroboration was silently absent."""
+def test_a_weight_in_arabic_digits_refutes_the_size_it_contradicts():
+    """«٢٥٫٥» kg beside a size of 20 kg is the shop disagreeing with itself, and reads
+    no unit. `float` refuses the Arabic separator, so the weight would have refuted
+    nothing."""
+    weight = f"{_TWO_AR}{_FIVE_AR}{_DEC_AR}{_FIVE_AR}"
+    decision = _madar_charter().decide({
+        "spec_size": "20 كجم", "weight": weight, "weight_unit": "kgs",
+        "category_path": "Building Materials > Tiling",
+    })
+
+    assert decision.resolution is None and decision.refuted
+
+
+@pytest.mark.parametrize("weight, basis", [
+    ("", "25"), ("1,000", "1000"), (_ONE_THOUSAND, "1000"), (_ONE_THOUSAND_SEP, "1000"),
+], ids=["no weight", "a comma", "arabic digits", "an arabic separator"])
+def test_a_corroborator_picks_its_quantity_however_it_is_written(weight, basis):
+    """Built. A name stating two quantities is read at the one the platform's weight
+    states, and at the first where there is no weight. One candidate would prove nothing:
+    it is the answer whether or not the weight is read."""
     resolution = charter_for(_source("SIKAEGSHOP")).resolve(
-        _sika(product_name="Sika Bag 1,000 kg", weight=_ONE_THOUSAND_SEP))
+        _sika(product_name="Sika 25 kg bags, big bag 1,000 kg", weight=weight))
 
     assert resolution is not None
-    assert (resolution.unit, resolution.basis) == ("kg", "1000")
+    assert (resolution.unit, resolution.basis) == ("kg", basis)
+
+
+def test_a_container_s_count_keeps_its_thousands():
+    """Built from MADAR's «1000 Pcs/Box»: the same box written with a comma holds a
+    thousand pieces, and `float` read one."""
+    resolution = _madar_charter().resolve({"variant_axes": '{"Size": "1,000 Pcs/Box"}'})
+
+    assert resolution is not None
+    assert (resolution.unit, resolution.content_quantity, resolution.content_unit) == (
+        "box", 1000.0, "piece")
+
+
+def test_striking_a_dimension_out_does_not_move_the_evidence():
+    """Built, because no declared charter strikes a dimension out: the reading is found in
+    the struck text and its literal is cut from the shop's own, so both keep one length."""
+    charter = Charter({"witnesses": [{"field": "product_name", "lang": "en"}],
+                       "scales": {"pack": ["gm"], "dimension": ["mm"]}})
+    resolution = charter.resolve({"product_name": "Sika Fiber 18 mm in a 900 gm bag"})
+
+    assert (resolution.basis, resolution.raw) == ("900", "900 gm")
 
 
 # ---- the readings that must not change -----------------------------------------
