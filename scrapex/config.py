@@ -11,7 +11,6 @@ import math
 import os
 import re
 from dataclasses import dataclass, fields
-from datetime import date
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -202,47 +201,79 @@ REFUSED_HOSTS: dict[str, RefusedHost] = {entry.host: entry for entry in [
     RefusedHost("ahrambc.com", "served a malware page", "#1644"),
 ]}
 
-CONSENT_REASON = "needs written consent and none is recorded"
-
-_CONSENT_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+CONSENT_USES = ("READ", "LICENSED_TOOL", "PICTURES", "PUBLISH")
 
 
 @dataclass(frozen=True)
 class Consent:
-    given_on: str
-    given_by: str
-    covers: str
+    stated_on: str
+    stated_by: str
+    covers: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        if not isinstance(self.given_on, str) or not _CONSENT_DATE_RE.fullmatch(self.given_on):
-            raise ValueError(f"given_on must be YYYY-MM-DD, got {self.given_on!r}")
+        from datetime import date
+
+        if not isinstance(self.stated_on, str) or not re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}", self.stated_on):
+            raise ValueError("stated_on must be YYYY-MM-DD")
         try:
-            parsed = date.fromisoformat(self.given_on)
+            stated = date.fromisoformat(self.stated_on)
         except ValueError as exc:
-            raise ValueError(f"given_on is not a real date: {self.given_on!r}") from exc
-        if parsed > date.today():
-            raise ValueError(f"given_on cannot be in the future: {self.given_on!r}")
-        if not isinstance(self.given_by, str) or not self.given_by.strip():
-            raise ValueError("given_by must not be empty")
-        if not isinstance(self.covers, str) or not self.covers.strip():
-            raise ValueError("covers must not be empty")
-
-
-@dataclass(frozen=True)
-class ConsentHost:
-    host: str
-    record: str
-    consent: Consent | None = None
+            raise ValueError("stated_on must be a real date") from exc
+        if stated > date.today():
+            raise ValueError("stated_on cannot be in the future")
+        if not isinstance(self.stated_by, str) or not self.stated_by.strip():
+            raise ValueError("stated_by must name who gave consent")
+        if not isinstance(self.covers, tuple) or not self.covers:
+            raise ValueError("covers must be a non-empty tuple")
+        if any(use not in CONSENT_USES for use in self.covers):
+            raise ValueError(f"covers must contain only uses from {CONSENT_USES}")
+        if len(set(self.covers)) != len(self.covers):
+            raise ValueError("covers must not repeat a use")
 
 
 # These sites' terms ask for written consent before automated collection.
-# The consent is recorded here, in a reviewed change, and nowhere else.
-# `given_by` is a role or a department and never a person's name, because this
-# repository is public.
-CONSENT_HOSTS: dict[str, ConsentHost] = {entry.host: entry for entry in [
-    ConsentHost("cat.com", "#2267"),
-    ConsentHost("caterpillar.com", "#2267"),
-]}
+# Consent belongs to the person who got it, so it is recorded on their own
+# computer in the file named by consents_file(), never in this code.
+CONSENT_HOSTS: dict[str, str] = {"cat.com": "#2267", "caterpillar.com": "#2267"}
+CONSENT_MISSING = "needs written consent and none is recorded here"
+CONSENT_UNREADABLE = "needs written consent and its record cannot be read"
+
+
+class ConsentUnreadable(ValueError):
+    """The local file or the requested host's entry could not be read."""
+
+
+def consents_file() -> Path:
+    from .databases.registry import DATABASE_ROOT
+
+    return DATABASE_ROOT / "consents.json"
+
+
+def recorded_consent(host: str) -> Consent | None:
+    import json
+
+    try:
+        records = json.loads(consents_file().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ConsentUnreadable(f"Cannot read consents for {host}") from exc
+
+    if not isinstance(records, dict):
+        raise ConsentUnreadable("Expected an object of consents by host")
+    if host not in records:
+        return None
+    entry = records[host]
+    if not isinstance(entry, dict) or entry.keys() != {"stated_on", "stated_by", "covers"}:
+        raise ConsentUnreadable(f"Invalid consent fields for {host}")
+    if not isinstance(entry["covers"], list):
+        raise ConsentUnreadable(f"covers for {host} must be a list")
+    try:
+        return Consent(entry["stated_on"], entry["stated_by"], tuple(entry["covers"]))
+    except ValueError as exc:
+        raise ConsentUnreadable(f"Invalid consent for {host}: {exc}") from exc
+
 
 _IDEOGRAPHIC_DOTS = re.compile("[。．｡]")
 
@@ -281,9 +312,14 @@ def refused_host(url: str) -> RefusedHost | None:
         entry = REFUSED_HOSTS.get(name)
         if entry is not None:
             return entry
-        gated = CONSENT_HOSTS.get(name)
-        if gated is not None and gated.consent is None:
-            return RefusedHost(gated.host, CONSENT_REASON, gated.record)
+        record = CONSENT_HOSTS.get(name)
+        if record is not None:
+            try:
+                consent = recorded_consent(name)
+            except ConsentUnreadable:
+                return RefusedHost(name, CONSENT_UNREADABLE, record)
+            if consent is None or "READ" not in consent.covers:
+                return RefusedHost(name, CONSENT_MISSING, record)
     return None
 
 
