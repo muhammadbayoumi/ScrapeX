@@ -13,7 +13,8 @@ from dataclasses import dataclass, field
 from . import fields, pricehistory, rates, tax
 from .changes import changes_for_offer
 from .fields import AXIS_PREFIX
-from .normalize import option_axes_from
+from .normalize import is_arabic_script, option_axes_from
+from .units import CONTAINER_UNITS
 from .vocab import BLOCK_ORDER, DETAIL_GROUP_ORDER, Block
 
 
@@ -234,6 +235,10 @@ _LATEST_PER_OFFER = (
     # LEFT: a source that publishes no unit still has a price. A missing unit
     # must read as "not stated" and must never suppress the row.
     "LEFT JOIN selling_unit su ON su.selling_unit_id = so.selling_unit_id "
+    # LEFT: and what a CONTAINER holds (#1829), when the offer names one. At
+    # most one row per offer either way (a foreign key, not a collection), so
+    # no count built on this join can fan out.
+    "LEFT JOIN selling_unit cu ON cu.selling_unit_id = so.content_unit_id "
     "WHERE ss.source_key = ? "
     # A superseded variant is history, not a current offer: the product-level
     # stand-in a per-variation upgrade replaced must leave the current-prices
@@ -318,13 +323,36 @@ _PRICE_CHANGED_ON = (
 
 
 
-def price_unit(unit_code: str | None, basis_quantity: float | None = 1) -> str:
-    """What one price buys, as text: 'liter', '100 m', or "" when unstated.
+def _counted_unit(quantity: float, code: str, name: str = "") -> str:
+    """Group thousands in both languages. Only an English name takes a plural."""
+    count = format(int(quantity) if quantity.is_integer() else quantity, ",")
+    word = name or code
+    if name and quantity != 1 and not name.endswith("s") and not is_arabic_script(name):
+        word += "es" if name.endswith(("x", "ch", "sh")) else "s"
+    return f"{count} {word}"
+
+
+def price_unit(unit_code: str | None, basis_quantity: float | None = 1, *,
+               name: str = "", content_quantity: float | None = None,
+               content_name: str = "", content_code: str = "") -> str:
+    """What one price buys, as text: 'litre', '100 metres', 'box of 1,000 pieces',
+    or "" when unstated.
 
     Returned as ONE string so a screen cannot render the quantity and forget the
     unit — the pair only means anything together. Empty when the source
     published no unit; the caller shows that as "not stated" rather than
     inventing 'each', which would be an assertion nobody made.
+
+    `name` is OUR word for the unit, from `selling_unit` (#1830, his ruling of
+    2026-10-26 option (a)): printed when it is given, the code standing in
+    where no word exists anywhere. A container (#1829) that stores what it
+    holds names that too — "box of 1,000 pieces" — because two boxes at one
+    price holding 1,000 and 500 pieces read identically while the cell says
+    only "box". The shape follows the language of the words given: English
+    folds them with 'of', Arabic («علبة 1,000 قطعة») needs no copula.
+    `content_name` is the content unit's word in the SAME language as `name`;
+    `content_code` stands in where it has none. A basis of one omits the count
+    before the unit. A unit that is not a container ignores the content.
     """
     if not unit_code:
         return ""
@@ -332,10 +360,27 @@ def price_unit(unit_code: str | None, basis_quantity: float | None = 1) -> str:
         basis = float(basis_quantity if basis_quantity is not None else 1)
     except (TypeError, ValueError):
         basis = 1.0
+    word = name or unit_code
+    # The sentence's LANGUAGE follows a word that exists: the unit's own word,
+    # and where it has none — his `box` row 8 holds empty names until the next
+    # ingest fills them (#1830) — the content unit's word. A nameless box
+    # holding «قطعة» must not print that Arabic word in an English sentence's
+    # shape ('box of 1,000 قطعةs').
+    shape_word = word if name else (content_name or word)
+    if unit_code in CONTAINER_UNITS and content_quantity is not None \
+            and (content_name or content_code):
+        try:
+            held = float(content_quantity)
+        except (TypeError, ValueError):
+            held = None
+        if held is not None:
+            content = _counted_unit(held, content_code, content_name)
+            if is_arabic_script(shape_word):
+                return f"{word} {content}"
+            return f"{word} of {content}"
     if basis == 1.0:
-        return unit_code
-    quantity = int(basis) if basis.is_integer() else basis
-    return f"{quantity} {unit_code}"
+        return word
+    return _counted_unit(basis, unit_code, name)
 
 
 def _fractional(quantity) -> bool:
@@ -378,14 +423,14 @@ def price_basis(unit_code: str | None, weight, weight_unit: str | None,
     shop did publish, side by side: its weight and its own word for the unit
     that weight is in. Nobody's inference is on screen. Where the shop later
     states a unit in words, its charter puts that on the row (#1833), and rule 1
-    below means this function is never reached for it.
+    below means this function returns an empty string for it.
 
     FOUR CONDITIONS, and all four are the SOURCE's:
 
     1. The source states no selling unit. If it does, that IS the answer and
        price_unit() already gives it — riyadh cement says «50كجم» in the name
-       AND weight 50, so it reads "50 kg" through the ordinary path and never
-       reaches here. A stated unit always wins over an inferred basis.
+       AND weight 50, so it reads "50 kilograms" through the ordinary path.
+       A stated unit always wins over an inferred basis.
     2. The source says the quantity is decimal. This is the load-bearing gate.
        All 3,418 madar leaves publish a weight (measured live 2026-07-30) and
        for 3,309 of them it is the mass of one piece — a steel angle's 4.986 kg
@@ -424,8 +469,7 @@ def price_basis(unit_code: str | None, weight, weight_unit: str | None,
         return ""
     # Grouped so 1000 reads as a thousand at a glance — the whole point is that
     # this number is large, and "1000" beside a price is easy to read past.
-    shown = f"{int(heavy):,}" if float(heavy).is_integer() else f"{heavy:,}"
-    return f"{shown} {weight_unit}"
+    return _counted_unit(heavy, weight_unit)
 
 
 def _discounted(regular, effective) -> bool:
@@ -699,7 +743,13 @@ def browse_observations(conn: sqlite3.Connection, source_key: str, *, search: st
         "       so.quantity_is_decimal, so.weight, so.weight_unit, "
         # Appended LAST again: the minimum and the step say whether that weight
         # is a basis sold in fractions or one piece's own mass (#1833).
-        "       so.minimum_quantity, so.quantity_increment "
+        "       so.minimum_quantity, so.quantity_increment, "
+        # Appended LAST again (#1830): OUR word for the unit, in both
+        # languages, and — for a container (#1829) — what it holds, with the
+        # content unit's code and its words. price_unit() builds the cell's
+        # text from these alone.
+        "       su.name, su.name_ar, so.content_quantity, "
+        "       cu.unit_code, cu.name, cu.name_ar "
         f"{_LATEST_PER_OFFER}{filt} {_order_by(sort, direction)} LIMIT ? OFFSET ?",
         [*base_params, limit, offset],
     ).fetchall()
@@ -714,7 +764,10 @@ def browse_observations(conn: sqlite3.Connection, source_key: str, *, search: st
          "last_confirmed_on": (r[13] or "")[:10],
          # A price without its unit is not a comparable number: 325 per tonne and
          # 325 per bag are different facts that look identical on screen.
-         "unit": price_unit(r[14], r[15]),
+         "unit": price_unit(r[14], r[15], name=r[24], content_quantity=r[26],
+                            content_name=r[28], content_code=r[27]),
+         "unit_ar": price_unit(r[14], r[15], name=r[25], content_quantity=r[26],
+                               content_name=r[29], content_code=r[27]),
          # ...and where the source states NO unit but does state a weight it
          # prices by, what that weight is. The two never both fill: a stated
          # unit is the answer, and this is what stands in when there is none.
@@ -1198,6 +1251,13 @@ _EXPORT_SELECT: dict[str, str] = {
     "last_confirmed_at": "ost.last_confirmed_at",
     "unit_code": "su.unit_code",
     "basis_quantity": "so.basis_quantity",
+    # OUR word for the unit (#1830) and, for a container (#1829), what it
+    # holds, with the content unit's code and its English word. The FILE prints
+    # the English word: English is the primary display language.
+    "unit_name": "su.name",
+    "content_quantity": "so.content_quantity",
+    "content_code": "cu.unit_code",
+    "content_name": "cu.name",
     # The weight a price is quoted against, the shop's own word for its unit,
     # and the flag that says the shop sells this by a divisible quantity. Read
     # together by price_basis() and meaningless apart (0057).
@@ -1289,7 +1349,11 @@ EXPORT_COLUMNS: list[tuple[str, Callable[[dict, object], object]]] = [
     # The unit sits beside the price it qualifies. A column of bare numbers
     # where some are per tonne and some per bag is not a price list, it is a
     # trap.
-    ("unit", lambda r, s: price_unit(r["unit_code"], r["basis_quantity"])),
+    ("unit", lambda r, s: price_unit(r["unit_code"], r["basis_quantity"],
+                                     name=r["unit_name"],
+                                     content_quantity=r["content_quantity"],
+                                     content_name=r["content_name"],
+                                     content_code=r["content_code"])),
     # ...and the column that fills in where the source states no unit but does
     # price by a weight. The pair is deliberately TWO columns that never both
     # fill: "what unit did the shop state?" and "what weight is this price
@@ -1739,13 +1803,19 @@ def recent_observations(conn: sqlite3.Connection, source_key: str, limit: int = 
     """A bounded sample of the source-local prices (A8: always LIMIT-ed)."""
     rows = conn.execute(
         "SELECT sp.product_name_ar, po.price, po.currency, po.availability, "
-        "       po.tax_included, po.business_date, so.country_code_alpha2, su.unit_code, so.basis_quantity "
+        "       po.tax_included, po.business_date, so.country_code_alpha2, su.unit_code, so.basis_quantity, "
+        # Appended LAST (#1830): OUR word for the unit in both languages, and
+        # what a container holds (#1829), with the content unit's code and its
+        # words — the same six columns every other reader appends.
+        "       su.name, su.name_ar, so.content_quantity, "
+        "       cu.unit_code, cu.name, cu.name_ar "
         "FROM price_observation po "
         "JOIN source_offer so ON so.offer_id = po.offer_id "
         "JOIN source_variant sv ON sv.source_variant_id = so.source_variant_id "
         "JOIN source_product sp ON sp.source_product_id = sv.source_product_id "
         "JOIN source_site ss ON ss.source_id = sp.source_id "
         "LEFT JOIN selling_unit su ON su.selling_unit_id = so.selling_unit_id "
+        "LEFT JOIN selling_unit cu ON cu.selling_unit_id = so.content_unit_id "
         "WHERE ss.source_key = ? ORDER BY po.observed_at DESC, po.price_observation_id DESC LIMIT ?",
         (source_key, limit),
     ).fetchall()
@@ -1753,7 +1823,10 @@ def recent_observations(conn: sqlite3.Connection, source_key: str, limit: int = 
         {"product_name_ar": r[0], "price": r[1], "currency": r[2], "availability": r[3],
          "tax_included": bool(r[4]), "business_date": r[5],
          "country_code_alpha2": r[6] or "", "country": region_name(r[6]),
-         "unit": price_unit(r[7], r[8])}
+         "unit": price_unit(r[7], r[8], name=r[9], content_quantity=r[11],
+                            content_name=r[13], content_code=r[12]),
+         "unit_ar": price_unit(r[7], r[8], name=r[10], content_quantity=r[11],
+                               content_name=r[14], content_code=r[12])}
         for r in rows
     ]
 
@@ -1890,12 +1963,18 @@ def offer_identity(conn: sqlite3.Connection, source_key: str,
         # Appended LAST: the inspector prints the price too, so it needs the
         # same basis the table cell shows or the panel and the row disagree.
         "       so.quantity_is_decimal, so.weight, so.weight_unit, "
-        "       so.minimum_quantity, so.quantity_increment "
+        "       so.minimum_quantity, so.quantity_increment, "
+        # Appended LAST (#1830): OUR word for the unit in both languages, and
+        # what a container holds (#1829), with the content unit's code and its
+        # words — the same six columns every other reader appends.
+        "       su.name, su.name_ar, so.content_quantity, "
+        "       cu.unit_code, cu.name, cu.name_ar "
         "FROM source_offer so "
         "JOIN source_variant sv ON sv.source_variant_id = so.source_variant_id "
         "JOIN source_product sp ON sp.source_product_id = sv.source_product_id "
         "JOIN source_site ss ON ss.source_id = sp.source_id "
         "LEFT JOIN selling_unit su ON su.selling_unit_id = so.selling_unit_id "
+        "LEFT JOIN selling_unit cu ON cu.selling_unit_id = so.content_unit_id "
         "WHERE so.offer_id = ? AND ss.source_key = ?",
         (offer_id, source_key)).fetchone()
     if row is None:
@@ -1904,7 +1983,13 @@ def offer_identity(conn: sqlite3.Connection, source_key: str,
             "variant": row[10] or "", "variant_ar": row[1] or "",
             "sku": row[2] or "",
             "country_code_alpha2": row[3] or "", "country": region_name(row[3]),
-            "currency": row[4], "unit": price_unit(row[5], row[6]),
+            "currency": row[4],
+            "unit": price_unit(row[5], row[6], name=row[16],
+                               content_quantity=row[18], content_name=row[20],
+                               content_code=row[19]),
+            "unit_ar": price_unit(row[5], row[6], name=row[17],
+                                  content_quantity=row[18], content_name=row[21],
+                                  content_code=row[19]),
             "price_basis": price_basis(row[5], row[12], row[13], row[11],
                                        row[14], row[15]),
             "product_link": row[7] or "", "source_key": row[8],
@@ -2155,7 +2240,7 @@ def _shared_axis_once(values: list[str]) -> list[str]:
 
 
 def fold_variant_rows(rows: list[dict]) -> list[dict]:
-    """Fold a product's same-priced variations into one row.
+    """Fold a product's same-priced variations sold by the same unit into one row.
 
     The owner's case: samehgabriel publishes 18 products in 6 colours each, so
     the table showed 108 rows that differed only by colour. He asked for the
@@ -2167,10 +2252,8 @@ def fold_variant_rows(rows: list[dict]) -> list[dict]:
     rule the owner set for exactly this situation — a rule decides where a fact
     is SHOWN, never what it says.
 
-    THE GROUPING IS BY PRICE, NOT BY PRODUCT, and that matters: 17 of those 18
-    products charge one price for every colour, but one charges two, and it
-    correctly stays two rows. Nothing has to know in advance which colours are
-    priced alike.
+    Price matters even within one product and unit: 17 of those 18 products
+    charge one price for every colour, but one charges two and stays two rows.
 
     A group folds only when the rows agree on everything else they display. Any
     field that differs and is not part of the variant's identity is left BLANK
@@ -2190,8 +2273,9 @@ def fold_variant_rows(rows: list[dict]) -> list[dict]:
         # happened to charge the same amount folded into a single row and the
         # country - the whole point of that table - came out blank. Measured on
         # the live data: 58 rows of GPP_ENERGY merged that way.
+        # Boxes at the same price can hold different counts (#1829).
         key = (row.get("source_product_id"), row.get("price"),
-               row.get("currency"), row.get("country_code_alpha2"))
+               row.get("currency"), row.get("country_code_alpha2"), row.get("unit"))
         # A row with no product identity cannot be grouped with anything: give
         # it a key of its own rather than pooling every such row together.
         if key[0] is None:
@@ -2328,7 +2412,14 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
         # warehouse and no reader could reach any of it. The owner asked for
         # «عمود نظام العرض» by name.
         "       sp.display_method, so.minimum_quantity, so.quantity_increment, "
-        "       po.stock_quantity "
+        "       po.stock_quantity, "
+        # Appended LAST (#1830): OUR word for the unit in both languages, and
+        # what a container holds (#1829), with the content unit's code and its
+        # words — the same six columns every other reader appends. They sit at
+        # 45..50, after stock_quantity's 44, and the shaping above reads them
+        # by those explicit indexes.
+        "       su.name, su.name_ar, so.content_quantity, "
+        "       cu.unit_code, cu.name, cu.name_ar "
         f"{_LATEST_PER_OFFER} ORDER BY sp.product_name_ar, so.country_code_alpha2 LIMIT ?",
         (source_key, limit)).fetchall()
 
@@ -2369,7 +2460,12 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                "curation": r[10], "country_code_alpha2": r[11] or "",
                "country": region_name(r[11]),
                "last_confirmed_on": (r[12] or "")[:10],
-               "unit": price_unit(r[13], r[14]), "offer_id": r[15],
+               "unit": price_unit(r[13], r[14], name=r[45], content_quantity=r[47],
+                                  content_name=r[49], content_code=r[48]),
+               "unit_ar": price_unit(r[13], r[14], name=r[46],
+                                     content_quantity=r[47], content_name=r[50],
+                                     content_code=r[48]),
+               "offer_id": r[15],
                # The price cell renders this when the Unit column is empty. It
                # is NOT a unit and must never fill that column: it is the
                # weight the shop publishes for the thing it is pricing, shown

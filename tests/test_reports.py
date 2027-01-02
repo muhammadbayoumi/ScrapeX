@@ -47,7 +47,8 @@ def test_recent_observations_is_bounded_and_shaped(conn):
     assert len(sample) == 3
     assert set(sample[0]) == {"product_name_ar", "price", "currency",
                               "availability", "tax_included",
-                              "business_date", "country_code_alpha2", "country", "unit"}
+                              "business_date", "country_code_alpha2", "country",
+                              "unit", "unit_ar"}
     assert sample[0]["currency"] == "EGP"
 
 

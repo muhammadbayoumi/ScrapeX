@@ -1,5 +1,5 @@
 {
-  "version": "0.4.124",
+  "version": "0.4.125",
   "minimum_extension_version": "0.3.19",
   "capabilities": {
     "crawl_pace": "0.2.0",
