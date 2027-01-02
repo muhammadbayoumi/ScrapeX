@@ -618,7 +618,7 @@ def test_the_new_units_have_words_in_both_languages(conn):
     words = {r["unit_code"]: (r["name"], r["name_ar"])
              for r in conn.execute("SELECT unit_code, name, name_ar FROM selling_unit")}
     assert words["cylinder"] == ("cylinder", "أسطوانة")
-    assert words["tanaka"] == ("20-litre can (tanaka)", "صفيحة (20 لتر)")
+    assert words["tanaka"] == ("20-litre tanaka", "صفيحة (20 لتر)")
 
 
 # ---- the registration -------------------------------------------------------------------

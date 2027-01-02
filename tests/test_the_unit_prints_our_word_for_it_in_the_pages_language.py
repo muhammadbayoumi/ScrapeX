@@ -106,6 +106,8 @@ COUNTED_WORDS = {
     "dmt": ("dry metric ton", "dry metric tons", "طن متري جاف"),
     "dmtu": ("dry metric ton unit", "dry metric ton units", "وحدة طن متري جاف"),
     "sheet": ("sheet", "sheets", "لوح"),
+    "cylinder": ("cylinder", "cylinders", "أسطوانة"),
+    "tanaka": ("20-litre tanaka", "20-litre tanakas", "صفيحة (20 لتر)"),
 }
 
 
