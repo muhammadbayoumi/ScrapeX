@@ -63,9 +63,9 @@ UNITS = {("Liter", "لتر"): "liter", ("Ton", "طن"): "tonne", ("Cubic Meter",
 
 #: What a country's prices cannot say for themselves: a warning of every run that reads it.
 NOTES = {
-    "SY": "the site gives its prices in the new Syrian pound from 2025-01-01 and in the old "
-          "one up to 2023-01-03. Both are stored as SYP, so the fall between the two dates is "
-          "not a price change",
+    "SY": "the site names one Syrian pound for every price, but those from 2025-01-01 are on "
+          "the scale of the new pound and those up to 2023-01-03 on the scale of the old one. "
+          "Both are stored as SYP, so the fall between them is not a price change",
 }
 
 #: Our key -> one name in each language. One product carries one name, so two countries'

@@ -83,7 +83,11 @@ def _readings(conn: sqlite3.Connection, source_key: str) -> list[sqlite3.Row]:
         SELECT so.country_code_alpha2 AS region, po.business_date AS day, po.price,
                po.currency, po.observed_at, po.price_observation_id AS id,
                su.unit_code AS unit, ss.source_name, so.offer_id AS offer,
-               so.basis_quantity AS basis, po.provenance
+               so.basis_quantity AS basis, po.provenance,
+               -- When the site last said this is its price, while it still is.
+               (SELECT pp.last_confirmed_at FROM price_period pp
+                 WHERE pp.offer_id = po.offer_id AND pp.closed_at IS NULL
+                   AND pp.price_hash = po.price_hash) AS confirmed
           FROM price_observation po
           JOIN source_offer so ON so.offer_id = po.offer_id
           JOIN source_variant sv ON sv.source_variant_id = so.source_variant_id
@@ -100,13 +104,18 @@ def _readings(conn: sqlite3.Connection, source_key: str) -> list[sqlite3.Row]:
 
 def _without_repeats(readings: list[sqlite3.Row]) -> list[sqlite3.Row]:
     """One country's readings, less each `observed` one that only repeated, on the day it was
-    read, the price in force as the source had dated it by then.
+    read, the price in force as we knew it by then.
 
     Such a reading is not a change, and it can turn into a false one: the site posts a price
     late, or corrects one, with a date before our reading, and the old price we had read
     would stand after the new one as a move back (#2241). A reading no dated price says is
-    kept, so a source that dates nothing keeps its whole series."""
+    kept, so a source that dates nothing keeps every change.
+
+    Ingest does not store a dated claim our reading already says, so when the site goes back
+    to that price the reading is all that says so. It stays while the site confirms it, on
+    the day we first read it (#2252)."""
     kept: list[sqlite3.Row] = []
+    today = None
     # By when we read them; within one run the source's dated prices first.
     for r in sorted(readings, key=lambda r: (r["observed_at"], r["provenance"] == "observed",
                                              r["id"])):
@@ -115,8 +124,14 @@ def _without_repeats(readings: list[sqlite3.Row]) -> list[sqlite3.Row]:
                         key=lambda k: (k["day"], k["id"]), default=None)
             if force is not None and (force["price"], force["currency"]) == (
                     r["price"], r["currency"]):
+                today = r if r["confirmed"] else today
                 continue
         kept.append(r)
+    if today is not None:
+        last = max(kept, key=lambda k: (k["day"], k["id"]))
+        if today["confirmed"] >= last["observed_at"] and (
+                today["price"], today["currency"]) != (last["price"], last["currency"]):
+            kept.append(today)
     return sorted(kept, key=lambda r: (r["day"], r["id"]))
 
 
@@ -127,7 +142,7 @@ def _ranked_readings(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         official = _without_repeats([r for r in _readings(conn, source_key)
                                      if r[0] == region])
         if official:
-            first = official[0][1]      # _readings orders a country's rows by date
+            first = official[0][1]      # _without_repeats returns them by date
             readings = [r for r in readings if r[0] != region or r[1] < first] + official
     return readings
 

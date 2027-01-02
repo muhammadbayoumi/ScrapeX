@@ -325,7 +325,9 @@ def test_a_gallon_is_a_tanaka_only_where_the_arabic_page_says_so(languages):
 def test_every_run_says_that_syrias_fall_is_a_new_pound_and_not_a_price():
     table = crawl()[0]
     said = [w for w in table.warnings if w.startswith("SY: ")]
-    assert len(said) == 1 and "2023-01-03" in said[0] and "2025-01-01" in said[0]
+    assert len(said) == 1 and "from 2025-01-01 are on the scale of the new pound" in said[0]
+    assert "up to 2023-01-03 on the scale of the old one" in said[0]
+    assert said[0].endswith("is not a price change")
     days = {r["as_of_date"] for r in prices(table)
             if r["country_code_alpha2"] == "SY" and r["as_of_date"]}
     assert {"2023-01-03", "2025-01-01"} <= days
@@ -514,11 +516,13 @@ def test_a_country_the_site_gave_up_on_keeps_its_last_price_and_its_date(conn):
 
 
 def _palestine(*readings):
-    """A Palestine whose diesel ends in these readings instead of the January price."""
+    """A Palestine whose diesel ends in these readings instead of the January price,
+    and of December's when they give one."""
     def change(chart):
         diesel = next(s for s in chart["series"] if s["name"] in ("Diesel", "ديزل", "سولار"))
         assert diesel["data"][-2:] == [["2026-12-01", 8.49], ["2027-01-01", 8.12]]
-        diesel["data"][-1:] = [list(r) for r in readings]
+        first = -2 if readings and readings[0][0] == "2026-12-01" else -1
+        diesel["data"][first:] = [list(r) for r in readings]
     return _Site(**edited("PS", change))
 
 
@@ -540,6 +544,55 @@ def test_a_late_or_corrected_price_writes_no_change_the_site_never_made(conn, fi
     for day in ("2027-01-09", "2027-01-16"):
         store(conn, crawl(_palestine(*then), today=day), day=day)
         assert _sheet(conn)[1:] == rows
+
+
+@pytest.mark.parametrize(("runs", "rows"), [
+    # December corrected under our reading of it, then January back at the figure we had read
+    ((("2026-12-05", ()), ("2027-01-02", (("2027-01-01", 8.49),)),
+      ("2027-01-09", (("2026-12-01", 8.4), ("2027-01-01", 8.49)))),
+     [("2026-12-01", 8.4), ("2026-12-05", 8.49)]),
+    # January posted late and February back at December's price, both after a month unread
+    ((("2027-01-02", ()), ("2027-02-06", (("2027-01-01", 8.12), ("2027-02-01", 8.49)))),
+     [("2026-12-01", 8.49), ("2027-01-01", 8.12), ("2027-01-02", 8.49)]),
+    # at that figure for the second time already: an older, closed period holds it too
+    ((("2026-12-05", ()), ("2027-01-02", (("2027-01-01", 8.12),)),
+      ("2027-02-02", (("2027-01-01", 8.12), ("2027-02-01", 8.49))),
+      ("2027-03-09", (("2027-01-01", 8.12), ("2027-02-01", 8.4), ("2027-03-01", 8.49)))),
+     [("2026-12-01", 8.49), ("2027-01-01", 8.12), ("2027-02-01", 8.4), ("2027-02-02", 8.49)]),
+])
+def test_a_price_the_site_returned_to_is_the_newest_row(conn, runs, rows):
+    """Ingest skips the dated return, since our reading holds its price: the day is ours."""
+    for day, readings in runs:
+        store(conn, crawl(_palestine(*readings), today=day), day=day)
+    assert [(d, p) for d, p, _ in _sheet(conn)] == rows       # in the very run that finds it
+    store(conn, crawl(_palestine(*runs[-1][1]), today="2027-03-16"), day="2027-03-16")
+    assert [(d, p) for d, p, _ in _sheet(conn)] == rows       # and while it stays so
+
+
+def test_a_price_the_site_takes_back_ends_on_the_day_we_saw_it_gone(conn):
+    """The older figure is the newest price again, first read before the one taken back."""
+    for day, readings in (("2026-12-05", ()), ("2027-01-02", (("2027-01-01", 8.12),)),
+                          ("2027-01-09", ())):
+        store(conn, crawl(_palestine(*readings), today=day), day=day)
+    assert [(d, p) for d, p, _ in _sheet(conn)] == [
+        ("2026-12-01", 8.49), ("2027-01-01", 8.12), ("2027-01-09", 8.49)]
+
+
+def test_a_price_the_site_no_longer_confirms_does_not_come_back(conn, monkeypatch):
+    """Our December reading, then January posted late by a page that confirms nothing."""
+    store(conn, crawl(_palestine()))
+    monkeypatch.setattr(thefuelprice, "_is_confirmed", lambda soup: False)
+    store(conn, crawl(_palestine(("2027-01-01", 8.12)), today="2027-01-09"), day="2027-01-09")
+    assert _sheet(conn) == [("2026-12-01", 8.49, 8.99), ("2027-01-01", 8.12, 8.49)]
+
+
+def test_a_price_posted_late_after_a_correction_still_writes_one_change(conn):
+    """Two prices are dated 1 January; the later one is in force when we read it again."""
+    for day, readings in (("2027-01-02", (("2027-01-01", 8.12),)),
+                          ("2027-01-09", (("2027-01-01", 8.02),)),
+                          ("2027-01-16", (("2027-01-01", 8.02), ("2027-01-08", 7.9)))):
+        store(conn, crawl(_palestine(*readings), today=day), day=day)
+    assert _sheet(conn)[1:] == [("2027-01-01", 8.02, 8.49), ("2027-01-08", 7.9, 8.02)]
 
 
 def test_a_price_that_returns_on_the_day_we_read_it_is_a_change(conn):

@@ -288,7 +288,7 @@ def test_on_that_first_date_an_equal_global_price_is_still_named_by_the_official
 
 
 def test_what_we_read_counts_when_no_dated_price_says_it(conn):
-    """Aramco dates one price and not the next: the undated rise, and the return, both stay."""
+    """A source that dates one price and not the next: the undated rise, and the return, both stay."""
     aramco = _offer(conn, "SA", currency="SAR", source=ARAMCO)
     for day, price, provenance in (("2027-01-01", 2.21, "reported"),
                                    ("2027-01-02", 2.21, "observed"),
