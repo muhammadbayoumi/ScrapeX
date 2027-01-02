@@ -1,10 +1,8 @@
 """Host-free parser for a Caterpillar product page's HTML (#2275).
 
-The site may be read only under a consent recorded on the computer that reads
-it (`CONSENT_HOSTS` in `scrapex/config.py`), and every model and figure in the
-tests is invented.
+The module only reads a page it is given and fetches nothing: no request, no file,
+no database and no window. Every model and figure in the tests is invented.
 
-This module makes no request, reads no file, and touches no database or window.
 It parses one product page (machine or attachment) into checked records and
 raises `PageChanged` when the expected HTML or JSON-LD structure is missing.
 """

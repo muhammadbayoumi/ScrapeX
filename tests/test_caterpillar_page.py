@@ -168,6 +168,16 @@ def test_later_pdp_tab_content_download_blocks_are_ignored():
     )
 
 
+def test_only_the_download_block_and_its_own_headings_count():
+    other = _spec_section("Other", [("Reach", "9 ft", "3 m")])
+    outside = f'<div class="pdp-tab__content_download">{other}</div>'
+    row = _spec_row("Height", "110 in", "2,794 mm")
+    inside = _spec_section("Dimensions", []) + f"<h3>Note</h3><table>{row}{row}</table>"
+    page = read_product_page(_page_html(spec_tabs=[inside], extra_outside_specs=outside))
+    line = SpecLine("Dimensions", "Height", "110 in", "2,794 mm")
+    assert page.specs == (line, line)
+
+
 def test_two_engine_sections_and_duplicate_label_in_one_section_stay_distinct():
     tab_body = (
         _spec_section("Engine Alpha", [
@@ -325,6 +335,12 @@ def test_page_changed_on_bad_json_ld():
         ]),
         "JSON",
     )
+    # Two BreadcrumbLists, and one that is empty
+    for trails in ([_default_breadcrumb()] * 2, [_default_breadcrumb([])]):
+        _assert_page_changed(
+            _page_html(scripts=[_ld_script(x) for x in (_default_product(), *trails)]),
+            "BreadcrumbList",
+        )
     # No BreadcrumbList
     _assert_page_changed(
         _page_html(scripts=[_ld_script(_default_product())]),
@@ -357,6 +373,9 @@ def test_page_changed_on_bad_specifications():
         ]),
         "Engine",
     )
+    # Row with two strong
+    two = _spec_row("Power</strong><strong>Torque", "90 hp", "67 kW")
+    _assert_page_changed(_page_html(spec_tabs=[f"<table>{two}</table>"]), "2 strong")
     # Row with empty strong label
     _assert_page_changed(
         _page_html(spec_tabs=[
@@ -423,6 +442,16 @@ def test_page_changed_on_bad_fits():
         ])]),
     ])
     _assert_page_changed(_page_html(compat_html=other_host), "href")
+
+    # Group and subgroup with an empty name, and a path with more after it
+    path = "/en_ZA/products/new/attachments/10001.html"
+    for group, subgroup, href, part in (
+        (" ", "Standard", path, "h2"),
+        ("Buckets", " ", path, "h3"),
+        ("Buckets", "Standard", path + "?x=1", "href"),
+    ):
+        bad = _compat_html([(group, [(subgroup, [("Bucket", None, href)])])])
+        _assert_page_changed(_page_html(compat_html=bad), part)
 
     # Link whose last path segment is not a number
     non_numeric = _compat_html([
