@@ -18,6 +18,8 @@ export const STUDIES_URL = "https://api.github.com/repos/muhammadbayoumi/ScrapeX
 //: 100 issues a page, so this is 600 studies. Past it the read is not whole, and a part of the
 //: list would call every study it missed "Under study".
 export const STUDIES_PAGES = 6;
+//: The table is drawn by then, with the studies or without them.
+export const STUDIES_WAIT_MS = 8000;
 
 /** Why the labels were not read, in the sentence the page says. Rate-limited is an answer. */
 export function whyNoStudies(status, remaining, resetsAt) {
@@ -54,6 +56,8 @@ export const SOURCE_TABLE_COLUMNS = Object.freeze([
 ]);
 
 const CATEGORY_WORDS = {products: "Products", organizations: "Organizations", tenders: "Tenders"};
+//: A bank's rates: stored in their own table, sold by nobody, opened by no page yet.
+const RATES_FAMILY = "central-bank-rates";
 //: Furthest along first. Each is one or two words, as `badge.mdx` asks of a Badge.
 const STAGE_ORDER = ["Active", "Built", "Partly built", "In build", "Needs you", "Not built",
   "Study stopped", "Under study"];
@@ -62,6 +66,14 @@ const ROBOTS_WORDS = {default: "Use the tool default", obey: "Obey this site's r
   custom: "A custom rule for this site"};
 const VAT_WORDS = {incl: "Prices include VAT", excl: "Prices exclude VAT"};
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+//: What "Not built" can say when no study was read: that the source was studied is not known.
+const NOT_BUILT_UNREAD = "No collector exists yet. Whether it was studied was not read.";
+
+/** What each stage means, for the legend and the badge. Read studies change one of them. */
+export function stageSentences(studiesRead) {
+  return studiesRead ? STAGE_SENTENCES : {...STAGE_SENTENCES, "Not built": NOT_BUILT_UNREAD};
+}
 
 export const STAGE_SENTENCES = Object.freeze({
   Active: "A collector exists and a stored schedule runs it.",
@@ -185,7 +197,8 @@ function cells(row, source, stage, sched) {
   const job = row.last_job || row.last_run || null;
   const unsettled = job && job.status !== "completed";
   const built = Boolean(row.implemented);
-  const stored = built ? Number(row.observations || 0) : null;
+  const rates = row.family === RATES_FAMILY;
+  const stored = built ? Number((rates ? row.rates : row.observations) || 0) : null;
   const label = !built || row.kind ? "" : scheduleLabel(sched);
   return {
     ...emptyFacts(), source, url: row.base_url, address: row.base_url,
@@ -194,8 +207,10 @@ function cells(row, source, stage, sched) {
     name_ar: row.source_name_ar || "",
     category: CATEGORY_WORDS[row.category] || String(row.category || ""),
     stage, stage_rank: rankOf(stage),
-    observations: stored, stored_rank: stored, stored_unit: row.kind ? "rows" : "prices",
-    table_url: stored ? tableLink(row.source_key, row.site_key) : "",
+    observations: stored, stored_rank: stored,
+    stored_unit: row.kind === "tender" ? "tenders" : row.kind ? "rows" : rates ? "rates" : "prices",
+    // NO LINK UNTIL A PAGE CAN SHOW IT: the Data page opens no tender and no rate (app.js).
+    table_url: stored && row.kind !== "tender" && !rates ? tableLink(row.source_key, row.site_key) : "",
     last_crawl: job?.finished_at || row.last_success?.started_at || "",
     last_crawl_word: unsettled ? capitalised(statusWords(job.status)) : "",
     last_error: unsettled ? String(job.error_summary || "") : "",
@@ -204,9 +219,9 @@ function cells(row, source, stage, sched) {
       ? label : `${label} · Off`,
     country: row.country === "*" ? "Worldwide" : row.country || "",
     connector: connector(row),
-    products: built && !row.kind ? Number(row.products || 0) : null,
+    products: built && !row.kind && !rates ? Number(row.products || 0) : null,
     cadence: row.cadence || "", currency: row.currency || "",
-    vat: VAT_WORDS[row.vat_mode] || "",
+    vat: rates ? "" : VAT_WORDS[row.vat_mode] || "",
     robots: ROBOTS_WORDS[row.robots] || String(row.robots || ""),
     pace: built ? (row.crawl_pace_s ? `${row.crawl_pace_s} s` : "Use the tool default") : "",
     key: row.source_key,
@@ -225,9 +240,11 @@ function coverageRows(row, part) {
   }));
 }
 
-function oneOrMixed(parts, field) {
-  const seen = new Set(parts.map((part) => part[field]));
-  return seen.size === 1 ? parts[0][field] : "Mixed";
+/** worldbank.org publishes prices and tenders: each is said, because "Mixed" answers nothing. */
+function everyCategory(parts) {
+  const order = Object.values(CATEGORY_WORDS);
+  return [...new Set(parts.map((part) => part.category))]
+    .sort((a, b) => order.indexOf(a) - order.indexOf(b)).join(", ");
 }
 
 function withStudy(row, study) {
@@ -243,6 +260,7 @@ function withStudy(row, study) {
 function tableRow(group, schedules, studies, studiesRead) {
   const first = group.parts[0];
   const alone = group.parts.length === 1;
+  const title = alone ? domainOf(first.base_url) || group.domain : group.domain;
   const study = studyOf(group.domain, studies);
   const stageFor = (part) => stageOf(part, schedules.get(part.source_key), study, studiesRead);
   const tables = group.parts.flatMap((part) => {
@@ -255,20 +273,20 @@ function tableRow(group, schedules, studies, studiesRead) {
   const count = planned ? `${built} of ${planned}` : built ? String(built) : "";
   const partly = planned ? built > 0 && built < planned : false;
   if (tables.length === 1) {
-    const only = cells(first, group.domain, stageFor(first), schedules.get(first.source_key));
+    const only = cells(first, title, stageFor(first), schedules.get(first.source_key));
     const stage = partly ? "Partly built" : only.stage;
     return withStudy({...only, stage, stage_rank: rankOf(stage), tables: count}, study);
   }
   const stages = new Set(tables.map((one) => one.stage));
   const stage = partly ? "Partly built" : stages.size === 1 ? tables[0].stage
     : stages.has("Active") ? "Built" : tables[0].stage;
-  const facts = alone ? cells(first, group.domain, stage, schedules.get(first.source_key)) : {};
+  const facts = alone ? cells(first, title, stage, schedules.get(first.source_key)) : {};
   return withStudy({
     ...emptyFacts(), ...facts,
-    source: group.domain, url: alone ? first.base_url : `https://${group.domain}`,
+    source: title, url: alone ? first.base_url : `https://${group.domain}`,
     address: alone ? first.base_url : "",
     name: group.name || "", name_ar: group.name_ar || "",
-    category: oneOrMixed(tables, "category"), stage, stage_rank: rankOf(stage), tables: count,
+    category: everyCategory(tables), stage, stage_rank: rankOf(stage), tables: count,
     observations: null, stored_unit: "", table_url: "", last_crawl: "", last_crawl_word: "",
     last_error: "", last_success: "", products: null,
     stored_rank: Math.max(0, ...tables.map((one) => one.stored_rank || 0)),
@@ -325,7 +343,8 @@ export function sourceTableSummary(table) {
   const lost = table.unmatched || [];
   if (lost.length) {
     notes.push(`${lost.length} ${lost.length === 1 ? "study names" : "studies name"} no source `
-      + `on this list: ${lost.map((issue) => `#${issue}`).join(", ")}.`);
+      + `on this list: ${lost.slice(0, 3).map((issue) => `#${issue}`).join(", ")}`
+      + `${lost.length > 3 ? ` and ${lost.length - 3} more` : ""}.`);
   }
   return [line, ...notes].join(" ");
 }

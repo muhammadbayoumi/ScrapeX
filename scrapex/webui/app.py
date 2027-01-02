@@ -2410,9 +2410,15 @@ def create_app(
                     "WHERE r.status != 'running' AND r.finished_at IS NOT NULL ORDER BY r.run_id"):
                 runs[run["key"]] = {"status": _RUN_STATUS.get(run["status"], run["status"]),
                                     "finished_at": run["finished_at"]}
+            # A CENTRAL BANK'S RATES ARE IN A TABLE OF THEIR OWN (#2185), so the price count
+            # beside them is 0 and says nothing of what is stored.
+            rates = dict(conn.execute(
+                "SELECT source_key, COUNT(*) FROM exchange_rate GROUP BY source_key").fetchall())
             for row in rows:
                 site = row.get("site_key") or row["source_key"]
                 row["last_run"] = runs.get(site)
+                if row.get("family") == ConnectorFamily.CENTRAL_BANK_RATES.value:
+                    row["rates"] = rates.get(site, 0)
                 if "category" in row:
                     continue
                 shipped = source_settings.shipped_with(app.state.manifest, site)

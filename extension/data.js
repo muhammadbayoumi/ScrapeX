@@ -30,8 +30,8 @@ import { api, backendBase, backendGeneration } from "./backend.js";
 // starts loading the moment it is imported.
 import { sourceKeyFrom, tableRequest, whyNoTable } from "./datatable.js";
 import {
-  SOURCE_TABLE_KEY, STAGE_SENTENCES, STUDIES_PAGES, STUDIES_URL, STUDY_ISSUES, sourceTable,
-  sourceTableSummary, stageTone, whyNoStudies,
+  SOURCE_TABLE_KEY, STUDIES_PAGES, STUDIES_URL, STUDIES_WAIT_MS, STUDY_ISSUES, sourceTable,
+  sourceTableSummary, stageSentences, stageTone, whyNoStudies,
 } from "./sourcetable.js";
 import {
   filterSummary, modeLabel, selectionFrom, selectionUrl, treeFrom, undeclaredLine,
@@ -128,6 +128,7 @@ async function loadTable(path) {
       throw error;
     }
     show("data-blocked", "");
+    sayStages(answer.studies_read);
   }
   // The first table says what an address's selection left. A refresh says it
   // through its own outcome, below.
@@ -317,23 +318,28 @@ function sayMode() {
  *  study state is still a true table of what the engine knows. */
 async function readStudies() {
   const issues = [];
-  for (let page = 1; page <= STUDIES_PAGES; page += 1) {
-    let response;
-    try {
-      response = await fetch(`${STUDIES_URL}&page=${page}`, {signal: AbortSignal.timeout(8000),
-        headers: {Accept: "application/vnd.github+json"}});
-    } catch (_) {
-      return {issues: null, why: whyNoStudies(0)};
+  // ONE LIMIT FOR THE WHOLE READ, its bodies included: the table waits for this answer.
+  const signal = AbortSignal.timeout(STUDIES_WAIT_MS);
+  try {
+    for (let page = 1; page <= STUDIES_PAGES; page += 1) {
+      const response = await fetch(`${STUDIES_URL}&page=${page}`,
+        {signal, headers: {Accept: "application/vnd.github+json"}});
+      if (!response.ok) {
+        const reset = Number(response.headers.get("x-ratelimit-reset"));
+        return {issues: null, why: whyNoStudies(response.status, response.headers.get("x-ratelimit-remaining"),
+          reset ? window.ScrapeXTime.format(new Date(reset * 1000).toISOString(), "time") : "")};
+      }
+      const list = await response.json();
+      if (!Array.isArray(list) || !list.every((one) => Number.isInteger(one?.number))) {
+        return {issues: null, why: "GitHub's answer was not a list of issues"};
+      }
+      issues.push(...list);
+      if (list.length < 100) return {issues, why: ""};
     }
-    if (!response.ok) {
-      const reset = Number(response.headers.get("x-ratelimit-reset"));
-      return {issues: null, why: whyNoStudies(response.status, response.headers.get("x-ratelimit-remaining"),
-        reset ? window.ScrapeXTime.format(new Date(reset * 1000).toISOString(), "time") : "")};
-    }
-    const list = await response.json();
-    if (!Array.isArray(list)) return {issues: null, why: "GitHub's answer was not a list"};
-    issues.push(...list);
-    if (list.length < 100) return {issues, why: ""};
+  } catch (error) {
+    // A page that is not JSON is an answer, and not one this can read.
+    return {issues: null, why: error instanceof SyntaxError
+      ? "GitHub's answer could not be read" : whyNoStudies(0)};
   }
   return {issues: null, why: `there are more than ${STUDIES_PAGES * 100} studies`};
 }
@@ -352,16 +358,10 @@ function dressForSources() {
   legend.className = "source-stages";
   const opener = document.createElement("summary");
   opener.textContent = "What the stages mean";
-  const list = document.createElement("dl");
-  Object.entries(STAGE_SENTENCES).forEach(([word, sentence]) => {
-    const term = document.createElement("dt");
-    term.textContent = word;
-    const meaning = document.createElement("dd");
-    meaning.textContent = sentence;
-    list.append(term, meaning);
-  });
-  legend.append(opener, list);
+  legend.append(opener, document.createElement("dl"));
   $("data-summary").after(legend);
+  document.body.classList.add("sources-table");
+  sayStages(true);
   document.querySelector("input[data-feature='rows']").closest("label").hidden = true;
   $("data-summary").textContent = "Loading sources…";
   $("grid-note").classList.add("hidden");
@@ -376,6 +376,21 @@ function dressForSources() {
   document.querySelector(".split-button-option[data-split-action='csv']").remove();
   document.querySelector(".data-grid-export-copy span").textContent =
     "CSV and JSON follow the current table view.";
+}
+
+let studiesRead = false;
+
+/** The legend, as far as this load read: an unread study is not called a study. */
+function sayStages(read) {
+  studiesRead = read;
+  document.querySelector(".source-stages dl").replaceChildren(
+    ...Object.entries(stageSentences(read)).flatMap(([word, sentence]) => {
+      const term = document.createElement("dt");
+      term.textContent = word;
+      const meaning = document.createElement("dd");
+      meaning.textContent = sentence;
+      return [term, meaning];
+    }));
 }
 
 /** What a cell of this table draws. Built with nodes and `textContent`: a name came from a
@@ -413,7 +428,7 @@ function sourceCell(key) {
       if (!word) return "";
       const chip = span(word);
       chip.className = `chip ${stageTone(word)}`.trim();
-      chip.title = STAGE_SENTENCES[word] || "";
+      chip.title = stageSentences(studiesRead)[word] || "";
       // THE GLYPH TAKES THE WORD'S COLOUR: --warning-600 on the chip measures 2.75:1 in light.
       if (word === "Study stopped" || word === "Needs you") {
         chip.prepend(window.ScrapeXUI.iconNode("material-warning", "sm"));
@@ -523,8 +538,7 @@ async function start() {
   window.ScrapeXGridHost = Object.freeze({base, loadTable, connect, ...(SOURCES_TABLE
     ? {formatterFor: sourceCell, columnsFixed: true, features: {select: false, rows: false},
        totalLabel: "Total sources",
-       // A pinned column of this width leaves a narrow window nothing to scroll.
-       pinned: window.innerWidth >= 640 ? {source: "left"} : {}} : {})});
+       pinned: {source: "left"}} : {})});
   const script = document.createElement("script");
   script.addEventListener("error", () => {
     show("data-blocked", "The table's script did not load. Reload the page; if it "

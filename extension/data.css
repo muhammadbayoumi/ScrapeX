@@ -118,3 +118,7 @@ body {
 .source-stages dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--sp-1) var(--sp-3); margin: var(--sp-2) 0 0; }
 .source-stages dt { font-weight: 500; color: var(--text, inherit); }
 .source-stages dd { margin: 0; }
+/* The pinned Source column is 290 px: in a narrow window it would leave nothing to scroll. */
+@media (max-width: 639px) {
+  .sources-table #grid .dg-pinned[data-field="source"] { position: relative; }
+}
