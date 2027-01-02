@@ -271,7 +271,7 @@ def test_an_unreachable_file_pauses_the_run_under_every_choice(robots, named, ch
     assert fetcher.requests_count == 0
     said = str(raised.value)
     assert HOST in said and named in said, said
-    assert "RFC 9309 §2.3.1.4" in said and "paused" in said, said
+    assert "RFC 9309 §2.3.1.4" in said and "stops here" in said, said
 
 
 @pytest.mark.parametrize("robots,named", UNREACHABLE)
@@ -524,9 +524,9 @@ def test_decide_pauses_an_unreachable_report_under_every_choice(choice):
                      url_disallowed=False)
 
     assert verdict.may_fetch is False
-    assert "RFC 9309" in verdict.reason and "paused" in verdict.reason, verdict.reason
+    assert "RFC 9309" in verdict.reason and "stops here" in verdict.reason, verdict.reason
     assert "could not be reached" in report.summary(), report.summary()
-    assert "pauses" in report.summary(), report.summary()
+    assert "stops here" in report.summary(), report.summary()
 
 
 def test_decide_still_crawls_past_a_4xx_report():
@@ -953,11 +953,12 @@ def test_the_route_reports_the_pause_the_crawl_takes(panel, monkeypatch, key, ro
     assert shown["on_a_disallowed_path"]["may_fetch"] is (not pauses), shown
     if pauses:
         reason = shown["on_a_disallowed_path"]["reason"]
-        assert "RFC 9309 §2.3.1.4" in reason and "paused" in reason, reason
-        assert "press Resume" in reason, reason
+        assert "RFC 9309 §2.3.1.4" in reason and "stops here" in reason, reason
+        # NO BUTTON IS NAMED: a directory has Resume and a price crawl has Continue (#1772).
+        assert "Resume" not in reason and "can go on once" in reason, reason
         assert shown["on_a_disallowed_path"]["delay_s"] is None, shown
-        assert "pauses" in shown["summary"], shown["summary"]
-        assert "RFC 9309" in shown["summary"] and "Resume" in shown["summary"], shown
+        assert "stops here" in shown["summary"], shown["summary"]
+        assert "RFC 9309" in shown["summary"] and "Resume" not in shown["summary"], shown
 
 
 # ---- the route reads robots.txt the way the crawl does (#1585 review) ----------
@@ -1417,7 +1418,7 @@ def test_a_browser_source_is_told_its_crawl_reads_no_robots_txt(browser_panel,
     assert shown["unreadable"] == "HTTP 503", shown
     assert shown["on_a_disallowed_path"]["may_fetch"] is True, shown
     assert "reads no robots.txt" in shown["on_a_disallowed_path"]["reason"]
-    assert "pauses" not in shown["summary"], shown["summary"]
+    assert "stops here" not in shown["summary"], shown["summary"]
     assert "reads no robots.txt" in shown["summary"], shown["summary"]
 
 

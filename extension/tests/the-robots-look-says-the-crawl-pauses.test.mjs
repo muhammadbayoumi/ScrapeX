@@ -45,14 +45,14 @@ async function look(report) {
 }
 
 const PAUSE = "shop.test: robots.txt could not be reached (HTTP 503). RFC 9309 "
-  + "§2.3.1.4 says a crawler must then treat the whole site as disallowed, so this "
-  + "site's run is paused and none of its pages is fetched; press Resume once "
+  + "§2.3.1.4 says a crawler must then treat the whole site as disallowed, so its "
+  + "crawl stops here and none of its pages is fetched. It can go on once "
   + "robots.txt answers again";
 
 test("an unreachable robots.txt is drawn as a warning", async () => {
   const shown = await look({
     summary: "shop.test: robots.txt could not be reached (HTTP 503) — a crawl of "
-      + "this site pauses here; press Resume once robots.txt answers again (RFC 9309)",
+      + "this site stops here; it can go on once robots.txt answers again (RFC 9309)",
     unreachable: true,
     would_block_everything: false,
     on_a_disallowed_path: {may_fetch: false, delay_s: null, reason: PAUSE},
@@ -66,7 +66,7 @@ test("an unreachable robots.txt is drawn as a warning", async () => {
 test("the pause is said once, not again under the disallowed-path heading", async () => {
   const shown = await look({
     summary: "shop.test: robots.txt could not be reached (HTTP 503) — a crawl of "
-      + "this site pauses here",
+      + "this site stops here",
     unreachable: true,
     on_a_disallowed_path: {may_fetch: false, delay_s: null, reason: PAUSE},
   });

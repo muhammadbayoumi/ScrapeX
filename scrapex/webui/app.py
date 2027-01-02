@@ -2402,9 +2402,14 @@ def create_app(
             # (`jobs.site_stop_job`, #1772): the panel offers Continue on that job's row
             # and on no older one. Asked only where pages are kept, so a warehouse with
             # no interrupted crawl pays nothing for it.
-            continues_from = {
-                entry.source_key: jobs_module.site_stop_job(conn, entry.source_key)
+            journals = {
+                entry.source_key: localinbox.journal_state(localinbox.JOURNAL_DIR,
+                                                           entry.source_key)
                 for entry in app.state.manifest.sources}
+            continues_from = {
+                key: (jobs_module.site_stop_job(conn, key, kept["pages"])
+                      if kept["pages"] else None)
+                for key, kept in journals.items()}
         finally:
             conn.close()
         out = []
@@ -2415,7 +2420,7 @@ def create_app(
             # per source would arrive after the rows were painted — the kept
             # pages would appear a beat late, next to a Start button that was
             # already live. One answer, one paint.
-            kept = localinbox.journal_state(localinbox.JOURNAL_DIR, entry.source_key)
+            kept = journals[entry.source_key]
             out.append({
                 "source_key": entry.source_key, "source_name": entry.source_name,
                 "source_name_ar": entry.source_name_ar,
@@ -5423,6 +5428,11 @@ def create_app(
         conn = read_conn()
         try:
             ensure_schema(conn)
+            if resume and (stopped_ref := jobs_module.site_stop_job(conn, source_keys[0])):
+                # CONTINUING IS FINISHING WHAT HE STARTED (#1772): the run goes on in the
+                # stopped job's own mode, whatever the caller sent. A rebuild he confirmed
+                # must not become an update with nothing said.
+                run_mode = RunMode(get_job(conn, stopped_ref)["run_mode"])
             # THE REFUSAL LIVES WHERE THE WRITE HAPPENS -- issue 779. Before it, this
             # route accepted a second interpretation of a source that already had one
             # waiting, so a press on the card made a job that read nothing the first
@@ -5609,11 +5619,13 @@ def _fetch_progress(job: dict) -> dict:
     slots = counters.get("sources") or {}
     # Sources already merged at their boundary, plus whatever the ones still
     # fetching have counted so far. A finished source is in the merged total, so
-    # its slot is deliberately not added again.
+    # its slot is deliberately not added again. A source its SITE stopped returned no
+    # result, so it was never merged: its slot is the only count of what it asked for
+    # (#1772), and leaving it out drew "0 requests" above "212 pages kept".
     merged = int(counters.get("requests") or 0)
     in_flight = sum(int((slot or {}).get("requests") or 0)
                     for slot in slots.values()
-                    if (slot or {}).get("state") == "fetching")
+                    if (slot or {}).get("state") in ("fetching", "stopped_by_site"))
     requests = merged + in_flight
 
     expectations = [slot for slot in slots.values()

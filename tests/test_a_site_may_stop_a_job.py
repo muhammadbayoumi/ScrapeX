@@ -553,3 +553,101 @@ def test_a_continue_with_nothing_kept_is_refused_in_the_one_verb(tmp_path, journ
     assert answer.status_code == 409, answer.text
     assert answer.json()["detail"] == (
         "GPP_ENERGY has no kept pages to continue from. Start a new run instead.")
+
+
+# ---- what the panel's sentence rests on (#1772 stage 5, round 4) ---------------------
+
+def _robots_that(answer, monkeypatch):
+    """The real fetcher, its robots.txt answering `answer`, asked for one page."""
+    from scrapex.connectors.base import HttpFetcher, stopped_because, stopped_brief
+    from tests.test_what_robots_reports_is_what_the_crawl_does import _over
+
+    monkeypatch.setattr("scrapex.connectors.base.time.sleep", lambda seconds: None)
+    fetcher, _ = _over(answer, HttpFetcher(min_interval_s=0.0))
+    said = []
+    for _ in range(2):      # the second raise comes from the fetcher's memory of the host
+        with pytest.raises(RobotsUnreachable) as caught:
+            fetcher.get("https://x.test/p")
+        said.append((stopped_brief(caught.value), stopped_because(caught.value)))
+    assert said[0] == said[1], "a remembered stop lost its short form"
+    return said[0]
+
+
+def test_a_robots_stop_has_a_short_form_with_no_button_in_it(monkeypatch):
+    """The row prints the short form beside its own buttons. The whole sentence told him to
+    press Resume, which a price crawl's row does not have, and said the run was paused."""
+    import httpx
+
+    brief, whole = _robots_that(httpx.Response(503), monkeypatch)
+
+    assert brief == "its robots.txt could not be reached (HTTP 503)"
+    for sentence in (brief, whole):
+        assert "Resume" not in sentence and "paused" not in sentence, sentence
+
+
+def test_no_answer_at_all_is_not_told_as_the_sites_refusal(monkeypatch):
+    """A failed name lookup is often his own connection: the words say nobody answered."""
+    import httpx
+
+    brief, _ = _robots_that(httpx.ConnectError("[Errno 11001] getaddrinfo failed"),
+                            monkeypatch)
+
+    assert brief == "its robots.txt could not be reached: the site gave no answer"
+
+
+def test_a_stopped_source_keeps_its_request_count(conn, journal, monkeypatch):
+    """It drew "0 requests" above "2 pages kept": a stopped source is never merged into the
+    job's total, and its slot was counted only while it was fetching. A finished source
+    beside it is still counted once."""
+    from scrapex.jobs import record_source_fetch
+    from scrapex.webui.app import _fetch_progress
+
+    class _Blocked(_BlockedConnector):
+        def fetch(self, entry):
+            record_source_fetch(conn, job_id, "GPP_ENERGY", requests=3)
+            yield from super().fetch(entry)
+
+    entries = _two_sources(monkeypatch, _Blocked(), _PagedConnector())
+    ref = create_job(conn, ["GPP_ENERGY", "GPP_OTHER"])
+    job_id = get_job(conn, ref)["job_id"]
+
+    job = run_job_once(conn, ref, entries)
+
+    slots = job["counters"]["sources"]
+    assert slots["GPP_ENERGY"]["state"] == "stopped_by_site"
+    assert slots["GPP_OTHER"]["state"] == "done"
+    assert _fetch_progress(job)["requests"] == 3 + int(job["counters"].get("requests") or 0)
+
+
+@pytest.mark.parametrize("mode", ["update", "full_rebuild", "history_backfill"])
+def test_continue_finishes_the_run_he_started_in_its_own_mode(tmp_path, journal,
+                                                              monkeypatch, mode):
+    """A stopped rebuild continued as an update changes what he confirmed and says nothing.
+    The engine reads the mode from the job it continues, not from what a caller sends."""
+    import shutil
+
+    from fastapi.testclient import TestClient
+
+    from scrapex import db as dbmod
+    from scrapex.config import MANIFEST_FILE
+    from scrapex.webui.app import create_app
+
+    path = tmp_path / "harvest.db"
+    connection = dbmod.connect(path)
+    dbmod.migrate(connection)
+    blocked = _BlockedConnector()
+    blocked._history = False        # what makes a connector able to read a history
+    _with_connector(monkeypatch, blocked)
+    stopped = create_job(connection, ["GPP_ENERGY"], mode)
+    assert run_job_once(connection, stopped, {"GPP_ENERGY": make_entry()})["status"] == (
+        "stopped_by_site")
+    connection.close()
+    manifest = tmp_path / "sources.yaml"
+    shutil.copy(MANIFEST_FILE, manifest)
+    client = TestClient(create_app(path, manifest_path=manifest))
+
+    answer = client.post("/api/jobs", json={"source_keys": ["GPP_ENERGY"], "resume": True,
+                                            "run_mode": "update"})
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["run_mode"] == mode
