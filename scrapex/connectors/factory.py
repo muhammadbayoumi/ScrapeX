@@ -21,6 +21,7 @@ from .magento import MagentoGraphqlConnector
 from .pinksheet import PinkSheetConnector
 from .salla import SallaConnector
 from .shopify import ShopifyConnector
+from .thefuelprice import TheFuelPriceConnector
 from .woocommerce import WooCommerceConnector
 from .zid import ZidConnector
 
@@ -51,6 +52,7 @@ _BUILDERS = {
     ConnectorFamily.ARAMCO_FUEL_PAGE: AramcoFuelConnector,
     ConnectorFamily.WORLDBANK_PINK_SHEET: PinkSheetConnector,
     ConnectorFamily.CENTRAL_BANK_RATES: CentralBankRatesConnector,
+    ConnectorFamily.THEFUELPRICE_CHART: TheFuelPriceConnector,
 }
 
 

@@ -457,6 +457,8 @@ class ConnectorFamily(StrEnum):
     # A central bank's own rate page: one table of currencies against the bank's own,
     # one parser per bank, the bank chosen by the source's host (#2185).
     CENTRAL_BANK_RATES = "central-bank-rates"
+    # One page a country in each language, its whole price history in one JSON block (#2241).
+    THEFUELPRICE_CHART = "thefuelprice-chart"
 
 
 class RunStatus(StrEnum):
