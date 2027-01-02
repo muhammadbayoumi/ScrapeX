@@ -71,7 +71,7 @@ def _same_price(previous: sqlite3.Row, current: sqlite3.Row) -> tuple[bool, str]
     if (previous["currency"] or "") != (current["currency"] or ""):
         # The two amounts are incomparable, so the period opens for a currency
         # flip, not a price move — the distinction decides what the owner is told
-        # happened (0030).
+        # happened.
         return False, "currency_change"
     if previous["price"] != current["price"]:
         return False, "price_change"

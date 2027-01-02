@@ -324,7 +324,7 @@ def test_a_currency_flip_opens_a_period_named_for_what_happened(conn):
     """A period is one price in one currency (#1903), so the flip correctly opens a
     new period — but 'price_change' as its reason would tell the owner 20.50 EGP
     after 0.40 USD was a price move. The amounts are incomparable; the reason
-    says so (0030)."""
+    says so."""
     ingest_payloads(conn, make_entry(), [make_payload(
         [one_row(price="0.40", currency="USD")],
         scraped_at="2026-07-01T10:00:00Z")])
@@ -340,9 +340,10 @@ def test_a_currency_flip_opens_a_period_named_for_what_happened(conn):
 
 
 def test_at_most_one_open_period_per_offer_is_enforced_again(conn):
-    """0030's rebuild silently dropped 0016's UNIQUE partial index; 0031
-    restores the backstop — a double-open is a loud IntegrityError, never two
-    concurrent current prices (adversarial review, reproduced by execution)."""
+    """Before the squash, migration 0030's rebuild silently dropped 0016's UNIQUE
+    partial index and 0031 restored the backstop. A double-open is a loud
+    IntegrityError, never two concurrent current prices (adversarial review,
+    reproduced by execution)."""
     import sqlite3
 
     crawl(conn, price="100.00", day="2026-07-01")
