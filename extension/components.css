@@ -482,6 +482,14 @@ a.card:hover {
   color: var(--muted);
 }
 
+/* An Admonition's actions: `flex flex-row gap-2 mt-3` (Admonition.tsx@86c813ec). */
+.admonition-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
+
 /* Description only: the words sit `my-0.5` lower beside the badge (Admonition.tsx:72). */
 .admonition-text:has(.admonition-title:empty) {
   margin-block: 0.125rem;
