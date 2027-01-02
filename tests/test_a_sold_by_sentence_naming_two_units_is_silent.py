@@ -44,7 +44,7 @@ def _read(charter: Charter, text: str,
     index = next(i for i, shape in enumerate(charter.shapes) if shape == "sold_by")
     return charter._read_sold_by(
         text, charter.phrases[index],
-        charter.sold_units[index] if allowed is None else allowed)
+        charter.witness_units[index] if allowed is None else allowed)
 
 
 def test_a_tonne_beside_a_roll_the_vocabulary_cannot_read_is_silent(charter):
