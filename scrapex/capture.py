@@ -347,7 +347,7 @@ def capture_source(conn: sqlite3.Connection, entry: SourceEntry,
         # panel had no measured expectation to show a bar against. From here a
         # successful run leaves the next crawl of this source a real number, and
         # it sharpens by itself every time.
-        previous_rows = previous_rows_seen(conn, entry.source_key)
+        previous_rows = previous_rows_seen(conn, entry.source_key, history=history)
         result = ingest_payloads(conn, entry, payloads, job_id=job_id,
                                  fetch_defects=defects,
                                  requests_count=requests_count)

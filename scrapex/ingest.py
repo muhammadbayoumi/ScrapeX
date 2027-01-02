@@ -29,7 +29,15 @@ from .config import SourceEntry
 from .normalize import brand_pair, joined_brand, parse_money, record_hash
 from .payload import FunnelPayload
 from .rowspec import PRODUCT_PRICES, RowView, spec_for
-from .vocab import Availability, ChangeType, CurationStatus, DetailGroup, ExtractKind, RunStatus
+from .vocab import (
+    Availability,
+    ChangeType,
+    CurationStatus,
+    DetailGroup,
+    ExtractKind,
+    RunMode,
+    RunStatus,
+)
 
 
 @dataclass
@@ -129,12 +137,18 @@ def canary_breach(entry: SourceEntry, rows: int, previous_rows: int | None = Non
     return None
 
 
-def previous_rows_seen(conn: sqlite3.Connection, source_key: str) -> int | None:
-    """rows_seen of the last run for this source that actually saw rows."""
+def previous_rows_seen(conn: sqlite3.Connection, source_key: str, *,
+                       history: bool = False) -> int | None:
+    """Return rows_seen from this source's latest nonempty run of the same kind, or None.
+    A history backfill can dwarf a normal update and trigger a false volume alarm (#2047).
+    """
     row = conn.execute(
         "SELECT r.rows_seen FROM crawl_run r JOIN source_site s ON s.source_id = r.source_id "
-        "WHERE s.source_key = ? AND r.rows_seen > 0 ORDER BY r.run_id DESC LIMIT 1",
-        (source_key,),
+        "LEFT JOIN crawl_job j ON j.job_id = r.job_id "
+        "WHERE s.source_key = ? AND r.rows_seen > 0 "
+        "AND COALESCE(j.run_mode = ?, 0) = ? "
+        "ORDER BY r.run_id DESC LIMIT 1",
+        (source_key, RunMode.HISTORY_BACKFILL.value, history),
     ).fetchone()
     return int(row[0]) if row is not None else None
 
