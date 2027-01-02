@@ -2350,6 +2350,10 @@ function renderSites() {
 
 function renderSourceManager() {
   const box = $("source-manager-list");
+  // NOT DRAWN WHERE IT CANNOT WORK: nothing was read, or the engine is known to send none
+  // of what the table reads (#1956).
+  $("source-manager-table").hidden =
+    !state.sources.length || engineKnownWithout("source_table");
   const term = state.sourceFilter.trim().toLowerCase();
   const shown = state.sources.filter((source) => sourceMatches(source, term));
 
@@ -3164,6 +3168,7 @@ async function loadSources({ ownsRun = true } = {}) {
         `<div class="srow"><span class="err">Couldn&#39;t reach the engine.</span></div>`;
     }
     $("source-manager-count").textContent = "";
+    $("source-manager-table").hidden = true;
     $("source-manager-list").innerHTML =
       `<div class="source-manager-empty err">Couldn&#39;t reach the engine.</div>`;
     return false;
@@ -13260,6 +13265,9 @@ function wireDeferredControls() {
     state.sourceFilter = e.target.value;
     renderSourceManager();
   });
+  // chrome.runtime.getURL, as "Open the data table" does: the page ships in the extension.
+  $("source-manager-table").addEventListener("click", () => chrome.tabs.create({
+    url: chrome.runtime.getURL("data.html?table=sources")}));
   $("source-manager-add").addEventListener("click", () => {
     showView("source");
     const choice = $("source-addsite");

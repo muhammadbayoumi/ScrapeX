@@ -46,7 +46,7 @@ EXT = ROOT / "extension"
 #: otherwise say so. `taxonomyfilter.js` sits beside `datatable.js` for the same
 #: reason it exists: `data.js` reads both and neither reads anything of the page.
 DATA_PAGE_MODULES = ("startup.js", "transport.js", "engine.js", "backend.js",
-                     "datatable.js", "taxonomyfilter.js", "data.js")
+                     "datatable.js", "taxonomyfilter.js", "jobsview.js", "sourcetable.js", "data.js")
 
 #: The engine address the stub answers for: one nothing listens on (#1264). The stub
 #: replaces `window.fetch` only, so a navigation (Excel), a link (a record's Full record)
@@ -65,7 +65,8 @@ def stub(payload: dict | None = None, *, backend: str = BACKEND,
          status: int = 200, fail: str = "", fail_when: str = "",
          taxonomy: dict | None = None,
          fields: dict | None = None, promotable: dict | None = None,
-         offer: dict | None = None) -> str:
+         offer: dict | None = None, sources: list | None = None,
+         schedules: list | None = None) -> str:
     """The two things a plain browser tab cannot have: chrome, and an engine.
 
     `fail` makes the engine unreachable the way a stopped engine is — a rejected
@@ -102,6 +103,8 @@ def stub(payload: dict | None = None, *, backend: str = BACKEND,
     event is the one signal. It does not bubble, so the listener captures it.
     """
     answers = {
+        "/api/sources": {"sources": sources if sources is not None else []},
+        "/api/schedules": {"schedules": schedules if schedules is not None else []},
         "/api/taxonomy/": taxonomy if taxonomy is not None else {"groups": []},
         "/api/table/": payload or {},
         "/api/fields/": fields if fields is not None else {"fields": []},
@@ -131,7 +134,7 @@ window.chrome = {{
 (() => {{
   const BACKEND = {json.dumps(backend.rstrip("/"))};
   const ANSWERS = {json.dumps(answers, ensure_ascii=False)};
-  const STATUSED = ["/api/table/", "/api/taxonomy/"];
+  const STATUSED = ["/api/table/", "/api/taxonomy/", "/api/sources"];
   const json = (value, code) => new Response(JSON.stringify(value), {{
     status: code, headers: {{"Content-Type": "application/json"}},
   }});
@@ -290,7 +293,7 @@ def build_data_page(tmp: Path, stub_js: str, name: str = "data.html", *,
         html = html.replace("<body>", "<body>\n" + sprite.replace("<svg ", "<svg hidden ", 1), 1)
 
     assert html.count("<head>") == 1, "data.html must have exactly one <head>"
-    html = html.replace("<head>", f"<head>\n<script>{stub_js}</script>", 1)
+    html = html.replace("<head>", f'<head>\n<meta charset="utf-8">\n<script>{stub_js}</script>', 1)
     html = html.replace(module_tag, "<script>" + "\n".join(modules) + "</script>", 1)
     page = tmp / name
     page.write_text(html, encoding="utf-8")

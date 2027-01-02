@@ -298,6 +298,17 @@ CAPABILITIES: tuple[Capability, ...] = (
         commit="68066288",
     ),
     Capability(
+        key="source_table",
+        # #1956: `/api/sources` sends what Library's sources table reads, so the panel
+        # asks this key before it draws the button.
+        since="0.3.20",
+        summary="Open a table of every source, its category and how far its build has come.",
+        surfaces=(Surface.PANEL, Surface.ENGINE),
+        panel_control="source-manager-table",
+        settings=(),
+        commit="f4f446c8",
+    ),
+    Capability(
         key="schedule_active_switch",
         # #1596 D1 option 2: one Active switch on each Schedules row, saved through
         # POST /api/schedules/{key} with `active` beside the schedule. An older engine

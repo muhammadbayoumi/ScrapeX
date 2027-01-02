@@ -77,6 +77,13 @@
     : (path) => fetch(BASE + path)
       .then((r) => r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)));
   const connect = typeof HOST.connect === "function" ? HOST.connect : null;
+  // A TABLE THAT IS NOT A DATASET (#1956). Its host may draw a cell itself, say its
+  // columns have no chooser (that chooser saves through /api/fields/{key}, which only a
+  // dataset has), and name what starts pinned. The engine's page names none of these.
+  const hostFormatter = typeof HOST.formatterFor === "function" ? HOST.formatterFor : null;
+  const columnsFixed = HOST.columnsFixed === true;
+  const hostFeatures = HOST.features || {};
+  const totalLabel = typeof HOST.totalLabel === "string" ? HOST.totalLabel : "Total Rows";
   const text = (v) => (v === null || v === undefined) ? "" : String(v);
   // One numeric convention across the workspace: comma for thousands and dot
   // for decimals. Stored precision is preserved, never padded or rounded.
@@ -234,12 +241,19 @@
    * settles it, because a numeric sorter would send every word to the same
    * place (NaN) and lose their order entirely.
    */
+  // A PAYLOAD'S OWN TREE HOLDS ROWS INSIDE ROWS, and what a column can filter on or sort by
+  // is all of them: a failure on a table was offered by no filter while it read the top only.
+  function everyRow() {
+    if (!payload.tree) return payload.rows;
+    return payload.rows.flatMap((row) => [row, ...(row._children || [])]);
+  }
+
   function sorterFor(key) {
     if (DISPLAY_VALUE[key]) return displaySorter(key);
     let sawNumber = false;
     let sawText = false;
     let everyTextLeadsWithNumber = true;
-    for (const row of payload.rows) {
+    for (const row of everyRow()) {
       const value = row[key];
       if (value === "" || value === null || value === undefined) continue;
       if (typeof value === "number") { sawNumber = true; continue; }
@@ -290,7 +304,7 @@
   const DEFAULT_FEATURES = {tree: true, rows: true, select: true, statusbar: true,
                             totals: false, rownum: false, compact: false,
                             wrap: false, stripe: false};
-  let features = Object.assign({}, DEFAULT_FEATURES);
+  let features = Object.assign({}, DEFAULT_FEATURES, hostFeatures);
   // WHICH columns group the table, from outermost to innermost. Per source,
   // because the useful hierarchy for a fuel table (material, then country) is
   // not the useful hierarchy for a shop. The older preference was one plain
@@ -505,7 +519,7 @@
     // Every value as TEXT, blanks included and listed first under their own
     // name, so the list accounts for every row in the column rather than for
     // the rows that happen to be filled in.
-    const seen = new Set(payload.rows.map((r) => readValue(field, r)));
+    const seen = new Set(everyRow().map((r) => readValue(field, r)));
     const hasBlank = seen.delete(BLANK_VALUE);
     const values = [...seen].sort(COLLATOR.compare);
     if (hasBlank) values.unshift(BLANK_VALUE);
@@ -712,10 +726,11 @@
                  action: () => setGroup("")});
     }
     menu.push(
-      {label: menuLabel(treeBy === field ? "material-check" : "material-account-tree", "Nest rows by this column"),
-       action: () => setTree(treeBy === field ? "" : field), disabled: !features.rows},
+      ...(columnsFixed ? [] : [{label: menuLabel(treeBy === field ? "material-check" : "material-account-tree", "Nest rows by this column"),
+       action: () => setTree(treeBy === field ? "" : field), disabled: !features.rows}]),
       {separator: true},
-      {label: menuLabel("material-view-column", "Choose Columns"), action: openColumnChooser},
+      ...(columnsFixed ? [] : [{label: menuLabel("material-view-column", "Choose Columns"),
+                                action: openColumnChooser}]),
       {label: menuLabel("material-restart-alt", "Reset Columns"), action: resetColumns}
     );
     if (groupedBy.length) {
@@ -736,7 +751,7 @@
 
   // Pinning is per session. A map keeps left and right distinct, and build()
   // hands each pinned column its side.
-  const pinned = new Map();
+  const pinned = new Map(Object.entries(HOST.pinned || {}));
   // The record of DECISIONS: a column the owner auto-fitted or dragged. A column
   // in it is built at that width with widthGrow 0, so no layout pass may spend
   // it; every other column shares whatever width is left.
@@ -1287,6 +1302,8 @@
       localStorage.removeItem("tabulator-scrapex-grid-v2-" + SOURCE + "-columns");
       localStorage.removeItem("tabulator-scrapex-grid-v3-" + SOURCE + "-columns");
     } catch (err) { /* nothing to clear */ }
+    // NO SERVER ROW TO RESET: this table has no fields, and a POST here registers them.
+    if (columnsFixed) { location.reload(); return; }
     fetch(BASE + "/api/fields/" + encodeURIComponent(SOURCE), {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({reset: true}),
@@ -1664,7 +1681,7 @@
       // guessed by sampling the first row and nothing else, so a single empty
       // cell at the top of a column of numbers handed the whole column to the
       // text sorter. Reading the column decides it whatever anything is called.
-      def.sorter = sorterFor(col.key);
+      def.sorter = col.sort_by ? numberSorter(col.sort_by) : sorterFor(col.key);
       if (col.key === "product_link") {
         def.headerSort = false;
         def.download = false;
@@ -1673,7 +1690,7 @@
         def.width = 56;
         def.resizable = false;
       }
-      let formatter = formatterFor(col.key);
+      let formatter = (hostFormatter && hostFormatter(col.key)) || formatterFor(col.key);
       // On the column a tree nests by, a heading row must say how many rows it
       // hides — whichever column that is. Wrapping here rather than teaching
       // every formatter about trees keeps the count in exactly one place.
@@ -1681,6 +1698,7 @@
       if (formatter) def.formatter = formatter;
       if (pinned.has(col.key)) def.frozen = pinned.get(col.key);
       if (widths.has(col.key)) def.width = widths.get(col.key);
+      else if (col.width) def.width = col.width;
       return def;
     });
 
@@ -1738,7 +1756,7 @@
       footer.append(stat);
       return {stat, value};
     }
-    const footerTotal = footerStat("Total Rows");
+    const footerTotal = footerStat(totalLabel);
     const footerSelected = footerStat("Selected");
     function updateFooter() {
       if (!table) return;
@@ -1821,6 +1839,16 @@
         // column happens to be first after the owner drags the headers around.
         options.dataTreeElementColumn = treeBy;
       }
+    }
+
+    // THE PAYLOAD'S OWN TREE (#1956): its parents are real rows that hold their parts, not
+    // a bucket nest() made, and they stay open, as WrapperRow.tsx lists a wrapper's tables.
+    if (payload.tree) {
+      options.dataTree = true;
+      options.dataTreeChildField = "_children";
+      options.dataTreeChildIndent = 14;
+      options.dataTreeElementColumn = payload.tree;
+      options.dataTreeAlwaysOpen = true;
     }
 
     mount.classList.toggle("compact", !!features.compact);

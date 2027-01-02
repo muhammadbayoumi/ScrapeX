@@ -673,6 +673,22 @@
     background: var(--bg);
     color: var(--muted);
   }
+  .source-manager-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    margin-bottom: var(--sp-3);
+  }
+  .source-manager-tools .source-manager-search { flex: 1 1 12rem; margin-bottom: 0; }
+  .source-manager-tools > button {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+  }
+  .source-manager-tools > button[hidden] { display: none; }
   .source-manager-search:focus-within {
     border-color: var(--line-control-hover);
     outline: var(--focus-ring-width) solid var(--focus-ring-color);

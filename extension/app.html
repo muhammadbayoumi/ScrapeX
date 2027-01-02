@@ -666,14 +666,22 @@
           </div>
           <span id="source-manager-count" class="muted text-xs"></span>
         </div>
-        <label class="source-manager-search">
-          <span class="visually-hidden">Search sources</span>
-          <svg class="sx-icon sm" aria-hidden="true">
-            <use href="#material-search"></use>
-          </svg>
-          <input id="source-manager-filter" type="search"
-                 placeholder="Search by domain, name, or key...">
-        </label>
+        <div class="source-manager-tools">
+          <label class="source-manager-search">
+            <span class="visually-hidden">Search sources</span>
+            <svg class="sx-icon sm" aria-hidden="true">
+              <use href="#material-search"></use>
+            </svg>
+            <input id="source-manager-filter" type="search"
+                   placeholder="Search by domain, name, or key...">
+          </label>
+          <button id="source-manager-table" type="button" class="ghost" hidden>
+            Open the sources table
+            <svg class="sx-icon sm" aria-hidden="true">
+              <use href="#material-open-in-new"></use>
+            </svg>
+          </button>
+        </div>
         <div id="source-manager-list" class="source-manager-list">
           <div class="skeleton"></div><div class="skeleton"></div>
         </div>

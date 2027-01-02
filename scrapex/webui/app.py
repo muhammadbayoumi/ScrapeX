@@ -2389,6 +2389,41 @@ def create_app(
         """What is genuinely usable, separate from what the roadmap names."""
         return feature_manifest()
 
+    #: `crawl_run` says `success`, `partial`, `failed`; the panel's job words are these.
+    _RUN_STATUS = {"success": "completed", "partial": "partially_completed", "failed": "failed"}
+
+    def _source_table_facts(rows: list[dict]) -> list[dict]:
+        """What the Library's sources table reads and no other screen does (#1956).
+
+        NO ROW NEEDS A WRITE: this reads the registries and a read connection, so a source
+        named and never crawled has no `source_site` row and needs none. `last_job` stays the
+        answer for a source crawled by a job of its own (`sourceboard.with_domains`, #1872).
+        A price source shares its jobs, so its newest `crawl_run` says how it ended.
+        """
+        categories = {one.key: one.category.value for one in sourceboard.from_code()}
+        conn = read_conn()
+        try:
+            runs: dict[str, dict] = {}
+            for run in conn.execute(
+                    "SELECT s.source_key AS key, r.status, r.finished_at FROM crawl_run AS r "
+                    "JOIN source_site AS s ON s.source_id = r.source_id "
+                    "WHERE r.status != 'running' AND r.finished_at IS NOT NULL ORDER BY r.run_id"):
+                runs[run["key"]] = {"status": _RUN_STATUS.get(run["status"], run["status"]),
+                                    "finished_at": run["finished_at"]}
+            for row in rows:
+                site = row.get("site_key") or row["source_key"]
+                row["last_run"] = runs.get(site)
+                if "category" in row:
+                    continue
+                shipped = source_settings.shipped_with(app.state.manifest, site)
+                rules = source_settings.effective(conn, site, shipped) if shipped else None
+                row.update(category=categories.get(site, ""),
+                           robots=rules.robots.value if rules else "",
+                           crawl_pace_s=rules.crawl_pace_s if rules else None, country="")
+        finally:
+            conn.close()
+        return rows
+
     @app.get("/api/sources")
     def api_sources():
         conn = read_conn()
@@ -2397,7 +2432,8 @@ def create_app(
             # `active` IS THE EFFECTIVE ONE (#1584): his choice for the source, else
             # what it ships with -- the answer the scheduler acts on. The dataset and
             # directory cards below keep their own: no schedule fires a directory yet.
-            active = _active_by_source(conn)
+            rules = {entry.source_key: source_settings.effective(conn, entry.source_key, entry)
+                     for entry in app.state.manifest.sources}
         finally:
             conn.close()
         out = []
@@ -2413,8 +2449,14 @@ def create_app(
                 "source_key": entry.source_key, "source_name": entry.source_name,
                 "source_name_ar": entry.source_name_ar,
                 "base_url": entry.base_url, "family": entry.family.value,
-                "active": active[entry.source_key],
+                "active": rules[entry.source_key].active,
                 "implemented": _is_implemented(entry),
+                "category": entry.category.value,
+                "robots": rules[entry.source_key].robots.value,
+                "crawl_pace_s": rules[entry.source_key].crawl_pace_s,
+                # `default_region` DEFAULTS to "*", so only a declared one is a statement.
+                "country": (entry.default_region
+                            if "default_region" in entry.model_fields_set else ""),
                 # A per-source CAPABILITY, not a universal mode: the panel
                 # offers History backfill only where this is true.
                 "supports_history": supports_history(entry.family),
@@ -2473,7 +2515,7 @@ def create_app(
                 conn, (directoryjob.JOB_KIND, tenderjob.JOB_KIND))
         finally:
             conn.close()
-        return {"sources": sourceboard.with_domains(out, last_crawls)}
+        return {"sources": _source_table_facts(sourceboard.with_domains(out, last_crawls))}
 
     @app.get("/api/taxonomy/{dataset_key}")
     def api_taxonomy(dataset_key: str):

@@ -30,6 +30,10 @@ import { api, backendBase, backendGeneration } from "./backend.js";
 // starts loading the moment it is imported.
 import { sourceKeyFrom, tableRequest, whyNoTable } from "./datatable.js";
 import {
+  SOURCE_TABLE_KEY, STAGE_SENTENCES, STUDIES_PAGES, STUDIES_URL, STUDY_ISSUES, sourceTable,
+  sourceTableSummary, stageTone, whyNoStudies,
+} from "./sourcetable.js";
+import {
   filterSummary, modeLabel, selectionFrom, selectionUrl, treeFrom, undeclaredLine,
 } from "./taxonomyfilter.js";
 
@@ -37,7 +41,8 @@ const $ = (id) => document.getElementById(id);
 
 /** Which source this tab is showing. Named in the URL so the tab is shareable
  *  and survives a reload — the panel opens it with ?source=KEY. */
-const SOURCE_KEY = sourceKeyFrom(window.location.search);
+const SOURCES_TABLE = new URLSearchParams(window.location.search).get("table") === "sources";
+const SOURCE_KEY = SOURCES_TABLE ? SOURCE_TABLE_KEY : sourceKeyFrom(window.location.search);
 const SITE_KEY = new URLSearchParams(window.location.search).get("site")?.trim() || "";
 
 /** The activity nodes he has ticked. Issue 543. Seeded from the address, because
@@ -90,19 +95,47 @@ async function loadTable(path) {
   const generation = backendGeneration();
   let answer;
   try {
-    answer = await api(tableRequest(path, SITE_KEY, [...chosen], mode()));
+    answer = await api(SOURCES_TABLE ? "/api/sources"
+      : tableRequest(path, SITE_KEY, [...chosen], mode()));
+    if (SOURCES_TABLE) {
+      // NEITHER CAN STOP THE TABLE, and the line above it says which was not read.
+      const [schedules, studies] = await Promise.all([
+        api("/api/schedules").then((read) => read.schedules, () => null), readStudies()]);
+      answer = {sources: answer.sources, schedules, issues: studies.issues, whyNoIssues: studies.why};
+    }
   } catch (error) {
     if (generation !== backendGeneration()) throw new Error(MOVED);
-    throw new Error(whyNoTable(error, SOURCE_KEY));
+    const why = whyNoTable(error, SOURCE_KEY);
+    // WHERE HE LOOKS: this table's frame fills the window, and the grid's own note sits
+    // under it, off the screen. So the fault goes above the frame, and Reload stays.
+    if (SOURCES_TABLE && first) {
+      show("data-blocked", why);
+      $("data-summary").textContent = "";
+    }
+    throw new Error(why);
   }
   // A DIFFERENT BACKEND IS NOW AUTHORITATIVE. Painting this answer would put one
   // engine's rows under another engine's name.
   if (generation !== backendGeneration()) throw new Error(MOVED);
+  if (SOURCES_TABLE) {
+    try {
+      answer = sourceTable(answer?.sources, answer);
+    } catch (error) {
+      if (first) {
+        show("data-blocked", error.message);
+        $("data-summary").textContent = "";
+      }
+      throw error;
+    }
+    show("data-blocked", "");
+  }
   // The first table says what an address's selection left. A refresh says it
   // through its own outcome, below.
-  if (first && ask === tableAsks) $("data-summary").textContent = filterSummary(answer);
+  if (first && ask === tableAsks) $("data-summary").textContent = summaryOf(answer);
   return answer;
 }
+
+const summaryOf = (answer) => (SOURCES_TABLE ? sourceTableSummary(answer) : filterSummary(answer));
 
 const MOVED = "The engine's address changed while the table was loading. Reload the page.";
 
@@ -135,7 +168,7 @@ function refreshNow(doing, failed = "Could not filter") {
     // A superseded ask says nothing, and neither does an out-of-date one: the
     // newer ask will.
     if (!outOfDate() && outcome.state === "drawn") {
-      $("data-summary").textContent = filterSummary(outcome.payload);
+      $("data-summary").textContent = summaryOf(outcome.payload);
     }
   }, (error) => {
     if (outOfDate()) return;
@@ -225,7 +258,7 @@ async function loadActivities() {
   // NOTHING IS ASKED WITHOUT A SOURCE, and the guard is here rather than at the one
   // call below because `test_a_page_opened_with_no_source_asks_for_one` counts the
   // requests a sourceless page makes.
-  if (!SOURCE_KEY) return;
+  if (!SOURCE_KEY || SOURCES_TABLE) return;
   // NOT CALLED `payload`, AND THAT IS NOT A STYLE CHOICE:
   // `test_the_table_payload_answers_every_key_its_readers_read` derives the table
   // contract from dotted reads off a variable of that name, comments included.
@@ -279,6 +312,175 @@ function sayMode() {
   $("data-activities-mode-label").textContent = modeLabel(mode());
 }
 
+/** The study issues, by their label, whole or not at all: part of the list would call every
+ *  study it missed "Under study". The reason is said on the page, because a table with no
+ *  study state is still a true table of what the engine knows. */
+async function readStudies() {
+  const issues = [];
+  for (let page = 1; page <= STUDIES_PAGES; page += 1) {
+    let response;
+    try {
+      response = await fetch(`${STUDIES_URL}&page=${page}`, {signal: AbortSignal.timeout(8000),
+        headers: {Accept: "application/vnd.github+json"}});
+    } catch (_) {
+      return {issues: null, why: whyNoStudies(0)};
+    }
+    if (!response.ok) {
+      const reset = Number(response.headers.get("x-ratelimit-reset"));
+      return {issues: null, why: whyNoStudies(response.status, response.headers.get("x-ratelimit-remaining"),
+        reset ? window.ScrapeXTime.format(new Date(reset * 1000).toISOString(), "time") : "")};
+    }
+    const list = await response.json();
+    if (!Array.isArray(list)) return {issues: null, why: "GitHub's answer was not a list"};
+    issues.push(...list);
+    if (list.length < 100) return {issues, why: ""};
+  }
+  return {issues: null, why: `there are more than ${STUDIES_PAGES * 100} studies`};
+}
+
+/** The frame says what this table is, and draws no control it has no route for (#1956):
+ *  Excel is `/export/<key>.xlsx` and Columns is `/api/fields/<key>`, a dataset's both. */
+function dressForSources() {
+  document.title = "Sources — ScrapeX";
+  $("data-source").textContent = "Sources";
+  document.querySelector(".data-grid-eyebrow").textContent = "Source table";
+  document.querySelector(".data-grid-heading > p:not(.hint)").textContent =
+    "The sources this engine lists and how far each has come";
+  // WHAT THE STAGES MEAN, once, where a keyboard reaches it and a screen reader reads it. A
+  // badge's `title` reaches neither.
+  const legend = document.createElement("details");
+  legend.className = "source-stages";
+  const opener = document.createElement("summary");
+  opener.textContent = "What the stages mean";
+  const list = document.createElement("dl");
+  Object.entries(STAGE_SENTENCES).forEach(([word, sentence]) => {
+    const term = document.createElement("dt");
+    term.textContent = word;
+    const meaning = document.createElement("dd");
+    meaning.textContent = sentence;
+    list.append(term, meaning);
+  });
+  legend.append(opener, list);
+  $("data-summary").after(legend);
+  document.querySelector("input[data-feature='rows']").closest("label").hidden = true;
+  $("data-summary").textContent = "Loading sources…";
+  $("grid-note").classList.add("hidden");
+  $("data-frame").setAttribute("aria-label", "Source grid");
+  $("data-features-scope").textContent = "Saved for this table";
+  $("grid-columns-button").hidden = true;
+  const primary = document.querySelector(".split-button-primary");
+  primary.dataset.splitAction = "csv";
+  primary.setAttribute("aria-label", "Export this view as a CSV table");
+  primary.title = "Export this view as a CSV table";
+  primary.querySelector("span").textContent = "CSV table";
+  document.querySelector(".split-button-option[data-split-action='csv']").remove();
+  document.querySelector(".data-grid-export-copy span").textContent =
+    "CSV and JSON follow the current table view.";
+}
+
+/** What a cell of this table draws. Built with nodes and `textContent`: a name came from a
+ *  site, and `url` is a registry's, so it is checked before it becomes a link. */
+function sourceCell(key) {
+  const span = (value, dir) => {
+    const node = document.createElement("span");
+    if (dir) node.dir = dir;
+    node.textContent = value;
+    return node;
+  };
+  const when = (value) => window.ScrapeXTime.node(value, "datetime");
+  if (key === "source") {
+    return (cell) => {
+      const row = cell.getRow().getData();
+      if (!/^https?:\/\//i.test(String(row.url || ""))) {
+        const name = span(cell.getValue(), "auto");
+        name.title = String(cell.getValue() || "");
+        return name;
+      }
+      const link = document.createElement("a");
+      link.href = row.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.dir = "auto";
+      link.title = String(cell.getValue() || "");
+      link.textContent = cell.getValue();
+      return link;
+    };
+  }
+  if (key === "name" || key === "name_ar") return (cell) => span(cell.getValue() || "", "auto");
+  if (key === "stage") {
+    return (cell) => {
+      const word = String(cell.getValue() || "");
+      if (!word) return "";
+      const chip = span(word);
+      chip.className = `chip ${stageTone(word)}`.trim();
+      chip.title = STAGE_SENTENCES[word] || "";
+      // THE GLYPH TAKES THE WORD'S COLOUR: --warning-600 on the chip measures 2.75:1 in light.
+      if (word === "Study stopped" || word === "Needs you") {
+        chip.prepend(window.ScrapeXUI.iconNode("material-warning", "sm"));
+      }
+      return chip;
+    };
+  }
+  if (key === "study") {
+    return (cell) => {
+      const issues = cell.getRow().getData().study_issues || [];
+      const box = span("");
+      box.className = "source-studies";
+      issues.forEach((issue) => {
+        const link = document.createElement("a");
+        link.href = STUDY_ISSUES + Number(issue);
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = `#${Number(issue)}`;
+        box.append(link);
+      });
+      return box;
+    };
+  }
+  if (key === "observations") {
+    return (cell) => {
+      const value = cell.getValue();
+      if (value === null || value === undefined) return "";
+      if (!Number(value)) return "No rows yet";
+      const row = cell.getRow().getData();
+      // A PRICE SOURCE STORES PRICES, MORE THAN ITS TABLE SHOWS: the table is each offer's
+      // latest, so this count is what is stored and the link does not claim it for the table.
+      const words = `${Number(value).toLocaleString()} ${row.stored_unit}`;
+      if (!row.table_url) return words;
+      const link = document.createElement("a");
+      link.href = row.table_url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.title = `Open the table of ${row.source}`;
+      link.textContent = words;
+      return link;
+    };
+  }
+  if (key === "products") {
+    return (cell) => (cell.getValue() === null ? "" : Number(cell.getValue()).toLocaleString());
+  }
+  if (key === "last_crawl") {
+    return (cell) => {
+      const row = cell.getRow().getData();
+      if (cell.getValue()) {
+        const box = span(row.last_crawl_word ? `${row.last_crawl_word} ` : "");
+        box.append(when(cell.getValue()));
+        return box;
+      }
+      // A folded table's own crawl is not in this answer, so nothing is said about it.
+      return row.crawl_unknown || row.observations === null || row.observations === undefined
+        ? "" : "No crawl yet";
+    };
+  }
+  if (key === "last_success") {
+    return (cell) => (cell.getValue() ? when(cell.getValue()) : "");
+  }
+  if (key === "last_error" || key === "study_says" || key === "address") {
+    return (cell) => span(cell.getValue() || "", key === "address" ? "ltr" : "auto");
+  }
+  return null;
+}
+
 /** What grid.js reads as it starts, none of which it can do without. */
 const GRID_NEEDS = ["ScrapeXUI", "ScrapeXSplitButton", "ScrapeXTime"];
 
@@ -293,6 +495,7 @@ async function start() {
   document.title = `${SOURCE_KEY} — ScrapeX`;
   $("data-source").textContent = SOURCE_KEY;
   $("data-features-scope").textContent = `Saved for ${SOURCE_KEY}`;
+  if (SOURCES_TABLE) dressForSources();
   $("data-activities-mode").value = restored.mode;
   sayMode();
   $("data-activities-clear").hidden = chosen.size === 0;
@@ -317,7 +520,11 @@ async function start() {
   const base = await backendBase();
   $("grid").dataset.source = SOURCE_KEY;
   // grid.js reads the host once, as it starts, so the host is set first.
-  window.ScrapeXGridHost = Object.freeze({base, loadTable, connect});
+  window.ScrapeXGridHost = Object.freeze({base, loadTable, connect, ...(SOURCES_TABLE
+    ? {formatterFor: sourceCell, columnsFixed: true, features: {select: false, rows: false},
+       totalLabel: "Total sources",
+       // A pinned column of this width leaves a narrow window nothing to scroll.
+       pinned: window.innerWidth >= 640 ? {source: "left"} : {}} : {})});
   const script = document.createElement("script");
   script.addEventListener("error", () => {
     show("data-blocked", "The table's script did not load. Reload the page; if it "

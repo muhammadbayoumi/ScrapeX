@@ -532,7 +532,10 @@ export class DataGrid {
         sortUndefined: "last",
         sortDescFirst: false,
         enableSorting: this._canSort(id),
-        filterFn: (row, columnId, filter) => !filter || filter.test(row.original),
+        // A row that always holds its children keeps them when the row itself matched.
+        filterFn: (row, columnId, filter) => !filter || filter.test(row.original)
+          || (this.options.dataTreeAlwaysOpen && row.getParentRow?.()
+              ? filter.test(row.getParentRow().original) : false),
         enableGrouping: true,
         // A band holds the rows whose FIELD is this value, as stored: grouping by
         // the sort value would fold every empty and every padded variant into
@@ -594,7 +597,7 @@ export class DataGrid {
         columnVisibility: visibility,
         columnPinning: pinning,
         columnOrder: [],
-        expanded: {},
+        expanded: this.options.dataTreeAlwaysOpen ? true : {},
       },
     });
     // The baselines change events are measured from: the state as built.
@@ -1460,7 +1463,9 @@ export class DataGrid {
     if (this.options.selectableRows) element.setAttribute("aria-selected", String(selected));
     if (this.options.dataTree || this._grouping().length) {
       element.setAttribute("aria-level", String(row.depth + 1));
-      if (row.subRows.length) element.setAttribute("aria-expanded", String(row.getIsExpanded()));
+      if (row.subRows.length && !this.options.dataTreeAlwaysOpen) {
+        element.setAttribute("aria-expanded", String(row.getIsExpanded()));
+      }
     }
     for (const id of this._visibleColumnIds()) element.append(this._drawCell(row, id, ordinal));
     return element;
@@ -1499,7 +1504,7 @@ export class DataGrid {
       cell.classList.add("dg-tree-cell");
       cell.style.paddingInlineStart = "calc(var(--dg-cell-padding-inline, 0.75rem) + " +
         px(row.depth * this.options.dataTreeChildIndent) + ")";
-      if (row.subRows.length) {
+      if (row.subRows.length && !this.options.dataTreeAlwaysOpen) {
         const toggle = document.createElement("button");
         toggle.type = "button";
         const open = row.getIsExpanded();
