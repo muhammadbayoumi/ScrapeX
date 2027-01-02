@@ -466,7 +466,8 @@ def _warn_if_kept_pages_are_stale(conn: sqlite3.Connection, job_id: int,
                level=LogLevel.WARNING, source_key=source_key)
 
 
-def site_stop_job(conn: sqlite3.Connection, source_key: str) -> str | None:
+def site_stop_job(conn: sqlite3.Connection, source_key: str,
+                  kept_pages: int | None = None) -> str | None:
     """The job a source would continue from, or None: THE ONE RULE (#1772, #1449).
 
     A source continues from its kept pages when its newest finished crawl job ended with
@@ -475,10 +476,13 @@ def site_stop_job(conn: sqlite3.Connection, source_key: str) -> str | None:
     Continue on exactly that job and no older one (stage 5, must fix D). Read from the
     newest finished crawl job naming the source, so a later clean run, cancel or failure
     answers None, and from the journal, so pages already ingested or cleared answer None.
+    `kept_pages` is that journal's count from a caller that has just read it.
     """
     from . import localinbox
 
-    if not localinbox.journal_state(localinbox.JOURNAL_DIR, source_key)["pages"]:
+    if kept_pages is None:
+        kept_pages = localinbox.journal_state(localinbox.JOURNAL_DIR, source_key)["pages"]
+    if not kept_pages:
         return None
     row = conn.execute(
         "SELECT job_ref, counters_json FROM crawl_job WHERE job_kind = 'crawl' "
