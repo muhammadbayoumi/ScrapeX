@@ -11,6 +11,7 @@ import sqlite3
 from contextlib import AbstractContextManager, nullcontext
 from typing import Protocol
 
+from .config import consent_gap
 from .fields import ORIGINAL_SCHEMA, apply_schema, ensure_fields
 from .payload import utc_now_iso
 from .reports import (
@@ -49,6 +50,32 @@ class UnexportableCell(TypeError):
     """
 
 
+class NotPublishable(ValueError):
+    """A source or dataset may not be published: its host has no PUBLISH consent."""
+
+
+def refuse_unpublished(conn: sqlite3.Connection, key: str) -> None:
+    """Refuse publishing `key` when its site's consent does not cover PUBLISH."""
+    rows = conn.execute(
+        "SELECT base_url FROM source_site WHERE source_key = ? "
+        "UNION "
+        "SELECT s.base_url FROM source_site s "
+        "JOIN dataset_definition d ON d.source_id = s.source_id "
+        "WHERE d.dataset_key = ?",
+        (key, key),
+    ).fetchall()
+    for row in rows:
+        base_url = row[0]
+        if not base_url:
+            continue
+        entry = consent_gap(base_url, "PUBLISH")
+        if entry is not None:
+            raise NotPublishable(
+                f"{key} is not published: no consent from {entry.host} "
+                f"covers it ({entry.record})."
+            )
+
+
 class SheetSink(Protocol):
     """A destination that holds a 'workbook' of per-source tabs."""
 
@@ -80,6 +107,7 @@ def publish_source(conn: sqlite3.Connection, source_key: str, sink: SheetSink,
     update behaviour keeps each export beside the last instead of replacing it
     (spec 19) — the sink itself needs no knowledge of that choice.
     """
+    refuse_unpublished(conn, source_key)
     tabs = workbook_tables(conn, source_key, schema=schema, tab=tab, register=True)
     handle = sink.ensure_workbook(folder, workbook)
     with _sink_batch(sink, handle):

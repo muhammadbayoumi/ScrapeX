@@ -308,17 +308,27 @@ def refused_host(url: str) -> RefusedHost | None:
     host = canonical_host(url)
     labels = host.split(".")
     for start in range(len(labels)):
-        name = ".".join(labels[start:])
-        entry = REFUSED_HOSTS.get(name)
+        entry = REFUSED_HOSTS.get(".".join(labels[start:]))
         if entry is not None:
             return entry
+    return consent_gap(url, "READ")
+
+
+def consent_gap(url: str, use: str) -> RefusedHost | None:
+    """The consent entry refusing `use` for this URL's host, or None."""
+    if use not in CONSENT_USES:
+        raise ValueError(f"unknown consent use {use!r}; expected one of {CONSENT_USES}")
+    host = canonical_host(url)
+    labels = host.split(".")
+    for start in range(len(labels)):
+        name = ".".join(labels[start:])
         record = CONSENT_HOSTS.get(name)
         if record is not None:
             try:
                 consent = recorded_consent(name)
             except ConsentUnreadable:
                 return RefusedHost(name, CONSENT_UNREADABLE, record)
-            if consent is None or "READ" not in consent.covers:
+            if consent is None or use not in consent.covers:
                 return RefusedHost(name, CONSENT_MISSING, record)
     return None
 
