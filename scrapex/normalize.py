@@ -49,6 +49,7 @@ def parse_money(raw: str | None) -> Decimal | None:
       '١٢٣٤٫٥٦'    -> 1234.56   (Arabic-Indic digits + Arabic decimal)
       '129.38 SAR' -> 129.38    (currency token stripped)
       '1,234'      -> 1234      (comma as thousands when no other separator)
+      '0,750'      -> 0.750     (comma decimal: no grouped number starts with 0)
       ''  / None   -> None
     Raises ValueError on text that contains no parseable number — silent
     None-on-garbage would hide connector defects (Q3/Q4).
@@ -73,9 +74,10 @@ def parse_money(raw: str | None) -> Decimal | None:
             text = text.replace(".", "").replace(",", ".")
     elif has_comma:
         # Comma only: decimal if exactly one comma with 1-2 trailing digits
-        # (e.g. '12,5'); otherwise thousands ('1,234' / '1,234,567').
+        # (e.g. '12,5'), or if only a 0 stands before it ('0,750'), because no
+        # grouped number starts with 0; otherwise thousands ('1,234' / '1,234,567').
         head, _, tail = text.rpartition(",")
-        if text.count(",") == 1 and 1 <= len(tail) <= 2:
+        if text.count(",") == 1 and (1 <= len(tail) <= 2 or head in ("0", "-0")):
             text = head + "." + tail
         else:
             text = text.replace(",", "")

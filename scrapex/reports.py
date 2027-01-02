@@ -1579,6 +1579,48 @@ def _group_sorted(labels: list[str], groups: dict[str, str]) -> list[str]:
                                      label))
 
 
+def _promoted_pairs(conn: sqlite3.Connection, source_key: str,
+                    ) -> tuple[dict[int, dict[str, str]], dict[str, str], dict[str, str]]:
+    """Return each product's promoted values, the labels and the detail groups by code.
+
+    A tick stores one code. Read its other language too when the site supplies it.
+    The table pairs languages by code because two codes can share a label
+    (#1831). The export still uses `_filter_values`.
+    """
+    promoted = fields.promoted_attributes(conn, source_key)
+    # The unmarked code is English, `_ar` is Arabic (0039) — the same rule the
+    # record panel reads codes by.
+    codes = promoted | {code + "_ar" for code in promoted if not code.endswith("_ar")}
+    codes |= {code[:-3] for code in promoted if code.endswith("_ar")}
+    if not codes:
+        return {}, {}, {}
+    marks = ", ".join("?" for _ in codes)
+    rows = conn.execute(
+        "SELECT spa.source_product_id, spa.attribute_code, "
+        "       COALESCE(NULLIF(spa.attribute_label,''), spa.attribute_code), "
+        "       COALESCE(spa.attribute_group, ''), spa.raw_value "
+        "FROM source_product_attribute spa "
+        "JOIN source_product sp ON sp.source_product_id = spa.source_product_id "
+        "JOIN source_site ss ON ss.source_id = sp.source_id "
+        f"WHERE ss.source_key = ? AND spa.attribute_code IN ({marks}) "
+        "ORDER BY spa.source_product_id",
+        (source_key, *codes)).fetchall()
+    values: dict[int, dict[str, str]] = {}
+    labels: dict[str, str] = {}
+    groups: dict[str, str] = {}
+    rank = {name: position for position, name in enumerate(DETAIL_GROUP_ORDER)}
+    for product_id, raw_code, label, group, value in rows:
+        code = str(raw_code)
+        if label:
+            labels.setdefault(code, str(label))
+        if label and value:
+            values.setdefault(product_id, {})[code] = str(value)
+        current = groups.get(code)
+        if current is None or rank.get(group, len(rank)) < rank.get(current, len(rank)):
+            groups[code] = str(group)
+    return values, labels, groups
+
+
 def _with_axis_columns(header: list[str], table: list[list],
                        parsed: list[dict], groups: dict[str, str] | None = None,
                        promoted: set[str] | None = None,
@@ -2509,17 +2551,31 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
     # shop publishes a facet list, which gave MADAR 23 columns no other table has, on as
     # few as one row in 4,740. They stay in the card's Specifications and in the export,
     # and Choose Columns promotes any of them back.
-    pivoted = _filter_values(conn, source_key, site_filters=False)
+    pivoted, pair_labels, pair_groups = _promoted_pairs(conn, source_key)
     extra: list[str] = []
     for row in shaped:
-        for label in pivoted.get(row.get("source_product_id") or -1, {}):
-            if label not in extra and label not in labels:
-                extra.append(label)
-    extra = _group_sorted(extra, _filter_groups(conn, source_key, site_filters=False))
+        for code in pivoted.get(row.get("source_product_id") or -1, {}):
+            if code not in extra:
+                extra.append(code)
+    rank = {name: position for position, name in enumerate(DETAIL_GROUP_ORDER)}
+    extra.sort(key=lambda code: (rank.get(pair_groups.get(code, ""), len(rank)),
+                                 pair_labels.get(code, code), code))
+    # Choose Columns matches the label a publish registers. Two codes can
+    # share that label, and it can also be one of our own keys.
+    taken = set(labels)
+    for row in shaped:
+        taken.update(row)
+    pair_keys: dict[str, str] = {}
+    for code in extra:
+        label = pair_labels[code]
+        key = f"{label} ({code})" if label in taken else label
+        pair_keys[code] = key
+        taken.add(key)
+
     for row in shaped:
         values = pivoted.get(row.pop("source_product_id", None) or -1, {})
-        for label in extra:
-            row[label] = values.get(label, "")
+        for code, key in pair_keys.items():
+            row[key] = values.get(code, "")
 
     # NOTHING is normalised on the way out. This payload carries what the site
     # published, padding included, because the record is the record.
@@ -2546,9 +2602,9 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                         conn, source_key,
                         [key for key, _ in BROWSE_COLUMNS
                          if key in present and key not in hidden])]
-                   # Named the way the SITE names them, like the export.
-                   + [{"key": label, "label": label} for label in extra
-                      if label not in hidden],
+                   # Hiding a registered label hides every column that carries it.
+                   + [{"key": key, "label": pair_labels[code]}
+                      for code, key in pair_keys.items() if pair_labels[code] not in hidden],
         "rows": shaped,
         "tax_states": tax_states,
         "total": total,
@@ -2576,10 +2632,11 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
         "population": total,
         "filtered_by": {"nodes": [], "mode": "any"},
         "tree": _tree_shape(shaped),
-        # The pairs actually on offer for THIS source: the grid's AR|EN
-        # toggle flips exactly these, so it never hardcodes a field list.
-        "bilingual": {ar: en for ar, en in BILINGUAL_COLUMNS.items()
-                      if ar in present and en in present},
+        # Match promoted pairs by code and give the AR|EN switch their column keys.
+        "bilingual": {**{ar: en for ar, en in BILINGUAL_COLUMNS.items()
+                         if ar in present and en in present},
+                      **{key: pair_keys[code[:-3]] for code, key in pair_keys.items()
+                         if code.endswith("_ar") and code[:-3] in pair_keys}},
         # Columns this source HAS but the owner moved out of the table. They
         # are not lost: the record panel lists them under Details, so hiding a
         # column is "move it to the details" and showing it is "move it back"
@@ -2592,12 +2649,10 @@ def table_payload(conn: sqlite3.Connection, source_key: str,
                              # never a real offer for it.
                              if key in present and key in hidden
                              and key != "product_link"],
-        # A DETAIL HE PROMOTED AND THEN HID is still a column of this table, so Choose
-        # Columns lists it under «In the details», where showing it brings it back. It is
-        # not in `moved_to_details`: the record already shows it as a detail in its own
-        # group, and a line on the card would print the one fact twice (#1828).
-        "hidden_promoted": [{"key": label, "label": label}
-                            for label in extra if label in hidden],
+        # Keep the same keys and labels so Choose Columns can bring them back.
+        # The card already shows each detail in its own group (#1828).
+        "hidden_promoted": [{"key": key, "label": pair_labels[code]}
+                            for code, key in pair_keys.items() if pair_labels[code] in hidden],
     }
 
 

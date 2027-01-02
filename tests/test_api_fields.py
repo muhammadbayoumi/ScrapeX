@@ -485,6 +485,12 @@ def test_a_promoted_detail_he_hides_is_named_for_choose_columns(client_with_deta
                 {column["key"] for column in answer["moved_to_details"]},
                 answer["hidden_promoted"])
 
+    def listed(columns, moved, hidden):
+        # Choose Columns keeps registered fields whose keys the table names.
+        keys = columns | moved | {column["key"] for column in hidden}
+        registered = client.get("/api/fields/ELSEWEDYSHOP").json()["fields"]
+        return {field["field_key"] for field in registered if field["field_key"] in keys}
+
     assert table()[2] == [], "nothing is promoted yet, so nothing promoted is hidden"
     client.post("/api/promotable/ELSEWEDYSHOP",
                 json={"attribute_code": "cable_gauge", "promote": True})
@@ -499,10 +505,12 @@ def test_a_promoted_detail_he_hides_is_named_for_choose_columns(client_with_deta
         conn.commit()
     finally:
         conn.close()
+    assert "Cable gauge" in listed(*table())
     # Then he unticks «Keep Cable gauge in the table» in Choose Columns.
     assert client.post("/api/fields/ELSEWEDYSHOP",
                        json={"field_key": "Cable gauge", "hidden": True}).status_code == 200
     columns, moved, hidden = table()
+    assert "Cable gauge" in listed(columns, moved, hidden)
     assert "Cable gauge" not in columns and "Cable gauge" not in moved
     assert hidden == [{"key": "Cable gauge", "label": "Cable gauge"}]
 
