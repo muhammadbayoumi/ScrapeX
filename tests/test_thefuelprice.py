@@ -578,6 +578,15 @@ def test_a_price_the_site_takes_back_ends_on_the_day_we_saw_it_gone(conn):
         ("2026-12-01", 8.49), ("2027-01-01", 8.12), ("2027-01-09", 8.49)]
 
 
+def test_a_date_given_later_for_the_price_returned_to_leaves_one_change(conn):
+    """January's price, which we had read after that date, is not confirmed any more."""
+    for day, readings in (("2027-02-06", (("2027-01-01", 8.12),)), ("2027-02-13", ()),
+                          ("2027-03-09", (("2027-01-01", 8.12), ("2027-02-01", 8.49)))):
+        store(conn, crawl(_palestine(*readings), today=day), day=day)
+    assert [(d, p) for d, p, _ in _sheet(conn)] == [
+        ("2026-12-01", 8.49), ("2027-01-01", 8.12), ("2027-02-01", 8.49)]
+
+
 def test_a_price_the_site_no_longer_confirms_does_not_come_back(conn, monkeypatch):
     """Our December reading, then January posted late by a page that confirms nothing."""
     store(conn, crawl(_palestine()))
