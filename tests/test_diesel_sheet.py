@@ -8,6 +8,7 @@ import pytest
 
 from scrapex import db as dbmod
 from scrapex import dieselsheet as ds
+from scrapex.config import MANIFEST_FILE, load_manifest
 
 
 @pytest.fixture()
@@ -205,9 +206,36 @@ def test_a_source_with_no_ruling_and_another_material_stay_out(conn):
     assert ds.sheet_rows(conn) == []
 
 
-def test_only_saudi_arabia_has_an_official_source_first():
-    """The owner's ruling of 2027-01-02: Aramco now, the other countries one by one (#2199)."""
-    assert ds.OFFICIAL_SOURCES == {"SA": "ARAMCO_FUEL_SA"}
+def test_only_the_countries_the_owner_ruled_have_a_source_of_their_own():
+    """The rulings of 2027-01-02: Aramco first, then the others one by one (#2199); Palestine
+    and Kuwait from thefuelprice.com, and Bahrain not (#2241)."""
+    assert ds.OFFICIAL_SOURCES == {"SA": "ARAMCO_FUEL_SA", "PS": "THEFUELPRICE",
+                                   "KW": "THEFUELPRICE"}
+    sources = {s.source_key: s for s in load_manifest(MANIFEST_FILE).sources}
+    for region, key in ds.OFFICIAL_SOURCES.items():
+        prices = next(e for e in sources[key].extract if e.kind == "commodity_price")
+        assert region in prices.regions
+
+
+def test_palestine_and_kuwait_come_from_the_site_and_bahrain_does_not(conn):
+    """The real figures of 2027-01-02, both sources holding Kuwait and Bahrain."""
+    site = (3, "THEFUELPRICE", "TheFuelPrice")
+    for region, currency, day, price in (("KW", "KWD", "2018-01-15", 0.12),
+                                         ("BH", "BHD", "2026-11-30", 0.25)):
+        _price(conn, _offer(conn, region, currency=currency), day, price, currency)
+    for region, currency, readings in (
+            ("PS", "ILS", (("2026-12-01", 8.49), ("2027-01-01", 8.12))),
+            ("KW", "KWD", (("2017-08-07", 0.105), ("2021-07-07", 0.115))),
+            ("BH", "BHD", (("2025-12-30", 0.2), ("2026-12-02", 0.245)))):
+        offer = _offer(conn, region, currency=currency, source=site)
+        for day, price in readings:
+            _price(conn, offer, day, price, currency, run=3)
+    assert [(r[0], r[1], r[2], r[4], r[5], r[10]) for r in ds.sheet_rows(conn)] == [
+        ("BHR", "Bahrain", "BHD", 0.25, "2026-11-30", "Global Petrol Prices"),
+        ("KWT", "Kuwait", "KWD", 0.105, "2017-08-07", "TheFuelPrice"),
+        ("KWT", "Kuwait", "KWD", 0.115, "2021-07-07", "TheFuelPrice"),
+        ("PSE", "Palestine, State of", "ILS", 8.49, "2026-12-01", "TheFuelPrice"),
+        ("PSE", "Palestine, State of", "ILS", 8.12, "2027-01-01", "TheFuelPrice")]
 
 
 def test_the_official_price_is_written_while_the_global_source_still_holds_the_old_one(conn):
@@ -249,6 +277,51 @@ def test_on_the_official_sources_first_date_its_price_wins(conn):
     _price(conn, _offer(conn, "SA", currency="SAR", source=ARAMCO), "2026-07-25", 1.79, "SAR",
            run=2)
     assert _saudi_rows(conn) == [("2026-07-25", 1.79, "", "Saudi Aramco")]
+
+
+def test_on_that_first_date_an_equal_global_price_is_still_named_by_the_official_source(conn):
+    """The price agrees, so only the source's name tells `<` from `<=` at the boundary."""
+    _price(conn, _offer(conn, "SA", currency="SAR"), "2026-07-25", 1.79, "SAR")
+    _price(conn, _offer(conn, "SA", currency="SAR", source=ARAMCO), "2026-07-25", 1.79, "SAR",
+           run=2)
+    assert _saudi_rows(conn) == [("2026-07-25", 1.79, "", "Saudi Aramco")]
+
+
+def test_what_we_read_counts_when_no_dated_price_says_it(conn):
+    """A source that dates one price and not the next: the undated rise, and the return, both stay."""
+    aramco = _offer(conn, "SA", currency="SAR", source=ARAMCO)
+    for day, price, provenance in (("2027-01-01", 2.21, "reported"),
+                                   ("2027-01-02", 2.21, "observed"),
+                                   ("2027-02-03", 2.5, "observed"),
+                                   ("2027-03-03", 2.21, "observed")):
+        _price(conn, aramco, day, price, "SAR", run=2, provenance=provenance,
+               read=f"{max(day, '2027-01-02')}T06:00:00Z")
+    assert _saudi_rows(conn) == [("2027-01-01", 2.21, "", "Saudi Aramco"),
+                                 ("2027-02-03", 2.5, 2.21, "Saudi Aramco"),
+                                 ("2027-03-03", 2.21, 2.5, "Saudi Aramco")]
+
+
+def test_a_price_dated_ahead_does_not_hide_the_day_we_read_it(conn):
+    """Only a price already in force can be repeated; February's is not in force in January."""
+    aramco = _offer(conn, "SA", currency="SAR", source=ARAMCO)
+    for day, price, provenance in (("2027-01-01", 2.21, "reported"),
+                                   ("2027-02-01", 2.5, "reported"),
+                                   ("2027-01-28", 2.5, "observed")):
+        _price(conn, aramco, day, price, "SAR", run=2, provenance=provenance,
+               read="2027-01-28T06:00:00Z")
+    assert _saudi_rows(conn) == [("2027-01-01", 2.21, "", "Saudi Aramco"),
+                                 ("2027-01-28", 2.5, 2.21, "Saudi Aramco")]
+
+
+def test_an_older_price_read_later_still_starts_the_countrys_own_series(conn):
+    """The own source takes over on its earliest date, not on the first date we read."""
+    _price(conn, _offer(conn, "SA", currency="SAR"), "2027-01-15", 1.9, "SAR")
+    aramco = _offer(conn, "SA", currency="SAR", source=ARAMCO)
+    for day, price, read in (("2027-02-01", 2.5, "2027-02-02T06:00:00Z"),
+                             ("2027-01-01", 2.21, "2027-02-09T06:00:00Z")):
+        _price(conn, aramco, day, price, "SAR", run=2, read=read)
+    assert _saudi_rows(conn) == [("2027-01-01", 2.21, "", "Saudi Aramco"),
+                                 ("2027-02-01", 2.5, 2.21, "Saudi Aramco")]
 
 
 def test_an_official_source_with_no_reading_leaves_the_global_series(conn):
@@ -426,3 +499,28 @@ def test_the_route_refuses_a_row_it_cannot_state(tmp_path):
     answer = _client(tmp_path, seed).get("/api/diesel/sheet")
     assert answer.status_code == 409
     assert "not per litre" in answer.json()["detail"]
+
+
+@pytest.mark.parametrize("key", [ds.SOURCE_KEY, *ds.OFFICIAL_SOURCES.values()])
+def test_a_source_the_sheet_finds_by_key_is_not_renamed(tmp_path, key):
+    """Under another name its countries would leave the sheet, or take the older price back."""
+    import shutil
+
+    from fastapi.testclient import TestClient
+
+    from scrapex.config import MANIFEST_FILE, load_manifest
+    from scrapex.webui.app import create_app
+
+    manifest = tmp_path / "sources.yaml"            # a rename writes this file
+    shutil.copy(MANIFEST_FILE, manifest)
+    c = dbmod.connect(str(tmp_path / "w.db"))
+    dbmod.migrate(c)
+    c.close()
+    client = TestClient(create_app(tmp_path / "w.db", manifest_path=manifest))
+    answer = client.post(f"/api/sources/{key}/rename", json={"source_key": "ANOTHER_NAME"})
+    assert answer.status_code == 409
+    assert key in answer.json()["detail"] and "diesel sheet" in answer.json()["detail"]
+    assert key in {s.source_key for s in load_manifest(manifest).sources}
+
+    other = client.post("/api/sources/MADAR/rename", json={"source_key": "ANOTHER_NAME"})
+    assert other.status_code == 200, other.text

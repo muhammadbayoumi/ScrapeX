@@ -9,7 +9,7 @@ per price change, under the column names the add-in's config already maps:
 
 The owner's answers on #2198 (2026-12-19): the lab makes its own sheet, every country the
 store holds is written and active, and `data_source` names the source. The global connector
-gives every country, except one whose official source is ruled first in `OFFICIAL_SOURCES`
+gives every country, except one whose own source is ruled first in `OFFICIAL_SOURCES`
 (#2199, one country at a time): from that source's first stored date its own readings are
 the country's series, and the global connector keeps the dates before it. Two sources are
 never averaged and never alternate: a source that lags the official one would otherwise
@@ -48,9 +48,12 @@ TAB = "T_DIESEL"
 
 #: The global connector: every country's source, unless OFFICIAL_SOURCES names a better one.
 SOURCE_KEY = "GPP_ENERGY"
-#: The countries whose official source comes first, by the owner's ruling on each (#2199:
-#: Saudi Arabia, 2027-01-02). A country joins this table on that ruling, never by itself.
-OFFICIAL_SOURCES = {"SA": "ARAMCO_FUEL_SA"}
+#: The countries whose own source comes first, by the owner's ruling on each. Saudi Arabia's
+#: is the seller itself (#2199). Palestine's and Kuwait's is an aggregator, not an official
+#: body (#2241): the global connector has no Palestine, and rounds Kuwait's 0.115 to 0.12.
+#: Bahrain stays with the global connector, which changed four times in the eleven months
+#: the other site stood still. A country joins on a ruling, never by itself.
+OFFICIAL_SOURCES = {"SA": "ARAMCO_FUEL_SA", "PS": "THEFUELPRICE", "KW": "THEFUELPRICE"}
 MATERIAL = "DIESEL"
 #: The stored unit this sheet accepts, and the word the add-in reads for it.
 UNITS = {"liter": "Litre"}
@@ -80,7 +83,11 @@ def _readings(conn: sqlite3.Connection, source_key: str) -> list[sqlite3.Row]:
         SELECT so.country_code_alpha2 AS region, po.business_date AS day, po.price,
                po.currency, po.observed_at, po.price_observation_id AS id,
                su.unit_code AS unit, ss.source_name, so.offer_id AS offer,
-               so.basis_quantity AS basis
+               so.basis_quantity AS basis, po.provenance,
+               -- When the site last said this is its price, while it still is.
+               (SELECT pp.last_confirmed_at FROM price_period pp
+                 WHERE pp.offer_id = po.offer_id AND pp.closed_at IS NULL
+                   AND pp.price_hash = po.price_hash) AS confirmed
           FROM price_observation po
           JOIN source_offer so ON so.offer_id = po.offer_id
           JOIN source_variant sv ON sv.source_variant_id = so.source_variant_id
@@ -95,13 +102,47 @@ def _readings(conn: sqlite3.Connection, source_key: str) -> list[sqlite3.Row]:
         """, (source_key, MATERIAL)).fetchall()
 
 
+def _without_repeats(readings: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    """One country's readings, less each `observed` one that only repeated, on the day it was
+    read, the price in force as we knew it by then.
+
+    Such a reading is not a change, and it can turn into a false one: the site posts a price
+    late, or corrects one, with a date before our reading, and the old price we had read
+    would stand after the new one as a move back (#2241). A reading no dated price says is
+    kept, so a source that dates nothing keeps every change.
+
+    Ingest does not store a dated claim our reading already says, so when the site goes back
+    to that price the reading is all that says so. It stays while the site confirms it, on
+    the day we first read it (#2252)."""
+    kept: list[sqlite3.Row] = []
+    today = None
+    # By when we read them; within one run the source's dated prices first.
+    for r in sorted(readings, key=lambda r: (r["observed_at"], r["provenance"] == "observed",
+                                             r["id"])):
+        if r["provenance"] == "observed":
+            force = max((k for k in kept if k["day"] <= r["day"]),
+                        key=lambda k: (k["day"], k["id"]), default=None)
+            if force is not None and (force["price"], force["currency"]) == (
+                    r["price"], r["currency"]):
+                today = r if r["confirmed"] else today
+                continue
+        kept.append(r)
+    if today is not None:
+        last = max(kept, key=lambda k: (k["day"], k["id"]))
+        if today["confirmed"] >= last["observed_at"] and (
+                today["price"], today["currency"]) != (last["price"], last["currency"]):
+            kept.append(today)
+    return sorted(kept, key=lambda r: (r["day"], r["id"]))
+
+
 def _ranked_readings(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """One series per country: the official source from its first date, the global before."""
+    """One series per country: the country's own source from its first date, the global before."""
     readings = _readings(conn, SOURCE_KEY)
     for region, source_key in OFFICIAL_SOURCES.items():
-        official = [r for r in _readings(conn, source_key) if r[0] == region]
+        official = _without_repeats([r for r in _readings(conn, source_key)
+                                     if r[0] == region])
         if official:
-            first = official[0][1]      # _readings orders a country's rows by date
+            first = official[0][1]      # _without_repeats returns them by date
             readings = [r for r in readings if r[0] != region or r[1] < first] + official
     return readings
 

@@ -29,7 +29,15 @@ from .config import SourceEntry
 from .normalize import brand_pair, joined_brand, parse_money, record_hash
 from .payload import FunnelPayload
 from .rowspec import PRODUCT_PRICES, RowView, spec_for
-from .vocab import Availability, ChangeType, CurationStatus, DetailGroup, ExtractKind, RunStatus
+from .vocab import (
+    Availability,
+    ChangeType,
+    CurationStatus,
+    DetailGroup,
+    ExtractKind,
+    RunMode,
+    RunStatus,
+)
 
 
 @dataclass
@@ -129,12 +137,18 @@ def canary_breach(entry: SourceEntry, rows: int, previous_rows: int | None = Non
     return None
 
 
-def previous_rows_seen(conn: sqlite3.Connection, source_key: str) -> int | None:
-    """rows_seen of the last run for this source that actually saw rows."""
+def previous_rows_seen(conn: sqlite3.Connection, source_key: str, *,
+                       history: bool = False) -> int | None:
+    """Return rows_seen from this source's latest nonempty run of the same kind, or None.
+    A history backfill can dwarf a normal update and trigger a false volume alarm (#2047).
+    """
     row = conn.execute(
         "SELECT r.rows_seen FROM crawl_run r JOIN source_site s ON s.source_id = r.source_id "
-        "WHERE s.source_key = ? AND r.rows_seen > 0 ORDER BY r.run_id DESC LIMIT 1",
-        (source_key,),
+        "LEFT JOIN crawl_job j ON j.job_id = r.job_id "
+        "WHERE s.source_key = ? AND r.rows_seen > 0 "
+        "AND COALESCE(j.run_mode = ?, 0) = ? "
+        "ORDER BY r.run_id DESC LIMIT 1",
+        (source_key, RunMode.HISTORY_BACKFILL.value, history),
     ).fetchone()
     return int(row[0]) if row is not None else None
 
@@ -537,15 +551,32 @@ def _get_unit_id(conn: sqlite3.Connection, unit_code: str) -> int | None:
     """Resolve-or-create. Units arrive from sites, so they cannot all be seeded."""
     if not unit_code:
         return None
-    found = _find_id(conn, "SELECT selling_unit_id FROM selling_unit WHERE unit_code = ?",
-                     (unit_code,))
-    if found is not None:
-        return found
     # Named as it is born. The vocabulary is not seeded — a row here means
     # something is actually priced in that unit — but a row with no words is a
     # code on the owner's screen the moment the AR/EN switch is thrown.
     from .units import UNIT_NAMES
     english, arabic = UNIT_NAMES.get(unit_code, ("", ""))
+    found = conn.execute(
+        "SELECT selling_unit_id, name, name_ar FROM selling_unit "
+        "WHERE unit_code = ?", (unit_code,)).fetchone()
+    if found is not None:
+        unit_id, name, name_ar = found
+        # A row born before its word (#1830): the name is written once, at
+        # insert, so `box` and `roll` — inserted before UNIT_NAMES held their
+        # words — carry empty strings on his warehouse. Fill an empty name the
+        # vocabulary now holds; a name that is not empty stays, per column:
+        # it is data, and overwriting it would be a second opinion of a fact.
+        # No trigger guards selling_unit (confirmed in db/engine/schema.sql).
+        fills = {}
+        if not (name or "") and english:
+            fills["name"] = english
+        if not (name_ar or "") and arabic:
+            fills["name_ar"] = arabic
+        if fills:
+            sets = ", ".join(f"{column} = ?" for column in fills)  # fixed names
+            conn.execute(f"UPDATE selling_unit SET {sets} WHERE selling_unit_id = ?",
+                         (*fills.values(), unit_id))
+        return unit_id
     return _insert(conn, "selling_unit",
                    {"unit_code": unit_code, "name": english, "name_ar": arabic})
 

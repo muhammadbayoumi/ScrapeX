@@ -57,6 +57,9 @@ def test_ascii_passes_through():
         ("12,50", Decimal("12.50")),           # 2 trailing -> decimal, the boundary
         ("1,50", Decimal("1.50")),             # 2 trailing, one digit before it
         ("0,75", Decimal("0.75")),             # 2 trailing, leading zero
+        ("0,750", Decimal("0.750")),           # 3 trailing after a lone 0 -> decimal
+        ("-0,750", Decimal("-0.750")),
+        ("10,750", Decimal("10750")),          # a 0 that is not alone -> thousands
         ("1,2345", Decimal("12345")),          # 4 trailing -> thousands, the far side
         ("1,234,567", Decimal("1234567")),     # multi comma -> thousands
         ("820", Decimal("820")),

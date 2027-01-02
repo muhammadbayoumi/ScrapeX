@@ -5,11 +5,13 @@
 Since 2026-08-10 robots.txt is decided per source, in three steps:
 
 1. **Look.** `GET /api/sources/{key}/robots` reads the site's file and says what
-   it contains for THIS crawler at THIS base url — whether it names us by name,
-   what delay it asks for, which lines touch this source, and the one fact that
-   decides the answer: `would_block_everything`. On a site that disallows the
-   pages a source is for, choosing *obey* does not make the crawl polite, it
-   makes it EMPTY — and an empty crawl reports success.
+   it contains for THIS crawler at the urls the crawl asks for on this host —
+   whether it names us by name, what delay it asks for, which lines touch this
+   source, and the one fact that decides the answer: `would_block_everything`.
+   A url on another host answers to that host's own file, which the crawl reads
+   on first contact. On a site that disallows the pages a source is for,
+   choosing *obey* does not make the crawl polite, it makes it EMPTY — and an
+   empty crawl reports success.
 2. **Choose.** `SourceEntry.robots` is `default`, `obey` or `custom`.
    `custom` carries `{enforce_disallow, crawl_delay_s}` and nothing else,
    because those are the only two powers robots.txt has over a crawler.
