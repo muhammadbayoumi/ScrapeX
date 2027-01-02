@@ -61,15 +61,21 @@ export async function lookUpRow(token, {fileId, link, fetchImpl = fetch}) {
 
 const utcMinute = (date) => date.toISOString().slice(0, 16).replace("T", " ");
 
+/** Now, or a minute past a tag of ours that now has not passed. Excel compares tags for
+ * equality only, so one that went back could be the one it has already loaded. */
+function nextTag(held, now) {
+  const last = /^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(held)
+    ? Date.parse(held.replace(" ", "T") + "Z") : NaN;
+  return utcMinute(new Date(last + 60_000 > now ? last + 60_000 : now));
+}
+
 export async function tellAddIn(token, {
   fileId, link, now = () => new Date().toISOString(), fetchImpl = fetch,
 }) {
   const before = await lookUpRow(token, {fileId, link, fetchImpl});
   if (before.result !== "found") return before;
 
-  const at = new Date(now());
-  let tag = utcMinute(at);
-  if (tag === before.tag) tag = utcMinute(new Date(at.getTime() + 60_000));
+  const tag = nextTag(before.tag, Date.parse(now()));
   await putCell(token, fileId, {
     tab: CONFIG_TAB, cell: `${before.column}${before.row}`, value: tag, fetchImpl,
   });

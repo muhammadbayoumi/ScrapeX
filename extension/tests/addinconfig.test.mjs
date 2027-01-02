@@ -112,6 +112,30 @@ test("tellAddIn advances a repeated UTC minute, including across New Year", asyn
   }
 });
 
+test("no tell writes a tag at or before the one the cell holds", async () => {
+  for (const [held, next] of [
+    ["2027-01-02 14:04", tag], ["2027-01-02 14:06", "2027-01-02 14:07"],
+    ["2027-01-02 17:05", "2027-01-02 17:06"],
+    // Not ours, or no real instant: replaced by now.
+    ["", tag], ["v9", tag], ["2027-01-02", tag], ["2027-01-02 17:05:00", tag],
+    ["on 2027-01-02 17:05", tag], ["2099-13-40 25:61", tag],
+  ]) {
+    const fetchImpl = google([["", link, held]], Response.json({}), [["", link, next]]);
+    assert.deepEqual(await config.tellAddIn("tok", {...options, fetchImpl}),
+                     {result: "told", tag: next, row: 2}, held);
+  }
+});
+
+test("three tells in one minute write three tags, each later than the last", async () => {
+  let held = "old";
+  for (const next of [tag, "2027-01-02 14:06", "2027-01-02 14:07"]) {
+    const fetchImpl = google([["", link, held]], Response.json({}), [["", link, next]]);
+    await config.tellAddIn("tok", {...options, fetchImpl});
+    held = fetchImpl.calls[1].body.values[0][0];
+    assert.equal(held, next);
+  }
+});
+
 test("tellAddIn sends no PUT for a missing, ambiguous or switched-off row", async () => {
   for (const [result, rows] of [
     ["no-row", [["", other]]], ["two-rows", [["", link], ["FALSE", link]]],
