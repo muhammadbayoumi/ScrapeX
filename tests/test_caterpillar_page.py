@@ -284,6 +284,12 @@ def test_fits_returns_empty_tuple_when_container_missing_or_without_articles():
     assert read_product_page(
         _page_html(compat_html='<div class="productPdpCompatible"><p>None</p></div>')
     ).fits == ()
+    # The block's own anchor and title are there on every page, groups or not
+    only_title = (
+        '<div class="productPdpCompatible"><a id="compatible-anchor"></a>'
+        '<h3>Made to work together</h3></div>'
+    )
+    assert read_product_page(_page_html(compat_html=only_title)).fits == ()
 
 
 # ---- PageChanged refusals ------------------------------------------------------------
@@ -404,6 +410,29 @@ def test_page_changed_on_bad_specifications():
         ]),
         "Power",
     )
+
+
+@pytest.mark.parametrize("us, metric", [(" ", "67 kW"), ("90 hp", "")])
+def test_page_changed_on_an_empty_value(us, metric):
+    tab = _spec_section("Engine", [("Power", us, metric)])
+    _assert_page_changed(_page_html(spec_tabs=[tab]), "empty value")
+
+
+def test_fits_never_vanish_without_a_word():
+    def block(group: str, number: int) -> tuple:
+        path = f"/en_ZA/products/new/attachments/{number}.html"
+        return group, [("Standard", [(f"Item {number}", None, path)])]
+
+    whole = _compat_html([block("Buckets", 10001), block("Hammers", 10002)])
+    assert len(read_product_page(_page_html(compat_html=whole)).fits) == 2
+    for old, new, count, part in (
+        ("accordion__item", "renamed", -1, "2 compatible links on the page, 0"),
+        ("accordion__item", "renamed", 1, "2 compatible links on the page, 1"),
+        ("compatible-product-list-accordion", "renamed", -1, "no subgroup"),
+        ("compatible-product-list-accordion", "renamed", 1, "no subgroup"),
+        ("<a ", "<span ", -1, "no link"),
+    ):
+        _assert_page_changed(_page_html(compat_html=whole.replace(old, new, count)), part)
 
 
 def test_page_changed_on_bad_fits():

@@ -155,12 +155,11 @@ def _read_specs(soup: BeautifulSoup) -> tuple[SpecLine, ...]:
                 f"specification row {label!r} in section {section!r} "
                 f"has {len(metric_nodes)} unit-metric elements"
             )
-        specs.append(SpecLine(
-            section=section,
-            label=label,
-            us=_clean(us_nodes[0].get_text()),
-            metric=_clean(metric_nodes[0].get_text()),
-        ))
+        us = _clean(us_nodes[0].get_text())
+        metric = _clean(metric_nodes[0].get_text())
+        if not us or not metric:
+            raise _changed(f"specification row {label!r} in section {section!r} has an empty value")
+        specs.append(SpecLine(section=section, label=label, us=us, metric=metric))
 
     if not specs:
         raise _changed("no specification rows (tr) inside download--specifications")
@@ -172,19 +171,23 @@ def _read_fits(soup: BeautifulSoup) -> tuple[Fit, ...]:
     if compat is None:
         return ()
     articles = compat.find_all("article", class_="accordion__item")
-    if not articles:
-        return ()
 
     fits: list[Fit] = []
     for article in articles:
         h2 = article.find("h2")
         if h2 is None or not (group := _clean(h2.get_text())):
             raise _changed("compatible group article missing h2")
-        for subgroup_el in article.find_all(class_="compatible-product-list-accordion"):
+        subgroup_els = article.find_all(class_="compatible-product-list-accordion")
+        if not subgroup_els:
+            raise _changed(f"compatible group {group!r} has no subgroup")
+        for subgroup_el in subgroup_els:
             h3 = subgroup_el.find("h3")
             if h3 is None or not (subgroup := _clean(h3.get_text())):
                 raise _changed(f"compatible subgroup in group {group!r} missing h3")
-            for link in subgroup_el.find_all("a"):
+            links = subgroup_el.find_all("a")
+            if not links:
+                raise _changed(f"compatible subgroup {subgroup!r} in group {group!r} has no link")
+            for link in links:
                 name = _clean(link.get_text())
                 if not name:
                     raise _changed(f"compatible link in subgroup {subgroup!r} has empty text")
@@ -204,6 +207,11 @@ def _read_fits(soup: BeautifulSoup) -> tuple[Fit, ...]:
                     variant=variant,
                     path=href,
                 ))
+    # A renamed group would otherwise read as "nothing fits". The block's own anchor and
+    # title sit outside the groups on every page, so only a link with an address counts.
+    linked = len(compat.find_all("a", href=True))
+    if linked != len(fits):
+        raise _changed(f"{linked} compatible links on the page, {len(fits)} inside known groups")
     return tuple(fits)
 
 
