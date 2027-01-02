@@ -32,9 +32,21 @@ import {
 } from "./drive.js";
 import { readPanelPack, datasetSummaries } from "./bundleview.js";
 import {
-  ensureFolder, ensureSpreadsheet, openChosen, writeTab,
+  ensureFolder, ensureSpreadsheet, fileState, openChosen, restoreFile, writeTab,
   DEFAULT_WORKBOOK, SHEET_FOLDER,
 } from "./sheets.js";
+import {
+  CHECK_KEY, LINK_KEY, NOT_CHECKED, NO_LINK, PUBLISH_STEPS, RECREATED_LINK, SAVED_HINT, STORE_KEY, addInLink,
+  armAlarm, checkSavedLink, isLocked, linkNeedsAttention, linkText, outcomeOf, readEnginePage,
+  readStored, refusalText, saveLink, sheetNote, sheetStatus, updateSheet, withLink,
+  writeCheck, writeLink, writeStored,
+} from "./ratesheet.js";
+import {
+  DS_ALARM, DS_PERIOD_MINUTES, DS_AUTO_KEY, DS_CHECK_KEY, DS_ENGINE_KEY, DS_LINK_KEY, DS_MESSAGE, DS_PUBLISH_STEPS,
+  DS_RECREATED, DS_SAVED_HINT, DS_STORE_KEY, dieselLinkNeedsAttention, dieselLinkText,
+  dieselRefusalText, dieselStatus, readDieselStored, saveDieselLink, writeDieselAuto,
+  writeDieselLink,
+} from "./dieselsheet.js";
 // `deadlineForLocalRequest` and `fetchWithDeadline` left with the request path
 // they belonged to; backend.js is their only caller now.
 import { afterIdle, afterNextPaint, isTimeoutError, markStartup, STARTUP_DEADLINES }
@@ -406,7 +418,11 @@ function showView(name, animate = true) {
   if (name === "schedules") schedulesPage.loading = loadSchedulesPage({ sourcesToo: true });
   if (name === "data") loadDatasets();
   if (name === "sources") loadSources();
-  if (name === "finance") loadGoogleFinance();
+  if (name === "console") loadDieselSheet();
+  if (name === "finance") {
+    loadGoogleFinance();
+    loadExchangeRateSheet();
+  }
   if (name === "settings") {
     ensureTimeZoneControl();
     loadStorage();
@@ -1517,6 +1533,538 @@ async function refreshGoogleFinance() {
     button.disabled = false;
     label.textContent = oldLabel;
   }
+}
+
+// ---- the exchange-rate sheet (#2185, design #2186) ---------------------------
+//
+// The card's words and their order are ratesheet.js's (sheetStatus, sheetNote), shared
+// with the hourly check the service worker runs; this draws them and runs the presses.
+// What is kept between visits is in chrome.storage.local, never in this page.
+//
+// The add-in's link (#2196): `draft` is what the owner typed and has not saved (null when
+// the field shows the saved link), `linkSeq` numbers each Save so an answer that arrives
+// after a newer edit is dropped, `refusal` is the last Save's refusal, and `copied` is
+// the Copy button's own word for a moment ("copied" or "failed").
+
+const fxSheet = {stored: {}, peek: null, readError: null, file: null, busy: "",
+                 copyTimer: null, draft: null, linkSeq: 0, checking: false, refusal: null,
+                 copied: ""};
+
+function fxSheetClock(iso) {
+  const time = window.ScrapeXTime;
+  return time && time.isInstant(iso) ? time.format(iso, "time") : String(iso || "");
+}
+
+/** A time with its day, "17 Dec, 09:02": every dated line of the card says it this way. */
+function fxSheetWhen(iso) {
+  const time = window.ScrapeXTime;
+  return time && time.isInstant(iso) ? time.format(iso, "short") : String(iso || "");
+}
+
+function fxSheetWritten(stored) {
+  if (isLocked(stored) && !stored.writtenAt) return "—";
+  if (!stored.writtenAt) return "Not yet";
+  return fxSheetWhen(stored.writtenAt);
+}
+
+function fxSheetRows(n, word = "row") {
+  return `${Number(n || 0).toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+}
+
+function fxSheetAccount() {
+  return (state.account && state.account.email) || "";
+}
+
+function setFxSheetBusyLabel(id, busy, words) {
+  const button = $(id);
+  const label = button.querySelector("span") || button;
+  if (!button.dataset.idle) button.dataset.idle = label.textContent;
+  // aria-disabled, not disabled: the button keeps its focus while it works, and a second
+  // press is refused by the handler rather than by taking the control away (#2186).
+  if (busy) button.setAttribute("aria-disabled", "true");
+  else button.removeAttribute("aria-disabled");
+  label.textContent = busy ? words : button.dataset.idle;
+}
+
+function renderExchangeRateSheet() {
+  const stored = fxSheet.stored || {};
+  const account = fxSheetAccount();
+  const peek = fxSheet.peek;
+  const file = fxSheet.file;
+  const trashed = Boolean(stored.id && file && file.trashed);
+  const missing = Boolean(stored.id && file && file.missing);
+  let status;
+  if (fxSheet.busy === "restoring") {
+    status = {tone: "loading", title: "Restoring the sheet", detail: "In your Google Drive"};
+  } else if (state.engineUp && fxSheet.readError && !isLocked(stored)) {
+    status = {tone: "error", title: "The engine could not list the rates",
+              detail: fxSheet.readError};
+  } else {
+    status = sheetStatus({
+      engineUp: state.engineUp, account, stored, file,
+      summary: peek && peek.summary, pending: peek ? peek.pending : 0,
+      clock: fxSheetClock, when: fxSheetWhen,
+    });
+  }
+  const surface = $("fx-sheet-state");
+  surface.dataset.tone = status.tone;
+  $("fx-sheet-state-title").textContent = status.title;
+  $("fx-sheet-state-detail").textContent = status.detail;
+
+  const summary = (peek && peek.summary) || null;
+  $("fx-sheet-facts").classList.toggle("hidden", trashed);
+  $("fx-sheet-history").textContent = fxSheetRows(summary ? summary.keys : 0);
+  $("fx-sheet-latest").textContent = summary
+    ? `${fxSheetRows(peek.latest.length)} · ${fxSheetRows(summary.banks, "bank")}`
+    : fxSheetRows(0);
+  $("fx-sheet-written").textContent = fxSheetWritten(stored);
+
+  const locked = isLocked(stored) || Boolean(fxSheet.busy);
+  const otherAccount = Boolean(stored.id && stored.account && account
+                               && stored.account !== account);
+  const ready = state.engineUp && Boolean(account);
+  const showCreate = !stored.id || missing;
+  $("fx-sheet-create").classList.toggle("hidden", !showCreate);
+  $("fx-sheet-create").disabled = !ready || !summary || !summary.keys;
+  setFxSheetBusyLabel("fx-sheet-create",
+                      showCreate && locked && fxSheet.busy !== "restoring", "Creating…");
+  $("fx-sheet-restore").classList.toggle("hidden", !trashed);
+  $("fx-sheet-restore").disabled = !ready;
+  setFxSheetBusyLabel("fx-sheet-restore", fxSheet.busy === "restoring", "Restoring…");
+  const showUpdate = Boolean(stored.id) && !trashed && !missing;
+  $("fx-sheet-update").classList.toggle("hidden", !showUpdate);
+  $("fx-sheet-update").disabled = !ready || otherAccount;
+  setFxSheetBusyLabel("fx-sheet-update", showUpdate && locked, "Updating…");
+
+  const open = $("fx-sheet-open");
+  open.classList.toggle("hidden", !stored.id || trashed || missing || !stored.url);
+  if (stored.url) open.href = stored.url;
+  $("fx-sheet-link").classList.toggle("hidden", !stored.id || trashed || missing);
+  renderExchangeRateSheetLink(stored);
+
+  const note = trashed || missing ? "" : sheetNote({account, stored});
+  $("fx-sheet-publish-step").classList.toggle("hidden", !note);
+  $("fx-sheet-publish-text").textContent = note;
+
+  $("fx-sheet-auto").closest(".fx-sheet-auto-row")
+    .classList.toggle("hidden", !stored.id || trashed);
+  $("fx-sheet-auto").checked = Boolean(stored.auto);
+}
+
+/** The link field: one button that is Save until the link is kept, then Copy (#2196). */
+function fxSheetLinkMode(stored) {
+  if (fxSheet.checking) return "checking";
+  const saved = addInLink(stored);
+  if (fxSheet.draft !== null && fxSheet.draft.trim() !== saved) return "save";
+  return saved ? "copy" : "save";
+}
+
+function renderExchangeRateSheetLink(stored) {
+  const saved = addInLink(stored);
+  const mode = fxSheetLinkMode(stored);
+  const input = $("fx-sheet-tsv");
+  // What he typed survives every redraw, the storage listener's included.
+  const shown = fxSheet.draft !== null ? fxSheet.draft : saved;
+  if (input.value !== shown) input.value = shown;
+
+  const button = $("fx-sheet-copy");
+  const words = mode === "checking" ? "Checking…"
+    : mode === "save" ? "Save"
+    : fxSheet.copied === "copied" ? "Copied"
+    : fxSheet.copied === "failed" ? "Press Ctrl+C" : "Copy";
+  button.querySelector("span").textContent = words;
+  button.querySelector("use").setAttribute("href", mode === "checking" ? "#material-sync"
+    : mode === "save" ? "#material-check" : "#material-content-copy");
+  button.dataset.mode = mode;
+  // aria-disabled while checking: the button keeps its focus, and the handler refuses a
+  // second press (#2186's rule for the card's buttons).
+  if (mode === "checking") button.setAttribute("aria-disabled", "true");
+  else button.removeAttribute("aria-disabled");
+  button.disabled = mode === "save" && !input.value.trim();
+
+  const editing = mode !== "copy";
+  $("fx-sheet-link-hint").textContent = editing ? PUBLISH_STEPS : SAVED_HINT;
+
+  let text;
+  let problem = false;
+  if (mode === "checking") {
+    text = "Checking the link…";
+  } else if (fxSheet.refusal) {
+    text = refusalText(fxSheet.refusal);
+    problem = true;
+  } else if (saved && mode === "save" && input.value.trim()) {
+    text = NOT_CHECKED;
+  } else if (saved) {
+    text = linkText(stored, {when: fxSheetWhen});
+    problem = linkNeedsAttention(stored);
+  } else {
+    text = stored.recreated ? RECREATED_LINK : NO_LINK;
+  }
+  const result = $("fx-sheet-copy-result");
+  if (result.textContent !== text) result.textContent = text;
+  result.classList.toggle("err", problem);
+  // Invalid input is only a link he pasted and Save refused; a kept link that fails a
+  // later check is not his input's fault, so it is described, not marked invalid.
+  if (fxSheet.refusal) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+}
+
+async function saveExchangeRateSheetLink() {
+  if (fxSheet.checking) return;
+  const seq = ++fxSheet.linkSeq;
+  const text = $("fx-sheet-tsv").value;
+  fxSheet.checking = true;
+  fxSheet.refusal = null;
+  renderExchangeRateSheet();
+  try {
+    const stored = await readStored();
+    // A sheet written before #2196 has no header on record yet; the engine's answer has it.
+    const header = stored.header || (fxSheet.peek && fxSheet.peek.header) || null;
+    const answer = await saveLink(text, header ? {...stored, header} : stored);
+    // He edited the field while Google answered: this answer is for text that is gone.
+    if (seq !== fxSheet.linkSeq) return;
+    if (answer.record) {
+      // The link alone: a write run may be saving the sheet's record meanwhile (#2196).
+      await writeLink(answer.record.link);
+      fxSheet.stored = {...fxSheet.stored, link: answer.record.link};
+      fxSheet.draft = null;
+    } else {
+      fxSheet.refusal = answer.refused;
+    }
+  } catch (err) {
+    // A store that refused the write, or any other surprise: said under the field, and
+    // the button is free again.
+    if (seq === fxSheet.linkSeq) {
+      fxSheet.refusal = {result: "failed", message: String((err && err.message) || err)};
+    }
+  } finally {
+    if (seq === fxSheet.linkSeq) {
+      fxSheet.checking = false;
+      renderExchangeRateSheet();
+    }
+  }
+}
+
+function editExchangeRateSheetLink(event) {
+  fxSheet.draft = event.target.value;
+  fxSheet.refusal = null;
+  fxSheet.copied = "";
+  // A Save still in flight answers for the old text: drop it, and let him save again.
+  if (fxSheet.checking) {
+    fxSheet.linkSeq += 1;
+    fxSheet.checking = false;
+  }
+  renderExchangeRateSheet();
+}
+
+function pressExchangeRateSheetLink() {
+  const mode = $("fx-sheet-copy").dataset.mode;
+  if (mode === "save") return saveExchangeRateSheetLink();
+  if (mode === "copy") return copyExchangeRateSheetLink();
+  return undefined;
+}
+
+async function loadExchangeRateSheet({askGoogle = true} = {}) {
+  fxSheet.stored = await readStored();
+  fxSheet.readError = null;
+  if (state.engineUp) {
+    try {
+      fxSheet.peek = await readEnginePage(fxSheet.stored.lastId || 0,
+                                          {base: await backendBase(), peek: true});
+    } catch (err) {
+      fxSheet.peek = null;
+      fxSheet.readError = err.message;
+    }
+  }
+  if (askGoogle && fxSheet.stored.id && state.token && !isLocked(fxSheet.stored)
+      && fxSheet.stored.account === fxSheetAccount()) {
+    try {
+      fxSheet.file = await fileState(state.token, fxSheet.stored.id);
+    } catch (err) {
+      // Only Google's 404 says the file is gone; any other refusal is the last outcome's
+      // business, and the card keeps what it knew.
+      if (err.kind === "missing") fxSheet.file = {missing: true};
+    }
+  }
+  renderExchangeRateSheet();
+}
+
+async function runExchangeRateSheet({recreate = false} = {}) {
+  if (fxSheet.busy || isLocked(await readStored())) return;
+  fxSheet.busy = "writing";
+  renderExchangeRateSheet();
+  const account = fxSheetAccount();
+  const startedAt = new Date().toISOString();
+  try {
+    const base = await backendBase();
+    const {record} = await updateSheet(state.token, {
+      stored: await readStored(), account, recreate, startedAt,
+      readPage: (afterId) => readEnginePage(afterId, {base}),
+      save: async (record) => {
+        await writeStored(record);
+        // The record the run began from carries its link as it was then; the link saved
+        // since is the card's, and a recreated sheet (a new id) drops it (#2196).
+        fxSheet.stored = withLink(record, fxSheet.stored.link);
+        renderExchangeRateSheet();
+      },
+    });
+    await writeStored({...record, outcome: {at: new Date().toISOString(), ok: true,
+                                            automatic: false}});
+    fxSheet.file = {trashed: false};
+  } catch (err) {
+    const latest = await readStored();
+    delete latest.running;
+    if (err.kind === "trashed") fxSheet.file = {trashed: true};
+    else if (err.kind === "missing") fxSheet.file = {missing: true};
+    const gone = err.kind === "trashed" || err.kind === "missing";
+    await writeStored(gone ? latest : {...latest, outcome: outcomeOf(err)});
+  }
+  // Update now checks the saved link too, whatever the write did (#2196).
+  try {
+    const checked = await checkSavedLink(await readStored(), {runStartedAt: startedAt});
+    if (checked.link) await writeCheck(checked.link);
+  } finally {
+    fxSheet.busy = "";
+    await loadExchangeRateSheet({askGoogle: false});
+  }
+}
+
+async function restoreExchangeRateSheet() {
+  if (fxSheet.busy) return;
+  fxSheet.busy = "restoring";
+  renderExchangeRateSheet();
+  try {
+    await restoreFile(state.token, fxSheet.stored.id);
+    fxSheet.file = {trashed: false};
+  } catch (err) {
+    const latest = await readStored();
+    await writeStored({...latest, outcome: outcomeOf(err)});
+  } finally {
+    fxSheet.busy = "";
+  }
+  if (fxSheet.file && !fxSheet.file.trashed) await runExchangeRateSheet();
+  else await loadExchangeRateSheet({askGoogle: false});
+}
+
+/**
+ * Copy says how it went on its own button, never in the result line, which keeps the
+ * link's last check (#2196). A refused clipboard leaves the link selected for Ctrl+C.
+ */
+async function copyExchangeRateSheetLink() {
+  const input = $("fx-sheet-tsv");
+  clearTimeout(fxSheet.copyTimer);
+  try {
+    await navigator.clipboard.writeText(input.value);
+    fxSheet.copied = "copied";
+  } catch (_) {
+    fxSheet.copied = "failed";
+    input.focus();
+    input.select();
+  }
+  renderExchangeRateSheet();
+  fxSheet.copyTimer = setTimeout(() => {
+    fxSheet.copied = "";
+    renderExchangeRateSheet();
+  }, 3000);
+}
+
+async function switchExchangeRateSheet() {
+  const on = $("fx-sheet-auto").checked;
+  const stored = await readStored();
+  try {
+    await armAlarm(on);
+    await writeStored({...stored, auto: on});
+    fxSheet.stored = {...stored, auto: on};
+  } catch (err) {
+    $("fx-sheet-auto").checked = Boolean(stored.auto);
+    out("finance-msg", "the hourly check could not be " + (on ? "armed" : "stopped") +
+        ": " + esc(err.message), "err");
+  }
+  renderExchangeRateSheet();
+}
+
+// ---- the diesel sheet (#2198, design #2204) -----------------------------------
+//
+// In the Console, which never calls the engine (console.js:4): this card reads
+// chrome.storage only and asks the service worker (dieselalarm.js) by message, and the
+// worker reads the engine and writes Google. The words and their order are
+// dieselsheet.js's. `waiting` is a press the worker has not answered yet; `draft`,
+// `linkSeq`, `checking` and `refusal` are the link field's, as the exchange-rate card's.
+
+const dsSheet = {stored: {}, waiting: "", error: "", draft: null, linkSeq: 0, checking: false,
+                 refusal: null};
+
+function renderDieselSheet() {
+  const stored = dsSheet.stored || {};
+  const account = fxSheetAccount();
+  const trashed = Boolean(stored.id && stored.file && stored.file.trashed);
+  const missing = Boolean(stored.id && stored.file && stored.file.missing);
+  const otherAccount = Boolean(stored.id && stored.account && account
+                               && stored.account !== account);
+  const status = dsSheet.error && !isLocked(stored)
+    ? {tone: "error", title: dsSheet.error, detail: "Press Update now"}
+    : dieselStatus({account, stored, waiting: Boolean(dsSheet.waiting),
+                    clock: fxSheetClock, when: fxSheetWhen});
+  $("ds-sheet-state").dataset.tone = status.tone;
+  $("ds-sheet-state-title").textContent = status.title;
+  $("ds-sheet-state-detail").textContent = status.detail;
+
+  // The facts state the sheet as written; before the first write ends, what it will hold.
+  const engine = stored.engine || {};
+  const summary = engine.summary || {};
+  const shown = Boolean(stored.id) && !trashed && !missing && !otherAccount;
+  $("ds-sheet-facts").classList.toggle("hidden", !shown);
+  $("ds-sheet-countries").textContent =
+    Number(stored.writtenAt ? stored.countries : summary.countries || 0).toLocaleString("en-US");
+  $("ds-sheet-rows").textContent =
+    Number(stored.writtenAt ? stored.rows : summary.rows || 0).toLocaleString("en-US");
+  $("ds-sheet-written").textContent = stored.writtenAt ? fxSheetWhen(stored.writtenAt) : "Not yet";
+
+  const locked = isLocked(stored) || Boolean(dsSheet.waiting);
+  const ready = Boolean(engine.up) && Boolean(account);
+  const showCreate = !stored.id || missing;
+  $("ds-sheet-create").classList.toggle("hidden", !showCreate);
+  $("ds-sheet-create").disabled = !ready || !summary.rows;
+  setFxSheetBusyLabel("ds-sheet-create", showCreate && locked && dsSheet.waiting !== "restore",
+                      "Creating…");
+  $("ds-sheet-restore").classList.toggle("hidden", !trashed);
+  $("ds-sheet-restore").disabled = !ready;
+  setFxSheetBusyLabel("ds-sheet-restore", trashed && locked, "Restoring…");
+  const showUpdate = Boolean(stored.id) && !trashed && !missing && !otherAccount;
+  $("ds-sheet-update").classList.toggle("hidden", !showUpdate);
+  $("ds-sheet-update").disabled = !ready;
+  setFxSheetBusyLabel("ds-sheet-update", showUpdate && locked, "Updating…");
+
+  const open = $("ds-sheet-open");
+  open.classList.toggle("hidden", !shown || !stored.url);
+  if (stored.url) open.href = stored.url;
+  // No link to give before the first write has made the rows a link would show.
+  $("ds-sheet-link").classList.toggle("hidden", !shown || (!stored.writtenAt && locked));
+  renderDieselSheetLink(stored);
+
+  const note = trashed || missing ? "" : sheetNote({account, stored});
+  $("ds-sheet-note").classList.toggle("hidden", !note);
+  $("ds-sheet-note-text").textContent = note;
+  $("ds-sheet-auto").closest(".fx-sheet-auto-row").classList.toggle("hidden", !shown);
+  $("ds-sheet-auto").checked = Boolean(stored.auto);
+}
+
+function renderDieselSheetLink(stored) {
+  const saved = (stored.link && stored.link.url) || "";
+  const input = $("ds-sheet-tsv");
+  // What he typed survives every redraw, the storage listener's included (state 25).
+  const shown = dsSheet.draft !== null ? dsSheet.draft : saved;
+  if (input.value !== shown) input.value = shown;
+  const editing = dsSheet.draft !== null && dsSheet.draft.trim() !== saved;
+  const button = $("ds-sheet-save");
+  button.querySelector("span").textContent = dsSheet.checking ? "Checking…" : "Save";
+  if (dsSheet.checking) button.setAttribute("aria-disabled", "true");
+  else button.removeAttribute("aria-disabled");
+  button.disabled = !dsSheet.checking && (!input.value.trim() || !editing);
+  $("ds-sheet-link-hint").textContent = !saved || editing
+    ? (stored.recreated && !saved ? DS_RECREATED : DS_PUBLISH_STEPS) : DS_SAVED_HINT;
+
+  let text = "\u00a0";
+  let problem = false;
+  if (dsSheet.checking) {
+    text = "Checking the link…";
+  } else if (dsSheet.refusal) {
+    text = dieselRefusalText(dsSheet.refusal);
+    problem = true;
+  } else if (editing && saved) {
+    text = NOT_CHECKED;
+  } else if (saved) {
+    text = dieselLinkText(stored, {when: fxSheetWhen});
+    problem = dieselLinkNeedsAttention(stored);
+  } else if (!editing) {
+    text = NO_LINK;
+  }
+  const result = $("ds-sheet-save-result");
+  if (result.textContent !== text) result.textContent = text;
+  result.classList.toggle("err", problem);
+  if (dsSheet.refusal) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+}
+
+async function loadDieselSheet({peek = true} = {}) {
+  try {
+    dsSheet.stored = await readDieselStored();
+  } catch (err) {
+    dsSheet.error = String((err && err.message) || err);
+  }
+  renderDieselSheet();
+  if (peek) askDieselWorker("peek");
+}
+
+/** A message to the worker; its outcome lands in storage, and the listener redraws. */
+async function askDieselWorker(action) {
+  if (action !== "peek") {
+    if (dsSheet.waiting || isLocked(dsSheet.stored)) return;
+    dsSheet.waiting = action;
+    dsSheet.error = "";
+    renderDieselSheet();
+  }
+  try {
+    const answer = await chrome.runtime.sendMessage({type: DS_MESSAGE, action});
+    if (answer && answer.ok === false) dsSheet.error = answer.error;
+  } catch (err) {
+    dsSheet.error = `The background worker did not answer: ${(err && err.message) || err}`;
+  } finally {
+    if (action !== "peek") dsSheet.waiting = "";
+  }
+  await loadDieselSheet({peek: false});
+}
+
+async function saveDieselSheetLink() {
+  if (dsSheet.checking) return;
+  const seq = ++dsSheet.linkSeq;
+  dsSheet.checking = true;
+  dsSheet.refusal = null;
+  renderDieselSheet();
+  try {
+    const answer = await saveDieselLink($("ds-sheet-tsv").value, await readDieselStored());
+    if (seq !== dsSheet.linkSeq) return;  // he edited the field while Google answered
+    if (answer.link) {
+      await writeDieselLink(answer.link);
+      dsSheet.stored = {...dsSheet.stored, link: answer.link};
+      dsSheet.draft = null;
+    } else {
+      dsSheet.refusal = answer.refused;
+    }
+  } catch (err) {
+    if (seq === dsSheet.linkSeq) {
+      dsSheet.refusal = {result: "failed", message: String((err && err.message) || err)};
+    }
+  } finally {
+    if (seq === dsSheet.linkSeq) {
+      dsSheet.checking = false;
+      renderDieselSheet();
+    }
+  }
+}
+
+function editDieselSheetLink(event) {
+  dsSheet.draft = event.target.value;
+  dsSheet.refusal = null;
+  if (dsSheet.checking) {
+    dsSheet.linkSeq += 1;
+    dsSheet.checking = false;
+  }
+  renderDieselSheet();
+}
+
+async function switchDieselSheet() {
+  const on = $("ds-sheet-auto").checked;
+  try {
+    await armAlarm(on, chrome.alarms, DS_ALARM, DS_PERIOD_MINUTES);
+    await writeDieselAuto(on);
+    dsSheet.stored = {...dsSheet.stored, auto: on};
+  } catch (err) {
+    $("ds-sheet-auto").checked = Boolean(dsSheet.stored.auto);
+    dsSheet.error = `The daily check could not be ${on ? "armed" : "stopped"}: ` +
+      `${(err && err.message) || err}`;
+  }
+  renderDieselSheet();
 }
 
 // ---- display time zone (spec 33) -------------------------------------------
@@ -12872,6 +13420,59 @@ function wireDeferredControls() {
   $("google_finance_auto_refresh").addEventListener("change", renderFinanceSaveState);
   $("google_finance_refresh_hours").addEventListener("input", renderFinanceSaveState);
   $("finance-refresh").addEventListener("click", refreshGoogleFinance);
+  $("fx-sheet-create").addEventListener("click", () =>
+    runExchangeRateSheet({recreate: Boolean(fxSheet.stored.id)}));
+  $("fx-sheet-update").addEventListener("click", () => runExchangeRateSheet());
+  $("fx-sheet-restore").addEventListener("click", restoreExchangeRateSheet);
+  $("fx-sheet-copy").addEventListener("click", pressExchangeRateSheetLink);
+  $("fx-sheet-tsv").addEventListener("input", editExchangeRateSheetLink);
+  $("fx-sheet-tsv").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if ($("fx-sheet-copy").dataset.mode === "save" && !$("fx-sheet-copy").disabled) {
+      saveExchangeRateSheetLink();
+    }
+  });
+  $("fx-sheet-auto").addEventListener("change", switchExchangeRateSheet);
+  $("ds-sheet-create").addEventListener("click", () => askDieselWorker("create"));
+  $("ds-sheet-update").addEventListener("click", () => askDieselWorker("update"));
+  $("ds-sheet-restore").addEventListener("click", () => askDieselWorker("restore"));
+  $("ds-sheet-save").addEventListener("click", saveDieselSheetLink);
+  $("ds-sheet-tsv").addEventListener("input", editDieselSheetLink);
+  $("ds-sheet-tsv").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if (!$("ds-sheet-save").disabled) saveDieselSheetLink();
+  });
+  $("ds-sheet-auto").addEventListener("change", switchDieselSheet);
+  // The worker writes while the card is open, and the card follows it (#2204).
+  if (chrome.storage.onChanged) {
+    const dieselKeys = [DS_STORE_KEY, DS_ENGINE_KEY, DS_AUTO_KEY, DS_LINK_KEY, DS_CHECK_KEY];
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || !dieselKeys.some((key) => key in changes)) return;
+      loadDieselSheet({peek: false});
+    });
+  }
+  // The hourly check writes from the service worker; an open card follows it.
+  if (chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || fxSheet.busy) return;
+      if (!(STORE_KEY in changes || LINK_KEY in changes || CHECK_KEY in changes)) return;
+      const sheet = changes[STORE_KEY];
+      if (sheet && (sheet.oldValue || {}).running && !(sheet.newValue || {}).running) {
+        loadExchangeRateSheet({askGoogle: false});
+        return;
+      }
+      // The record, the saved link and its check are three keys (#2196): read them as one.
+      readStored().then((stored) => {
+        fxSheet.stored = stored;
+        renderExchangeRateSheet();
+      }, (err) => {
+        fxSheet.readError = String((err && err.message) || err);
+        renderExchangeRateSheet();
+      });
+    });
+  }
   $("finance-converter-amount").addEventListener("input", updateFinanceConverter);
   $("finance-converter-currency").addEventListener("change", updateFinanceConverter);
   $("finance-dataset").addEventListener("click", () => openTab("/data/google-finance"));

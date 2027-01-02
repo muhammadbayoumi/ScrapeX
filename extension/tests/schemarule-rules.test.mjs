@@ -204,16 +204,26 @@ test("a CONVERSION table without its three roles cannot convert", () => {
   assert.deepEqual([...new Set(found.map((f) => f.severity))], ["Error"]);
 });
 
-test("a COST table with no PRICE is a warning, not an error", () => {
+test("a price list with no PRICE is a warning, not an error", () => {
   // The add-in's own severity. Raising it would block a table it happily syncs.
   const found = checkEntityRoles("T_BITUMEN", [sound({SEMANTIC_ROLE: "NAME"})],
-    {ENTITY_KEY: "T_BITUMEN", ENTITY_TYPE: "COST"});
+    {ENTITY_KEY: "T_BITUMEN", ENTITY_TYPE: "PRICE_LIST"});
   assert.deepEqual([...new Set(found.map((f) => f.severity))], ["Warning"]);
 });
 
-test("a LIBRARY table needs a way to identify and a way to download", () => {
+test("an old COST name reaches no price check", () => {
+  // The Console knows the four kinds and no alias. An old name is no kind here,
+  // so it is not judged as the one it became: the closed list on
+  // 1.TableDefinition reports it, and this says nothing.
+  assert.deepEqual(
+    checkEntityRoles("T_BITUMEN", [sound({SEMANTIC_ROLE: "NAME"})],
+      {ENTITY_KEY: "T_BITUMEN", ENTITY_TYPE: "COST"}),
+    [], "a replaced name was still judged a price list");
+});
+
+test("a document library needs a way to identify and a way to download", () => {
   const bare = checkEntityRoles("T_DOCS", [sound({SEMANTIC_ROLE: "NAME"})],
-    {ENTITY_KEY: "T_DOCS", ENTITY_TYPE: "LIBRARY"});
+    {ENTITY_KEY: "T_DOCS", ENTITY_TYPE: "DOCUMENT_LIBRARY"});
   assert.ok(bare.some((f) => f.severity === "Error" && /MENU_KEY/.test(f.detail)));
   assert.ok(bare.some((f) => /downloaded/.test(f.detail)));
 
@@ -222,7 +232,7 @@ test("a LIBRARY table needs a way to identify and a way to download", () => {
     [sound({SEMANTIC_ROLE: "NAME", IS_PK: "TRUE"}),
      sound({ATTRIBUTE_KEY: "URL", SEMANTIC_ROLE: "MENU_URL"}),
      sound({ATTRIBUTE_KEY: "LBL", SEMANTIC_ROLE: "MENU_LABEL"})],
-    {ENTITY_KEY: "T_DOCS", ENTITY_TYPE: "LIBRARY"});
+    {ENTITY_KEY: "T_DOCS", ENTITY_TYPE: "DOCUMENT_LIBRARY"});
   assert.deepEqual(keyed.filter((f) => f.severity === "Error"), []);
 });
 
@@ -232,16 +242,42 @@ test("both URL roles together is not an error — one simply wins", () => {
      sound({ATTRIBUTE_KEY: "B", SEMANTIC_ROLE: "MENU_URL"}),
      sound({ATTRIBUTE_KEY: "C", SEMANTIC_ROLE: "MENU_DRIVE_URL"}),
      sound({ATTRIBUTE_KEY: "D", SEMANTIC_ROLE: "MENU_LABEL"})],
-    {ENTITY_KEY: "T_DOCS", ENTITY_TYPE: "LIBRARY"});
+    {ENTITY_KEY: "T_DOCS", ENTITY_TYPE: "DOCUMENT_LIBRARY"});
   const both = found.find((f) => /MENU_URL wins/.test(f.detail));
   assert.ok(both);
   assert.equal(both.severity, "Info");
 });
 
+test("an old LIBRARY name reaches no library check", () => {
+  assert.deepEqual(
+    checkEntityRoles("T_DOCS", [sound({SEMANTIC_ROLE: "NAME"})],
+      {ENTITY_KEY: "T_DOCS", ENTITY_TYPE: "LIBRARY"}),
+    [], "a replaced name was still judged a document library");
+});
+
+test("a document library with nothing to group its export tree by is told so", () => {
+  // The note the add-in never makes: an export tree with no EXPORT_GROUP renders
+  // "No documents available" rather than an error. This reads the kind too, so
+  // a replaced name must reach it no more than the checks above.
+  const menu = [sound({ATTRIBUTE_KEY: "A", SEMANTIC_ROLE: "MENU_KEY"}),
+                sound({ATTRIBUTE_KEY: "B", SEMANTIC_ROLE: "MENU_URL"}),
+                sound({ATTRIBUTE_KEY: "C", SEMANTIC_ROLE: "MENU_LABEL"})];
+
+  const noted = checkEntityRoles("T_DOCS", menu,
+    {ENTITY_KEY: "T_DOCS", ENTITY_TYPE: "DOCUMENT_LIBRARY"});
+  assert.equal(noted.length, 1, "a library with its three roles owes exactly this note");
+  assert.equal(noted[0].severity, "Info");
+  assert.match(noted[0].detail, /No EXPORT_GROUP/);
+
+  assert.deepEqual(
+    checkEntityRoles("T_DOCS", menu, {ENTITY_KEY: "T_DOCS", ENTITY_TYPE: "LIBRARY"}),
+    [], "an old name was still judged a document library by this note");
+});
+
 test("an ordinary table demands no roles at all", () => {
   assert.deepEqual(
     checkEntityRoles("T_REF", [sound({SEMANTIC_ROLE: ""})],
-      {ENTITY_KEY: "T_REF", ENTITY_TYPE: "REF"}),
+      {ENTITY_KEY: "T_REF", ENTITY_TYPE: "REFERENCE"}),
     [], "a plain reference table was made to justify itself");
 });
 
