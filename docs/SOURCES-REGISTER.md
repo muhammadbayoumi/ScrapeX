@@ -12,7 +12,7 @@ others to general.*
 |---|---|---|
 | `sources.yaml` | the extraction **contract** — nothing is collected that is not declared there (SR-13) | the only file the code reads |
 | `docs/BACKLOG.md` | project **state** — open problems, decisions, IDs (`OP-`, `DEC-`, `BV-`, `Q-`) | the tracking document |
-| `docs/CANDIDATE-SOURCES.md` | the **queue** of sites the owner has sent that nobody has probed | holding pen |
+| `docs/CANDIDATE-SOURCES.md` | the **queue** of leads and studied candidates awaiting a manifest entry | holding pen |
 | **this file** | the per-source **scoreboard**: what shipped, what is open, which system it belongs to | derived — see below |
 
 **This file is derived, not authoritative.** Every column was read out of the manifest,
@@ -207,6 +207,14 @@ price capture.
 ---
 
 ## 3. Not yet assigned to either system
+
+### Studied candidates
+
+[Liebherr equipment and attachments](recon/liebherr-2027-01-02.html) ·
+Partial catalogue study, 2 January 2027. The [candidate entry](CANDIDATE-SOURCES.md#studied-candidates)
+tracks the outstanding pagination check. No connector or manifest entry has shipped.
+
+### Original unprobed leads
 
 **37 unprobed hosts, 3 leads with no URL, all sent 2026-07-31 except `TABLER`.** No request
 has been made to any of these hosts. The row-by-row detail and the open questions live in
