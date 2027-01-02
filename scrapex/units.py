@@ -98,6 +98,9 @@ UNIT_NAMES: dict[str, tuple[str, str]] = {
     "dmt":   ("dry metric ton", "طن متري جاف"),
     "dmtu":  ("dry metric ton unit", "وحدة طن متري جاف"),
     "sheet": ("sheet", "لوح"),
+    # thefuelprice.com's units (#2241). A tanaka is the 20-litre can Lebanon prices fuel by.
+    "cylinder": ("cylinder", "أسطوانة"),
+    "tanaka": ("20-litre can (tanaka)", "صفيحة (20 لتر)"),
 }
 
 # The units whose price buys a CONTAINER of something rather than a measure

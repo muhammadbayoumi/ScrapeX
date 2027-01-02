@@ -1199,6 +1199,41 @@ sources:
       average of a named international market, stored as wholesale. Study: #1912. A part
       of the one source worldbank.org; how its parts register is #1872.
 
+  # ---- studied 2027-01-02 (#2241): 19 Arab countries' fuels, each with its history ----
+  - source_key: THEFUELPRICE
+    source_name_ar: أسعار الوقود في الدول العربية
+    source_name: TheFuelPrice
+    base_url: https://www.thefuelprice.com
+    family: thefuelprice-chart
+    default_language: en
+    # His word on #2241, 2027-01-02: every series with its dates, on, once a week.
+    cadence: weekly
+    authority: aggregator
+    active: true
+    # Each row carries its own country's currency; this is the manifest's fallback only.
+    currency: USD
+    # Selling prices, so the stored bit says included. The site states no tax clause, so
+    # there is no `tax:` rule here and every row reads Unverified.
+    vat_mode: incl
+    # robots.txt refuses /Admin/, /health, /NotFound and /Error, and a run reads none.
+    robots: obey
+    crawl_pace_s: 2.5
+    extract:
+      - kind: commodity_price
+        scope: targeted
+        regions: [SA, EG, IQ, JO, AE, OM, PS, QA, LB, MA, BH, SY, KW, SD, TN, DZ, YE, LY, MR]
+      - kind: enrichment
+        scope: targeted
+    # A run states about 10,700 rows. Lebanon alone is 3,500 of them, and a country that
+    # fails is already reported, so the floor is half.
+    min_expected_rows: 5000
+    notes: >-
+      92 price series of 19 countries since 1990, 38 requests a run. Eight countries are no
+      longer confirmed by the site (Kuwait since January 2024, Libya since 2016): their
+      prices are dated history and never today's. Syria's prices change to the new pound at
+      some date between December 2022 and January 2025 that the site does not give. Study:
+      #2241.
+
   # ---- Central-bank exchange rates (#2185) --------------------------------------------
   # One domain is one source. Each writes `exchange_rate` (migration 0029), never a price
   # table. On, daily, robots not applied: his «فعّل + يومى + تجاهل robots» (#2185).
