@@ -33,7 +33,7 @@ separately with the evidence and the connector family, if known.
 
 | Host | Scope | Evidence | Status |
 |---|---|---|---|
-| [Liebherr](https://www.liebherr.com/) | Equipment, attachments and specifications | [#2284](https://github.com/muhammadbayoumi/ScrapeX/issues/2284), 2 January 2027 | Partial study, `TBD-probe`. Pagination remains unverified. No manifest entry. |
+| [Liebherr](https://www.liebherr.com/) | Equipment, attachments and specifications | [#2284](https://github.com/muhammadbayoumi/ScrapeX/issues/2284), 2 January 2027 | Partial study, `TBD-probe`. Its paging and its plan are on the issue. No manifest entry. |
 
 ## Queue A — individual leads
 

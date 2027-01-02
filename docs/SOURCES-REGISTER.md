@@ -211,8 +211,8 @@ price capture.
 ### Studied candidates
 
 [Liebherr equipment and attachments (#2284)](https://github.com/muhammadbayoumi/ScrapeX/issues/2284) ·
-Partial catalogue study, 2 January 2027. The [candidate entry](CANDIDATE-SOURCES.md#studied-candidates)
-tracks the outstanding pagination check. No connector or manifest entry has shipped.
+Partial catalogue study, 2 January 2027. Its plan is on the issue, and the
+[candidate entry](CANDIDATE-SOURCES.md#studied-candidates) keeps its status. No connector or manifest entry has shipped.
 
 ### Original unprobed leads
 
