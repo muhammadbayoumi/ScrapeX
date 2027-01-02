@@ -288,7 +288,12 @@ def apps_script_send(conn: sqlite3.Connection, source_key: str, *, client=None) 
     # The same four tables the local workbook carries, from the same one place
     # that decides what a complete export IS — so the sheet, the .xlsx and the
     # Drive push can never be three different answers.
-    from .publish import workbook_tables
+    from .publish import NotPublishable, refuse_unpublished, workbook_tables
+
+    try:
+        refuse_unpublished(conn, source_key)
+    except NotPublishable as exc:
+        raise NotConfiguredError(str(exc)) from None
 
     try:
         tables = workbook_tables(conn, source_key, register=True)
