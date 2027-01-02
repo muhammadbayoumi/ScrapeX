@@ -43,6 +43,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from . import catalog, runs, source_settings, taxonomy
 from . import validators as validator_store
@@ -519,7 +520,7 @@ def crawl(conn, directory: Directory, fetch, fetcher, run_ref: str,
                    rows_seen=len(getattr(outcome, "ids", ()) or ()),
                    requests=int(getattr(fetcher, "requests_count", 0) or 0))
     conn.commit()
-    say(str(coverage(conn, directory.dataset_key)))
+    say(str(coverage(conn, directory.dataset_key, id_field=directory.identity_field)))
 
 
 def mark_departures(conn, directory: Directory, outcome, run_ref: str) -> None:
@@ -748,7 +749,7 @@ def detail_frontier(conn, directory: Directory, scope: CrawlScope,
         # the slice" then meant nothing a reader could compare with the page.
         #
         # AND `belongs_to_slice` RE-PARSES THE PAGE EVERY CALL: it runs `_cards(html)`
-        # from scratch, so asking twice per card is two full BeautifulSoup parses of the
+        # from scratch, so asking twice per card is two full parses of the
         # same page for one answer. On the stored listing that doubling is the difference
         # this frontier already had to route around once.
         by_row: dict[int, list[str]] = {}
@@ -1178,7 +1179,7 @@ def report_coverage(conn, directory: Directory, not_seen_since: str) -> None:
         departures          what we hold that the site stopped showing
         NEVER SEEN          not here at all — only the crawl's own D reaches those
     """
-    say(str(coverage(conn, directory.dataset_key)))
+    say(str(coverage(conn, directory.dataset_key, id_field=directory.identity_field)))
     say("")
 
     frequencies = sighting_frequencies(conn, directory.dataset_key)
@@ -1191,7 +1192,8 @@ def report_coverage(conn, directory: Directory, not_seen_since: str) -> None:
             "module does not pick a school.)")
         say("")
 
-    gap = missing_ids(conn, directory.dataset_key, limit=COVERAGE_SAMPLE)
+    gap = missing_ids(conn, directory.dataset_key, id_field=directory.identity_field,
+                      limit=COVERAGE_SAMPLE)
     say(f"sighted and never stored: {len(gap)} shown (ordered by how often the site "
         "showed it — one seen six times and still unstored is a stronger signal "
         "than one glimpsed once)")
@@ -1199,7 +1201,8 @@ def report_coverage(conn, directory: Directory, not_seen_since: str) -> None:
         say(f"    {', '.join(gap)}")
     say("")
 
-    say(str(departures(conn, directory.dataset_key, not_seen_since=not_seen_since)))
+    say(str(departures(conn, directory.dataset_key, not_seen_since=not_seen_since,
+                       id_field=directory.identity_field)))
     say("")
     say("AND WHAT NONE OF THIS REACHES: a contractor the site has never shown us. "
         "Only the crawl's own deficit D counts those, and membership 10001274 was "
@@ -1698,8 +1701,24 @@ def _listing_membership_numbers(conn) -> dict[str, str]:
     return numbers
 
 
+@dataclass(frozen=True)
+class Interpreted:
+    """What one `approve` pass did with its page pairs, for the job that ran it.
+
+    RETURNED, NOT ONLY SAID (#1738). The refusals lived in the log alone, so a job whose
+    every page pair was refused finished `completed` and recorded its run as read: on a
+    fresh warehouse no row and a green card, and after a good crawl a dataset gone stale in
+    silence. `refused` is `approve`'s own list: a page pair once for its own refusal, or
+    once per derived dataset that refused a page whose listing rows were written.
+    """
+
+    pairs: int
+    made: int
+    refused: tuple[tuple[str, str], ...]
+
+
 def approve(conn, directory: Directory, run_ref: str, *,
-            ids: tuple[str, ...] = (), between_pages=None) -> None:
+            ids: tuple[str, ...] = (), between_pages=None) -> Interpreted:
     """Interpret the stored pages of `run_ref` into rows. Fetches nothing.
 
     `between_pages` IS CALLED AFTER EVERY PAGE PAIR IS INTERPRETED, with the number done
@@ -2031,7 +2050,8 @@ def approve(conn, directory: Directory, run_ref: str, *,
         say(f"  {len(lifted):,} contractor(s) served a profile page again, so the "
             f"mark is lifted and they are back in the count")
     say("")
-    say(str(coverage(conn, directory.dataset_key)))
+    say(str(coverage(conn, directory.dataset_key, id_field=directory.identity_field)))
+    return Interpreted(pairs=total_pairs, made=made, refused=tuple(refused))
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

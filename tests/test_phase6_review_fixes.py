@@ -443,7 +443,8 @@ def test_restore_refuses_clearly_when_the_file_is_held_open(db_path, tmp_path, m
         return real_replace(src, dst, *a, **k)
 
     monkeypatch.setattr(storage.os, "replace", refuse_first)
-    with pytest.raises(storage.StorageRefused, match="still has it open"):
+    monkeypatch.setattr(storage, "RENAME_PATIENCE_S", 0.2)   # refused on every attempt
+    with pytest.raises(storage.StorageRefused, match="has the database open"):
         storage.restore(db_path, backup)
 
     monkeypatch.undo()
@@ -452,24 +453,12 @@ def test_restore_refuses_clearly_when_the_file_is_held_open(db_path, tmp_path, m
         "a failed restore left a full copy of the warehouse behind"
 
 
-def test_the_worker_can_be_asked_to_let_go_of_the_database(db_path):
-    """A restore has to rename the live file; the worker holds it for its whole
-    life, so it must be askable rather than merely path-aware."""
-    from scrapex.jobs import JobRunner
-
-    runner = JobRunner(str(db_path), lambda: None)
-    conn = dbmod.connect(db_path)
-    try:
-        assert runner._follow_the_warehouse(conn) is conn, "no reason to reopen yet"
-        runner.release_database()
-        reopened = runner._follow_the_warehouse(conn)
-        assert reopened is not conn, "release_database did not free the handle"
-        reopened.close()
-    finally:
-        try:
-            conn.close()
-        except sqlite3.ProgrammingError:
-            pass
+# A TEST OF THE WORKER LETTING GO STOOD HERE. It asked that `release_database()` made
+# `_follow_the_warehouse` reopen -- the flag #982 showed was not enough, because the
+# worker reopened one poll later while a large restore was still copying. Its
+# successor asks the stronger thing, that the worker stays away for the whole switch:
+# `test_the_worker_lets_go_and_stays_away_until_the_switch_is_done` in
+# tests/test_a_restore_switches_the_file_with_the_engine_running.py.
 
 
 def test_backups_survive_every_lineage_suffix_the_product_writes(db_path):

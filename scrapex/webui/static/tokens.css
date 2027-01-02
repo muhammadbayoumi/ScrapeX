@@ -102,12 +102,16 @@
   /* Surfaces and text — Supabase light. Every value here is `derived`: their
      docs publish token NAMES only, and every semantic colour is computed at
      runtime in OKLCH from ~10 scalar inputs, so each was obtained by evaluating
-     their own expressions. See design/appearance.js's header for the method. */
+     their own expressions. See design/appearance.js's header for the method.
+     --surface-subtle, --chip and --line are overlays, not surfaces (#634): each is
+     their --foreground at its alpha, so it draws what theirs draws over whatever
+     is under it. The alphas are written to four decimals, which give the same
+     8-bit alpha as the full expressions. */
   --bg: #fdfdfd;              /* --background */
   --surface: #ffffff;         /* --card */
-  --surface-subtle: #f6f6f6;  /* --muted */
+  --surface-subtle: rgb(3 3 3 / 0.0268);  /* --muted */
   --surface-raised: #ffffff;  /* --popover */
-  --line: #e9e9e9;            /* --border */
+  --line: rgb(3 3 3 / 0.0813);  /* --border */
   /* R-85: THEIRS, AND IT DOES NOT CLEAR THIS REPOSITORY'S OWN FLOOR.
      Their --border-stronger is an alpha overlay of --foreground, so it has no
      single value -- it composites to #cecece over --background and #d0d0d0 over
@@ -132,7 +136,7 @@
   --text: #030303;            /* --foreground */
   --muted: #464646;           /* --muted-foreground */
   --text-subtle: #696969;     /* --tertiary-foreground */
-  --chip: #f3f3f3;            /* --accent */
+  --chip: rgb(3 3 3 / 0.0402);  /* --accent */
 
   /* Brand and semantic colour — Supabase light.
      `light-dark()` is gone on purpose: the dark values live in the two dark
@@ -141,7 +145,7 @@
   --accent: #3fcf8e;          /* brand-default light   PUBLISHED */
   --accent-hover: #65d8a4;    /* brand-default/80 flat derived */
   --accent-active: #8ee8bd;   /* brand-400/80 flat     derived */
-  --accent-ink: #097c4f;      /* brand-600 light       PUBLISHED */
+  --accent-ink: var(--brand-600);
   /* THEIRS, RESOLVED -- and this comment called it a departure for nine days.
      Their --primary-foreground is
      oklch(min(--surface,--foreground-lightness) calc(--chroma*0.45) --hue); with
@@ -153,7 +157,7 @@
      green is 1.99:1 on white, so anything light on this fill fails AA outright.
      Supabase arrives at the same near-black by the same logic. */
   --accent-contrast: #030303;
-  --accent-weak: #d3f8e4;     /* brand-200 light       PUBLISHED */
+  --accent-weak: var(--brand-200);
   /* R-85: THEIRS EXACTLY, AND THIS ONE COST NOTHING.
      oklch(0.68 0.14 75) = #ca8a10, their --warning.
      THE DEPARTURE HERE WAS NEVER REALLY A DEPARTURE FROM THEM. It was justified
@@ -169,11 +173,11 @@
      because matching their VALUE without their PAIRING is what made the old
      departure look necessary. */
   --amber-ink: #080503;
-  --amber-weak: #fff4d5;      /* warning-300 light     PUBLISHED */
+  --amber-weak: var(--warning-300);
   /* A `warning` Button's fill and its hover (Button.tsx@86c813ec:85-100): warning-300
      then warning-400 in light, warning-400 then warning/50 in dark. */
   --warning-button: var(--amber-weak);
-  --warning-button-hover: #ffe3a2; /* warning-400 light   PUBLISHED */
+  --warning-button-hover: var(--warning-400);
   /* A WARNING GLYPH'S COLOUR, NOT A TEXT COLOUR (#1542). Their warning-600 is 3.05:1 on
      --surface: enough for an icon (WCAG 2.2 SC 1.4.11, 3:1), not for 12 px words (SC
      1.4.3, 4.5:1). So a warning status draws its glyph in this and its words in --text,
@@ -181,9 +185,35 @@
      2.997:1 on --bg, so it is drawn only on --surface or --surface-raised;
      test_every_status_colour_on_the_page_is_readable holds the Jobs rows to that. */
   --warning-600: #dc7b18;     /* warning-600 light     PUBLISHED */
+  /* SUPABASE'S STATUS STEPS (#633), the ones their components read: Button.tsx,
+     badge.tsx, alert.tsx, Admonition, StatusIcon, IconBackground and sonner at 86c813ec. Each is their literal at
+     the pin (tests/fixtures/supabase-design-tokens.json); a role token that equals a
+     step names it, so the value is written once (tests/test_the_status_ramps_are_supabases.py).
+     --warning-600 is above, with its mandate. --info is their OKLCH --info evaluated, and
+     the four borders are their 30% status borders (semantic.css@86c813ec:247-250). */
+  --brand-200: #d3f8e4;       /* brand-200 light PUBLISHED */
+  --brand-300: #a9f1ca;       /* brand-300 light PUBLISHED */
+  --brand-400: #72e3ad;       /* brand-400 light PUBLISHED */
+  --brand-500: #16b674;       /* brand-500 light PUBLISHED */
+  --brand-600: #097c4f;       /* brand-600 light PUBLISHED */
+  --destructive-200: #fffcfc; /* destructive-200 light PUBLISHED */
+  --destructive-300: #fff0ee; /* destructive-300 light PUBLISHED */
+  --destructive-400: #fdd8d3; /* destructive-400 light PUBLISHED */
+  --destructive-500: #f3b0a2; /* destructive-500 light PUBLISHED */
+  --destructive-600: #ca3214; /* destructive-600 light PUBLISHED */
+  --warning-200: #fefbf5;     /* warning-200 light PUBLISHED */
+  --warning-300: #fff4d5;     /* warning-300 light PUBLISHED */
+  --warning-400: #ffe3a2;     /* warning-400 light PUBLISHED */
+  --warning-500: #f3ba63;     /* warning-500 light PUBLISHED */
+  --info: #6c5eba;            /* --info light derived */
+  /* Their status borders, each its status colour at 30%; they resolve per scheme. */
+  --border-destructive: color-mix(in srgb, var(--red) 30%, transparent);
+  --border-warning: color-mix(in srgb, var(--amber) 30%, transparent);
+  --border-info: color-mix(in srgb, var(--info) 30%, transparent);
+  --border-brand: #45cd8e4d;  /* --border-brand derived */
   --red: #ab413e;             /* --destructive light   derived */
   --red-hover: #8e332f;
-  --red-weak: #fff0ee;        /* destructive-300 light PUBLISHED */
+  --red-weak: var(--destructive-300);
   --danger-contrast: #fff9f8; /* --destructive-foreground derived */
   /* R-85: THEIRS, AND IT IS THE COSTLIEST OF THE THREE.
      Their --ring is --primary at 55% alpha; flattened over --bg it is #98e3c0 and
@@ -389,6 +419,14 @@
   --lh-tight: 1.25;
   --lh: 1.5;
   --lh-relaxed: 1.625;
+  /* The line-heights Tailwind pairs with the text sizes the headings draw at (#751), its
+     --text-*--line-height (tailwindcss theme.css@v4.2.4:348, :350, :354, :356, :358).
+     --lh-lg is text-lg's, which the sign-in card's title draws at (#1544). */
+  --lh-xs: calc(1 / 0.75);
+  --lh-sm: calc(1.25 / 0.875);
+  --lh-lg: calc(1.75 / 1.125);
+  --lh-xl: calc(1.75 / 1.25);
+  --lh-2xl: calc(2 / 1.5);
 
   /* Motion and layering. BOTH CURVES BELOW ARE SUPABASE'S OWN, and this comment
      said the opposite twice before it said this. They are in
@@ -432,6 +470,12 @@
      reads it instead. */
   --ease-out: cubic-bezier(0, 0, 0.2, 1);
   --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  /* THE LOADER'S OWN PAIR, and nothing else reads it. LogoLoader runs its one dash
+     round the mark `1.15s cubic-bezier(0.39, 0.29, 0.5, 0.59) infinite both`
+     (packages/ui/src/components/LogoLoader/loading-anim.module.css@86c813ec:3); the
+     panel's opening check draws the same loader with its own mark (#1544). */
+  --dur-logo-loader: 1.15s;
+  --ease-logo-loader: cubic-bezier(0.39, 0.29, 0.5, 0.59);
 
   /* Focus ring geometry — theirs is 2px at a 2px offset (`ring-2
      ring-offset-2`). Tokens rather than literals because a design system sets
@@ -508,9 +552,9 @@
      guard before it was written. */
   --bg: #131413;              /* --background */
   --surface: #181a19;         /* --card */
-  --surface-subtle: #1a1b1a;  /* --muted */
+  --surface-subtle: rgb(237 239 238 / 0.0329);  /* --muted */
   --surface-raised: #1b1d1c;  /* --popover */
-  --line: #232423;            /* --border */
+  --line: rgb(238 239 238 / 0.0751);  /* --border */
   /* THEIRS, over --card -- and this comment named a token that does not exist.
      It read "scale-900 dark, PUBLISHED"; there is no --scale-900 anywhere in their
      themes. Their --border-stronger is
@@ -526,16 +570,16 @@
   --text: #edefee;            /* --foreground */
   --muted: #bcbdbc;           /* --muted-foreground */
   --text-subtle: #989a99;     /* --tertiary-foreground */
-  --chip: #1e1f1e;            /* --accent */
+  --chip: rgb(237 239 238 / 0.0493);  /* --accent */
 
   --accent: #3ecf8e;          /* brand-default dark    PUBLISHED */
-  --accent-hover: #85e0ba;    /* brand-600 dark        PUBLISHED */
+  --accent-hover: var(--brand-600);
   /* Their dark brand-500 is #006239, which reads as a hole rather than a press
      next to #3ecf8e. brand-500 LIGHT reused as the pressed tone. */
   --accent-active: #16b674;
   --accent-ink: #3ecf8e;      /* brand-default dark    PUBLISHED */
   --accent-contrast: #131413; /* --primary-foreground  derived */
-  --accent-weak: #002918;     /* brand-300 dark        PUBLISHED */
+  --accent-weak: var(--brand-300);
   /* R-85. THEIR RING SURVIVES THE FLOOR IN DARK AND NOT IN LIGHT, which matters
      before anyone reads the light comment and assumes the departure was
      symmetrical. Their --ring is --primary at 55% alpha; flattened over the dark
@@ -545,13 +589,28 @@
 
   --amber: #f2af48;           /* --warning dark        derived */
   --amber-ink: #080503;       /* --warning-foreground  derived   */
-  --amber-weak: #341c00;      /* warning-300 dark      PUBLISHED */
-  --warning-button: #4a2900;  /* warning-400 dark      PUBLISHED */
+  --amber-weak: var(--warning-300);
+  --warning-button: var(--warning-400);
   --warning-button-hover: color-mix(in srgb, var(--amber) 50%, transparent);
   --warning-600: #db8e00;     /* warning-600 dark      PUBLISHED */
+  --brand-200: #000a07;       /* brand-200 dark  PUBLISHED */
+  --brand-300: #002918;       /* brand-300 dark  PUBLISHED */
+  --brand-400: #00311d;       /* brand-400 dark  PUBLISHED */
+  --brand-500: #006239;       /* brand-500 dark  PUBLISHED */
+  --brand-600: #85e0ba;       /* brand-600 dark  PUBLISHED */
+  --destructive-200: #1d1412; /* destructive-200 dark  PUBLISHED */
+  --destructive-300: #3b1813; /* destructive-300 dark  PUBLISHED */
+  --destructive-400: #541c15; /* destructive-400 dark  PUBLISHED */
+  --destructive-500: #7f2315; /* destructive-500 dark  PUBLISHED */
+  --destructive-600: #f16a50; /* destructive-600 dark  PUBLISHED */
+  --warning-200: #291900;     /* warning-200 dark  PUBLISHED */
+  --warning-300: #341c00;     /* warning-300 dark  PUBLISHED */
+  --warning-400: #4a2900;     /* warning-400 dark  PUBLISHED */
+  --warning-500: #693f05;     /* warning-500 dark  PUBLISHED */
+  --info: #9b8ff0;            /* --info dark derived */
   --red: #fa8880;             /* --destructive dark    derived */
   --red-hover: #fda49d;
-  --red-weak: #3b1813;        /* destructive-300 dark  PUBLISHED */
+  --red-weak: var(--destructive-300);
   --danger-contrast: #090504; /* --destructive-foreground derived */
 
   /* OP-94. This was the literal `#171b21` while --control-bg was not reachable
@@ -583,33 +642,48 @@
        is a defect nobody looking at one block can see. */
     --bg: #131413;
     --surface: #181a19;
-    --surface-subtle: #1a1b1a;
+    --surface-subtle: rgb(237 239 238 / 0.0329);
     --surface-raised: #1b1d1c;
-    --line: #232423;
+    --line: rgb(238 239 238 / 0.0751);
     --line-strong: #3d3f3e;
     --line-control-hover: #545555;
     --text: #edefee;
     --muted: #bcbdbc;
     --text-subtle: #989a99;
-    --chip: #1e1f1e;
+    --chip: rgb(237 239 238 / 0.0493);
 
     --accent: #3ecf8e;
-    --accent-hover: #85e0ba;
+    --accent-hover: var(--brand-600);
     --accent-active: #16b674;
     --accent-ink: #3ecf8e;
     --accent-contrast: #131413;
-    --accent-weak: #002918;
+    --accent-weak: var(--brand-300);
     --focus: #2f7a57;
 
     --amber: #f2af48;
     --amber-ink: #080503;
-    --amber-weak: #341c00;
-    --warning-button: #4a2900;  /* warning-400 dark      PUBLISHED */
+    --amber-weak: var(--warning-300);
+    --warning-button: var(--warning-400);
     --warning-button-hover: color-mix(in srgb, var(--amber) 50%, transparent);
     --warning-600: #db8e00;
+    --brand-200: #000a07;
+    --brand-300: #002918;
+    --brand-400: #00311d;
+    --brand-500: #006239;
+    --brand-600: #85e0ba;
+    --destructive-200: #1d1412;
+    --destructive-300: #3b1813;
+    --destructive-400: #541c15;
+    --destructive-500: #7f2315;
+    --destructive-600: #f16a50;
+    --warning-200: #291900;
+    --warning-300: #341c00;
+    --warning-400: #4a2900;
+    --warning-500: #693f05;
+    --info: #9b8ff0;
     --red: #fa8880;
     --red-hover: #fda49d;
-    --red-weak: #3b1813;
+    --red-weak: var(--destructive-300);
     --danger-contrast: #090504;
 
     /* OP-94, the prefers-color-scheme copy of the same defect. */

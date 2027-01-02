@@ -31,6 +31,7 @@ from datetime import date, timedelta
 from bs4 import BeautifulSoup
 
 from ..config import SourceEntry
+from ..normalize import parse_money
 from ..rowspec import COMMODITY_PRICE, RowBuilder
 from ..vocab import ExtractKind
 from .base import CrawlBlocked, HttpFetcher, ScrapedTable
@@ -67,7 +68,10 @@ _COUNTRY_SEL = "#outsideLinks a"
 _BAR_SEL = "#graphic div > div"
 # The electricity page carries neither of the above — it publishes a real table.
 _RANK_TABLE_SEL = "#RankTable"
-_PRICE_TEXT = re.compile(r"^\d+(?:[.,]\d+)?$")
+# The SHAPE of a printed price, not its value (normalize.parse_money reads that). GPP
+# prints 1,000 and more with comma groups of exactly three and a dot decimal
+# ('10,000.000'); a price without groups keeps the old shape (#2049).
+_PRICE_TEXT = re.compile(r"^(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?)$")
 
 # GPP English names that pycountry.lookup doesn't resolve on its own.
 _REGION_OVERRIDES = {
@@ -382,7 +386,10 @@ class GlobalPetrolPricesConnector:
                 f"{material_key}/{region}: history mirror carried no chart data")
             return []
         try:
-            anchored = float(points[-1][1]) == float(detail.price)
+            # As Decimals read by normalize: the page groups '2,980.39' and the chart
+            # does not, and float() refused the page's text for every price of 1,000
+            # or more (#2049).
+            anchored = parse_money(points[-1][1]) == parse_money(detail.price)
         except ValueError:
             anchored = False
         if not anchored:
@@ -397,7 +404,8 @@ class GlobalPetrolPricesConnector:
         # 13 distinct price levels. The first point and each point whose price
         # differs from the one before it carry ALL the information: between
         # two kept points the price held, by construction. Measured across the
-        # whole backfill this drops 135,774 rows to 59,541.
+        # whole backfill this drops 135,774 rows to 59,541. change_points in
+        # connectors/pinksheet.py holds the same rule, for the months no edition revises.
         out: list[list[str]] = []
         previous_value: str | None = None
         for as_of, value in points:

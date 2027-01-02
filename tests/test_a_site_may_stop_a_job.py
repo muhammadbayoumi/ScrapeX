@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import sqlite3
+import typing
 
 import pytest
 
@@ -21,14 +22,14 @@ import scrapex.capture as capmod
 from scrapex import localinbox, scheduler
 from scrapex.connectors.base import CrawlBlocked, HostRefused, RobotsUnreachable
 from scrapex.databases.domain import EngineDatabase
-from scrapex.jobs import create_job, get_job, run_job_once
+from scrapex.jobs import JOB_KINDS, create_job, get_job, run_job_once
 from scrapex.vocab import (
     BLOCKING_JOB_STATUSES,
     TERMINAL_JOB_STATUSES,
     WORKER_HELD_STATUSES,
     JobStatus,
 )
-from tests.test_job_journal import (  # noqa: F401  (fixtures are used by name)
+from tests.test_job_journal import (  # the fixtures are used by name
     _PAGES,
     _BlockedConnector,
     _Fetcher,
@@ -39,14 +40,14 @@ from tests.test_job_journal import (  # noqa: F401  (fixtures are used by name)
     make_entry,
 )
 
-MIGRATION = "0027_a_site_may_stop_a_job.sql"
+MIGRATION = "0031_a_site_may_stop_a_job.sql"
 
 
 def _two_sources(monkeypatch, first, second):
     """GPP_ENERGY runs `first`, GPP_OTHER runs `second`; both on one manifest."""
     class _Other:
         """`second`, its pages relabelled as GPP_OTHER's."""
-        skip_tokens: set = set()
+        skip_tokens: typing.ClassVar[set] = set()
 
         def fetch(self, entry):
             for table in second.fetch(entry):
@@ -92,17 +93,22 @@ def test_a_new_warehouse_accepts_stopped_by_site(conn):
         conn.execute("UPDATE crawl_job SET status = 'stopped' WHERE job_ref = ?", (ref,))
 
 
-def test_a_warehouse_at_v26_upgrades_and_keeps_every_job_and_what_points_at_it(
+def test_a_warehouse_one_version_behind_keeps_every_job_and_what_points_at_it(
         tmp_path, monkeypatch):
     """His warehouse holds 213 jobs and five tables point at them. Built the way the
-    engine builds one -- the stream stopped short of 0027, a job in every status the
-    old CHECK allowed, a log line pointing at one -- then opened by this build."""
+    engine builds one -- the stream stopped short of this migration, a job in every
+    status and of every kind the old CHECKs allowed, a log line pointing at one --
+    then opened by this build."""
     db = EngineDatabase(tmp_path / "upgraded.db")
     whole = db._migrations
     at = [one.name for one in whole].index(MIGRATION)
     monkeypatch.setattr(db, "_migrations", whole[:at])
     db.initialize()
     old_statuses = [s.value for s in JobStatus if s is not JobStatus.STOPPED_BY_SITE]
+    # EVERY KIND TOO: the rebuild declares `job_kind`'s list again, and a kind another
+    # migration added in between (`tender_crawl`, 0027) is the one it can drop.
+    kinds = sorted(JOB_KINDS)
+    assert len(kinds) <= len(old_statuses), "some kind would have no row below"
     with db.connect() as before:
         with pytest.raises(sqlite3.IntegrityError):
             before.execute("INSERT INTO crawl_job (job_ref, run_mode, source_keys, status)"
@@ -113,8 +119,9 @@ def test_a_warehouse_at_v26_upgrades_and_keeps_every_job_and_what_points_at_it(
                 " progress_done, progress_total, counters_json, checkpoint_json,"
                 " started_at, error_summary, job_kind, retry_count)"
                 " VALUES (?, 'update', '[\"A\"]', ?, 'none', ?, 10, '{\"n\": 1}',"
-                " '{\"page\": 2}', '2026-10-01T00:00:00Z', ?, 'profile_crawl', ?)",
-                (f"job_{index:012d}", status, index, f"why {status}", index % 3))
+                " '{\"page\": 2}', '2026-10-01T00:00:00Z', ?, ?, ?)",
+                (f"job_{index:012d}", status, index, f"why {status}",
+                 kinds[index % len(kinds)], index % 3))
         first = before.execute("SELECT job_id FROM crawl_job ORDER BY job_id").fetchone()[0]
         before.execute("INSERT INTO job_log_entry (job_id, level, message) VALUES (?, ?, ?)",
                        (first, "info", "kept"))
@@ -126,7 +133,7 @@ def test_a_warehouse_at_v26_upgrades_and_keeps_every_job_and_what_points_at_it(
     monkeypatch.setattr(db, "_migrations", whole[:at + 1])
     assert db.initialize() == [whole[at].number]
     with db.connect() as after:
-        assert after.execute("PRAGMA user_version").fetchone()[0] == whole[at].number == 27
+        assert after.execute("PRAGMA user_version").fetchone()[0] == whole[at].number
         assert [tuple(r) for r in after.execute(
             "SELECT * FROM crawl_job ORDER BY job_id")] == [tuple(r) for r in rows_before]
         assert [tuple(r) for r in after.execute("SELECT * FROM job_log_entry")] \

@@ -209,6 +209,10 @@
         <div class="run-action">
           <button id="run" class="block">Start update</button>
           <div id="run-blocked" class="muted hint"></div>
+          <!-- What the engine said when it refused a press on this page. Its own element,
+               because `run-blocked` is rewritten from the selection on every poll tick;
+               and the live region, because nothing else here announces a refusal. -->
+          <div id="run-refused" class="hint err" role="status" aria-live="polite"></div>
           <!-- The five facts and the one action, when the engine cannot be
                run against at all. Empty and hidden the rest of the time. -->
           <div id="run-refusal" class="card warn hidden"></div>
@@ -220,6 +224,10 @@
         <div class="row"><h2 class="flush">Activity</h2>
           <span id="act-elapsed" class="muted tech"></span></div>
         <div id="act-state" class="kv"></div>
+        <!-- An ended job's sources, then its start and end: the Jobs row's identity
+             and time line (#1074). -->
+        <div id="act-source" class="hidden"></div>
+        <p id="act-when" class="job-line text-xs muted hidden"></p>
 
         <!-- The bar is a fraction of REQUESTS against a stated denominator, not
              of sources. act-progress-label says what it is a fraction OF; an
@@ -230,6 +238,12 @@
           </div>
           <div id="act-progress-label" class="muted text-xs" role="status" aria-live="polite"></div>
         </div>
+        <!-- Why an ended job ended: the Jobs row's two lines (his choice B on #1542),
+             with the whole of it in the log below. -->
+        <div id="act-error" class="err job-clamp text-xs hidden"></div>
+        <!-- The end of a job, spoken once in the Jobs page's words (WCAG 2.2 SC 4.1.3):
+             #jobs-announce is in a view that is hidden while Run is shown. -->
+        <p class="visually-hidden" id="act-announce" role="status" aria-live="polite"></p>
 
         <!-- Why a second run is not moving: which job holds the worker and this
              one's place in line. Empty for the running job. -->
@@ -963,7 +977,7 @@
     <section id="view-appearance" class="hidden appearance-page" role="tabpanel"
              aria-labelledby="tab-appearance" tabindex="0" data-appearance-control>
       <header class="view-heading">
-        <span class="appearance-page-eyebrow">Personalize</span>
+        <span class="heading-meta muted">Personalize</span>
         <h1>Appearance</h1>
         <p>Choose how the extension and Workspace look.</p>
       </header>
@@ -1021,7 +1035,7 @@
     <section id="view-finance" class="hidden finance-page" role="tabpanel"
              aria-labelledby="tab-finance" tabindex="0">
       <header class="view-heading">
-        <span class="finance-page-eyebrow">Exchange rates</span>
+        <span class="heading-meta muted">Exchange rates</span>
         <h1>Google Finance</h1>
         <p>Control the rates used for estimated USD values.</p>
         <a class="finance-source-link" href="https://www.google.com/finance/"
@@ -1218,6 +1232,92 @@
         </div>
 
       </section>
+
+      <!-- The exchange-rate sheet the RateX add-in reads (#2185, design #2186). -->
+      <section id="fx-sheet" class="finance-card"
+               aria-labelledby="fx-sheet-heading">
+        <div class="finance-section-heading">
+          <div>
+            <h2 id="fx-sheet-heading">Exchange-rate sheet</h2>
+            <p>Central-bank rates in a Google Sheet that the RateX add-in reads.</p>
+          </div>
+          <button id="fx-sheet-update" type="button"
+                  class="ghost compact finance-inline-action finance-action-button">
+            <svg class="sx-icon sm" aria-hidden="true"><use href="#material-sync"></use></svg>
+            <span>Update now</span>
+          </button>
+        </div>
+
+        <div id="fx-sheet-state" class="finance-rate-state" data-tone="neutral"
+             role="status" aria-live="polite">
+          <span class="finance-rate-state-copy">
+            <span class="finance-rate-state-dot" aria-hidden="true"></span>
+            <strong id="fx-sheet-state-title">Reading the rates</strong>
+          </span>
+          <span id="fx-sheet-state-detail"></span>
+        </div>
+
+        <div id="fx-sheet-facts" class="finance-rate-facts" aria-label="Sheet details">
+          <article class="finance-rate-fact">
+            <span>History</span>
+            <strong id="fx-sheet-history">0 rows</strong>
+          </article>
+          <article class="finance-rate-fact">
+            <span>Latest day</span>
+            <strong id="fx-sheet-latest">0 rows</strong>
+          </article>
+          <article class="finance-rate-fact">
+            <span>Written</span>
+            <strong id="fx-sheet-written">Not yet</strong>
+          </article>
+        </div>
+
+        <div class="fx-sheet-body">
+          <button id="fx-sheet-create" type="button" class="hidden">Create the sheet</button>
+          <button id="fx-sheet-restore" type="button" class="hidden">Restore the sheet</button>
+          <a id="fx-sheet-open" class="finance-source-link hidden" href="#"
+             target="_blank" rel="noopener noreferrer">
+            <span>mbi-lab Exchange Rates</span>
+            <svg class="sx-icon sm" aria-hidden="true"><use href="#material-open-in-new"></use></svg>
+          </a>
+          <div id="fx-sheet-link" class="fx-sheet-link hidden">
+            <label for="fx-sheet-tsv">Link for the add-in</label>
+            <div class="engine-url-field">
+              <svg class="sx-icon sm" aria-hidden="true"><use href="#material-link"></use></svg>
+              <input id="fx-sheet-tsv" class="tech" type="url" spellcheck="false"
+                     autocomplete="off"
+                     placeholder="https://docs.google.com/spreadsheets/d/e/…/pub?output=tsv"
+                     aria-describedby="fx-sheet-link-hint fx-sheet-copy-result">
+              <button id="fx-sheet-copy" class="ghost fx-sheet-copy" type="button">
+                <svg class="sx-icon sm" aria-hidden="true"><use href="#material-check"></use></svg>
+                <span>Save</span>
+              </button>
+            </div>
+            <p id="fx-sheet-link-hint" class="fx-sheet-hint">Paste it in the add-in's config sheet.</p>
+            <p id="fx-sheet-copy-result" class="fx-sheet-hint" role="status">&nbsp;</p>
+          </div>
+          <p id="fx-sheet-publish-step" class="text-sm job-tone-warning fx-sheet-note hidden"
+             role="note"><svg class="sx-icon inline-icon" aria-hidden="true"><use href="#material-warning"></use></svg>
+            <span id="fx-sheet-publish-text"></span></p>
+        </div>
+
+        <label class="finance-setting-row finance-toggle-row fx-sheet-auto-row"
+               for="fx-sheet-auto">
+          <span class="finance-setting-copy">
+            <strong>Keep the sheet up to date</strong>
+            <small>Checks for new rates every hour while Chrome is open.</small>
+          </span>
+          <span class="m3-switch">
+            <input id="fx-sheet-auto" type="checkbox" role="switch"
+                   aria-label="Keep the sheet up to date">
+            <span class="m3-switch-track" aria-hidden="true">
+              <span class="m3-switch-handle-container">
+                <span class="m3-switch-handle"></span>
+              </span>
+            </span>
+          </span>
+        </label>
+      </section>
       <div id="finance-msg" class="muted text-sm finance-message"
            role="status" aria-live="polite"></div>
       </div>
@@ -1231,21 +1331,23 @@
       <div class="profile-stage" id="profile-stage" aria-busy="true">
         <div class="profile-card" id="profile-card">
 
-          <!-- Checking: the mark and welcome stay stable; only the status line
-               changes. The Google action is hidden until Chrome answers. -->
-          <!-- The panel's opening frame. It is the one screen with nothing to
-               read, and a card frame around emptiness reads as an error — so
-               there is no card here, and no status sentence on screen. -->
+          <!-- The opening check (#1544): Supabase's LogoLoader alone until Chrome
+               answers, as Studio draws it while it learns who is signed in. Past the
+               2.5 s deadline, Studio's ShellFallback line and the card's Google button
+               appear under it. No card frame: there is no card until it is needed. -->
           <div class="profile-state" id="welcome-checking">
-            <div class="welcome-mark" aria-hidden="true"></div>
-            <div class="checking-copy">
-              <!-- Not an <h1>: the signed-in greeting owns the panel's heading,
-                   and this state is gone in a second. -->
-              <span class="checking-name">ScrapeX</span>
-              <span class="checking-tagline">where everything begins</span>
-              <div class="checking-bar" aria-hidden="true">
-                <span class="checking-bar-thumb"></span>
-              </div>
+            <!-- The mark's outline, design/x-mark.svg's own path, generated below the
+                 sprite as #x-mark-outline by tools/sync_design_assets.py. -->
+            <svg class="welcome-loader" viewBox="0 0 24 24" aria-hidden="true"
+                 focusable="false"><use href="#x-mark-outline"></use></svg>
+            <!-- Studio's ShellFallback (ShellFallback.tsx@86c813ec:12-43): once the
+                 check outlasts its deadline the loader stays and a sentence appears
+                 under it, here with the way on, which is Google's own button. -->
+            <div class="checking-help hidden" id="checking-help">
+              <p class="checking-help-text hidden" role="status" aria-live="polite"
+                 id="checking-help-text"></p>
+              <!-- The card's own #signin is moved here while the help shows, and back:
+                   one Google button, so every guard on it reaches the one he presses. -->
             </div>
             <!-- KEPT, AND HIDDEN, both halves on purpose.
                  The design deletes these from the screen, not from the page. A
@@ -1264,13 +1366,30 @@
             </p>
           </div>
 
-          <!-- Signed out: the one question this page can answer. -->
+          <!-- Signed out: Supabase's connect interstitial (#1544;
+               ui-patterns/connect-interstitials.mdx@86c813ec, InterstitialLayout.tsx:69-88).
+               One card for signing in, every failure and the way back: a blocked or
+               changed card says so in an Admonition above the button, a press that
+               failed in one line under it. -->
           <div class="profile-state hidden" id="welcome-signed-out">
-            <div class="welcome-mark" aria-hidden="true"></div>
-            <h1>Welcome to ScrapeX</h1>
-            <p class="welcome-purpose text-sm" id="signin-purpose">
-              Sign in to identify your account and use Google Drive features you choose.
-            </p>
+            <div class="signin-header">
+              <span class="signin-logo" aria-hidden="true"><span class="brand-logo lg"></span></span>
+              <div class="signin-heading">
+                <h1 class="signin-title">Connect your Google account</h1>
+                <p class="signin-description" id="signin-purpose">Used for Drive backups and Sheets exports</p>
+              </div>
+            </div>
+            <div class="signin-body">
+            <div class="admonition hidden" id="signin-blocked" role="alert">
+              <span class="admonition-icon" aria-hidden="true">
+                <svg class="sx-icon"><use href="#material-warning"></use></svg>
+              </span>
+              <div class="admonition-text">
+                <p class="admonition-title" id="signin-blocked-title"></p>
+                <p class="admonition-description" id="signin-blocked-description"></p>
+              </div>
+            </div>
+            <div class="signin-actions">
             <!-- Google's button, to Google's rules: the official pre-approved asset,
                  never recoloured or redrawn. See
                  developers.google.com/identity/branding-guidelines. -->
@@ -1287,8 +1406,13 @@
                    aria-hidden="true" width="720" height="160">
             </button>
             <p class="signin-status hidden" role="status" aria-live="polite" id="signin-status"></p>
-            <!-- Why it did not work, when it did not. -->
-            <p class="notice hidden" role="status" aria-live="polite" id="signin-problem"></p>
+            <!-- Why it did not work, when it did not: InterstitialActionError
+                 (InterstitialLayout.tsx@86c813ec:208-218). -->
+            <div class="signin-action-error hidden" id="signin-problem-box">
+              <p role="alert" id="signin-problem"></p>
+            </div>
+            </div>
+            </div>
           </div>
 
           <!-- Signed in. Account identity is the primary content, centred
@@ -1602,6 +1726,38 @@
         <div id="db-integrity-note" class="muted text-xs" role="status"></div>
       </div>
 
+      <!-- DB BROWSER FOR SQLITE: a way to look through this file, never a second
+           writer to it (CLAUDE.md: the warehouse write permission is exclusive).
+           Designed and approved on #1556 (placement D, option O1, 2026-11-26).
+
+           THE WARNING IS THE GUARD. DB Browser opens a file read-write unless
+           File › Open Database Read Only… (Ctrl+Shift+O) is chosen
+           (src/MainWindow.ui@v3.13.1:2395-2414); read-write, its first edit opens a
+           savepoint held until Write Changes or Revert Changes (its wiki,
+           Transactions), and SQLite allows one writer at a time (sqlite.org,
+           lang_transaction.html §2.1), so the engine's writes wait and then fail.
+           The glyph carries the warning colour and the words stay the foreground
+           (the mandate "Warning words readable at 12 px").
+
+           Shown while an engine runs. Copy database path copies the path the page's
+           own header shows, `state.warehousePath`, and is drawn only once that path
+           is known; the line under the buttons is the one live region, reserved
+           with &nbsp; so a result does not move what is below it. -->
+      <div class="card hidden" id="db-browser">
+        <div class="kv"><strong id="db-browser-title">DB Browser for SQLite</strong></div>
+        <p class="muted text-xs" id="db-browser-line">A free desktop app for looking through this database's tables.</p>
+        <p class="text-sm job-tone-warning" id="db-browser-warning" role="note"><svg class="sx-icon inline-icon" aria-hidden="true"><use href="#material-warning"></use></svg>
+          <strong>Open it read-only.</strong> In DB Browser, choose File › Open Database
+          Read Only… (Ctrl+Shift+O). If you open it any other way, one edit there stops
+          the engine from saving until you choose Revert Changes.</p>
+        <div class="cluster" id="db-browser-actions">
+          <button class="ghost compact" id="db-browser-copy" type="button">Copy database path</button>
+          <a class="button ghost compact icon-label" id="db-browser-download"
+             href="https://sqlitebrowser.org/dl/" target="_blank" rel="noreferrer"><span>Open download page</span><svg class="sx-icon sm" aria-hidden="true"><use href="#material-open-in-new"></use></svg></a>
+        </div>
+        <p class="muted text-xs" id="db-browser-result" role="status">&nbsp;</p>
+      </div>
+
       <div class="card">
         <strong>Size on disk</strong>
         <div id="db-sizes"></div>
@@ -1739,7 +1895,7 @@
       <div class="engine-detail-body">
         <!-- THE STATE, SAID ONCE, in the tone of the state. `data-tone` and not
              a class per tone: engineStatusFromState() already names its tones
-             ok / warn / danger / neutral. This replaces the badge-and-dot pair
+             ok / warn / danger / busy / neutral. This replaces the badge-and-dot pair
              AND the compatibility paragraph that restated the same mismatch a
              second time in a class no loaded stylesheet defined. -->
         <div class="engine-state-banner" id="engine-state-banner"
@@ -1756,8 +1912,33 @@
         </div>
 
         <section class="engine-spec-list" aria-label="Engine details">
+          <!-- ONE NOTE WHERE THE VERSION ROWS STAND while no engine has answered:
+               nothing can report them yet (ServiceVersionsSection.tsx@86c813ec:100-106
+               places such a note where the versions would be). The title is drawn only
+               when no engine is detected at all, where Download engine is the action:
+               the engine it installs carries its own Python and SQLite
+               (packaging/engine_entry.py), so neither is something he installs. The
+               panel has no Admonition atom, so the note is this list's own row (#1556,
+               approved 2026-11-26). -->
+          <div class="engine-spec-row hidden" id="engine-spec-versions-note">
+            <span class="engine-spec-note">
+              <span class="engine-spec-label"><strong id="engine-versions-note-title"></strong></span>
+              <small id="engine-versions-note-text"></small>
+            </span>
+          </div>
+          <!-- "VERSION", NOT "INSTALLED VERSION": project files are not installed, and
+               which of the two runs is the Build row's to say (#1556). The badge is
+               "Unreleased" when the running engine is newer than the published one,
+               as Studio marks a local build newer than the release
+               (LocalVersionPopover.tsx@86c813ec:45-46, 61-62); neutral, because the
+               amber badge fails text contrast in light (#1934). -->
           <div class="engine-spec-row" id="engine-spec-installed">
-            <span class="engine-spec-label">Installed version</span>
+            <span class="engine-spec-note">
+              <span class="engine-spec-label">
+                Version
+                <span class="badge hidden" id="engine-version-verdict"></span>
+              </span>
+            </span>
             <span class="engine-spec-value tech" id="engine-installed-version">—</span>
           </div>
           <!-- DIRECTLY UNDER THE VERSION, because the version is the row that
@@ -1967,7 +2148,9 @@
            (issue 439). Hidden until the engine has answered. -->
       <p class="muted text-xs hidden" id="engine-update-state"></p>
       <div class="engine-detail-actions" id="engine-detail-actions">
-        <button class="engine-action-primary" id="engine-download" type="button" disabled>
+        <!-- HIDDEN UNTIL THE FIRST ANSWER: nothing is offered before it (A9, #1556).
+             `updateEngineReleaseUI` draws it where it can be the answer. -->
+        <button class="engine-action-primary hidden" id="engine-download" type="button" disabled>
           <svg class="sx-icon sm" aria-hidden="true">
             <use href="#material-file-download"></use>
           </svg>
@@ -2004,6 +2187,95 @@
             <button id="console-open" class="button" type="button">
               Open the Console</button>
           </div>
+        </section>
+
+        <!-- THE DIESEL SHEET (#2198). The Console coordinates what the add-in reads (the
+             owner, 2026-12-19), and still never calls the engine (console.js:4): this card
+             reads only chrome.storage, and the service worker reads the engine and writes
+             Google (dieselalarm.js). The parts are the exchange-rate card's (#2186). -->
+        <section id="ds-sheet" class="finance-card" aria-labelledby="ds-sheet-heading">
+          <div class="finance-section-heading">
+            <div>
+              <h2 id="ds-sheet-heading">Diesel price sheet</h2>
+              <p>Every country's diesel price changes, in a Google Sheet that the add-in's
+                Diesel button reads.</p>
+            </div>
+            <button id="ds-sheet-update" type="button"
+                    class="ghost compact finance-inline-action finance-action-button">
+              <svg class="sx-icon sm" aria-hidden="true"><use href="#material-sync"></use></svg>
+              <span>Update now</span>
+            </button>
+          </div>
+
+          <div id="ds-sheet-state" class="finance-rate-state" data-tone="neutral"
+               role="status" aria-live="polite">
+            <span class="finance-rate-state-copy">
+              <span class="finance-rate-state-dot" aria-hidden="true"></span>
+              <strong id="ds-sheet-state-title">Reading the diesel prices</strong>
+            </span>
+            <span id="ds-sheet-state-detail"></span>
+          </div>
+
+          <div id="ds-sheet-facts" class="finance-rate-facts" aria-label="In the sheet">
+            <article class="finance-rate-fact">
+              <span>Countries</span>
+              <strong id="ds-sheet-countries">0</strong>
+            </article>
+            <article class="finance-rate-fact">
+              <span>Rows</span>
+              <strong id="ds-sheet-rows">0</strong>
+            </article>
+            <article class="finance-rate-fact">
+              <span>Written</span>
+              <strong id="ds-sheet-written">Not yet</strong>
+            </article>
+          </div>
+
+          <div class="fx-sheet-body">
+            <button id="ds-sheet-create" type="button" class="hidden">Create the sheet</button>
+            <button id="ds-sheet-restore" type="button" class="hidden">Restore the sheet</button>
+            <a id="ds-sheet-open" class="finance-source-link hidden" href="#"
+               target="_blank" rel="noopener noreferrer">
+              <span>mbi-lab Diesel Prices</span>
+              <svg class="sx-icon sm" aria-hidden="true"><use href="#material-open-in-new"></use></svg>
+            </a>
+            <div id="ds-sheet-link" class="fx-sheet-link hidden">
+              <label for="ds-sheet-tsv">Link for the add-in</label>
+              <div class="engine-url-field">
+                <svg class="sx-icon sm" aria-hidden="true"><use href="#material-link"></use></svg>
+                <input id="ds-sheet-tsv" class="tech" type="url" spellcheck="false"
+                       autocomplete="off"
+                       placeholder="https://docs.google.com/spreadsheets/d/e/…/pub?output=tsv"
+                       aria-describedby="ds-sheet-link-hint ds-sheet-save-result">
+                <button id="ds-sheet-save" class="ghost fx-sheet-copy" type="button">
+                  <svg class="sx-icon sm" aria-hidden="true"><use href="#material-check"></use></svg>
+                  <span>Save</span>
+                </button>
+              </div>
+              <p id="ds-sheet-link-hint" class="fx-sheet-hint">Paste it in the add-in's config sheet, in the SRC_Diesel row.</p>
+              <p id="ds-sheet-save-result" class="fx-sheet-hint" role="status">&nbsp;</p>
+            </div>
+            <p id="ds-sheet-note" class="text-sm job-tone-warning fx-sheet-note hidden"
+               role="note"><svg class="sx-icon inline-icon" aria-hidden="true"><use href="#material-warning"></use></svg>
+              <span id="ds-sheet-note-text"></span></p>
+          </div>
+
+          <label class="finance-setting-row finance-toggle-row fx-sheet-auto-row"
+                 for="ds-sheet-auto">
+            <span class="finance-setting-copy">
+              <strong id="ds-sheet-auto-name">Keep the diesel sheet up to date</strong>
+              <small id="ds-sheet-auto-hint">Checks for new diesel prices once a day while Chrome is open.</small>
+            </span>
+            <span class="m3-switch">
+              <input id="ds-sheet-auto" type="checkbox" role="switch"
+                     aria-labelledby="ds-sheet-auto-name" aria-describedby="ds-sheet-auto-hint">
+              <span class="m3-switch-track" aria-hidden="true">
+                <span class="m3-switch-handle-container">
+                  <span class="m3-switch-handle"></span>
+                </span>
+              </span>
+            </span>
+          </label>
         </section>
 
         <section class="card" aria-labelledby="console-datasets-title">
@@ -2600,7 +2872,7 @@
          aria-labelledby="workspace-menu-title">
     <header class="workspace-menu-head">
       <div>
-        <span class="workspace-menu-eyebrow">Full Workspace</span>
+        <span class="heading-meta muted">Full Workspace</span>
         <h2 id="workspace-menu-title">Open a workspace page</h2>
         <p>Detailed tools open in a full browser tab.</p>
       </div>
@@ -2672,9 +2944,10 @@
     </div>
   </div>
 
-  <!-- THE ONE QUESTION BEFORE AN IRREVERSIBLE PRESS, asked in the panel and not in the
-       browser's confirm(), whose "Cancel" meant KEEP on the one control named Cancel.
-       Supabase's ConfirmationModal (variant="destructive", cancelLabel/confirmLabel,
+  <!-- THE ONE QUESTION BEFORE A PRESS THAT CANNOT BE UNDONE OR THAT COSTS, asked in the
+       panel and not in the browser's confirm(), whose "Cancel" meant KEEP on the one
+       control named Cancel. Supabase's ConfirmationModal (variant destructive or default,
+       cancelLabel/confirmLabel,
        ConfirmationModal.tsx@86c813ec:27-62); an alertdialog with focus on the choice that
        changes nothing (WAI-ARIA APG). `askToConfirm` in app.js fills and opens it. -->
   <!-- A short confirmation after a change (#1596). Empty is hidden; always present,
@@ -2770,8 +3043,11 @@
     <div class="modal-card" role="alertdialog" aria-modal="true"
          aria-labelledby="confirm-title" aria-describedby="confirm-copy"
          id="confirm-dialog">
-      <h2 class="modal-title" id="confirm-title"></h2>
+      <h2 class="modal-title" id="confirm-title" tabindex="-1"></h2>
       <div class="modal-copy" id="confirm-copy"></div>
+      <!-- The figures a question rests on, as label-and-value pairs, outside the
+           description above so a screen reader reads them as pairs. -->
+      <dl class="modal-facts" id="confirm-facts" hidden></dl>
       <div class="modal-actions">
         <button class="ghost" type="button" id="confirm-keep"></button>
         <button class="danger" type="button" id="confirm-go"></button>
@@ -2835,6 +3111,9 @@
   </symbol>
   <symbol id="material-link" viewBox="0 0 24 24">
     <path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7a5 5 0 0 0 0 10h4v-1.9H7A3.1 3.1 0 0 1 3.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 1 1 0 6.2h-4V17h4a5 5 0 0 0 0-10z"/>
+  </symbol>
+  <symbol id="material-content-copy" viewBox="0 0 24 24">
+    <path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/>
   </symbol>
   <symbol id="material-insert-drive-file" viewBox="0 0 24 24">
     <path d="M6 2c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6H6zm7 7V3.5L18.5 9H13z"/>
@@ -2976,6 +3255,11 @@
   </symbol>
   </svg>
   <!-- SPRITE:END -->
+  <!-- MARK-OUTLINE:BEGIN generated by tools/sync_design_assets.py -->
+  <svg hidden aria-hidden="true">
+    <symbol id="x-mark-outline" viewBox="0 0 24 24"><path pathLength="100" d="M12 16l3.644 3.644a1.21 1.21 0 0 0 1.712 0l2.288 -2.288a1.21 1.21 0 0 0 0 -1.712l-3.644 -3.644l3.644 -3.644a1.21 1.21 0 0 0 0 -1.712l-2.288 -2.288a1.21 1.21 0 0 0 -1.712 0l-3.644 3.644l-3.644 -3.644a1.21 1.21 0 0 0 -1.712 0l-2.288 2.288a1.21 1.21 0 0 0 0 1.712l3.644 3.644l-3.644 3.644a1.21 1.21 0 0 0 0 1.712l2.288 2.288a1.21 1.21 0 0 0 1.712 0l3.644 -3.644"/></symbol>
+  </svg>
+  <!-- MARK-OUTLINE:END -->
 
   <!-- THE GLYPH MAP (#1056): the one declaration of which glyph each Workspace
        destination and each Engine-page candidate draws, read by app.js at
@@ -2999,7 +3283,7 @@
       "glyphs": [
         "menu", "menu_open", "dashboard", "storage", "trending_up", "history",
         "play_circle", "schedule", "sync", "file_download", "description",
-        "language", "link", "insert_drive_file", "shopping_cart", "file_upload",
+        "language", "link", "content_copy", "insert_drive_file", "shopping_cart", "file_upload",
         "photo_camera", "open_in_new", "arrow_back", "info", "tune",
         "account_circle", "security", "dns", "chevron_right", "filter_list",
         "more_vert", "arrow_upward", "arrow_downward", "check", "push_pin",

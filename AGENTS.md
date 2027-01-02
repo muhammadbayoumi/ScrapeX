@@ -11,8 +11,8 @@ your edits to `CLAUDE.md`, never to this file.
 
 # ScrapeX — how we change this code
 
-ScrapeX is contract-driven web data collection into a SQLite warehouse, publishing to the
-Google Sheet the mbiX Excel add-in reads (`scrapex/publish.py`, [README.md](README.md)). A
+ScrapeX is contract-driven web data collection into a SQLite warehouse, publishing to a
+Google Sheet (`scrapex/publish.py`, [README.md](README.md)). A
 second Sheet runs the other way — the Apps Script staging inbox `scrapex funnel-test`
 posts to (`scrapex/funnel.py` → `apps_script/` → `scrapex/ingest.py`). **It collects in
 categories; price is one of them, not the whole tool.**
@@ -54,18 +54,18 @@ categories; price is one of them, not the whole tool.**
   is not an answer to him.
 - **A capability and its control ship in one change.** A capability with no panel control
   has no control; and if the route 404s, do not draw the control. What he sees or does is
-  designed first through the **`design-the-experience` skill**: Supabase, or shown why not.
+  designed first through the **`mbi-design` skill**: Supabase, or shown why not.
 - **The panel is the operating system; everything else is an app, the engine included.**
   It is the only surface, it chooses which app runs a job, and it starts them —
   `extension/transport.js` sends `START_ENGINE` and `scrapex/native.py` obeys; the engine
   launches nothing. Every app is started that same way, through the one native host, so no
   app depends on another and dropping one costs nothing.
-- **An app brings its own way of working, and holds only the permissions it needs.**
-  Adding a project like Scrapy is worth it for its own network path and concurrency, not
-  to be wrapped in ours; ours grows where the external ones do not serve and neither
-  pauses the other. Choose per run by measured performance, not by authorship. More
-  permission than an app needs is a defect to fix, not a status to keep. Extending is an
-  entry in a registry, not a new module: `scrapex/connectors/factory.py`,
+- **An app brings its own way of working, and holds only the permissions it needs.** An
+  external engine takes only the source's information and where to store, and shares no
+  rule with us: requests, pace, concurrency, robots, agent and retries are its own design.
+  Ours grows where it does not serve and neither pauses the other. Choose per run by
+  measured performance, not by authorship. More permission than an app needs is a defect
+  to fix. Extending is a registry entry, not a new module: `scrapex/connectors/factory.py`,
   `scrapex/directories.py`, `scrapex/enrichment/providers/__init__.py`.
 - **The warehouse write permission is exclusive, and the panel cannot hold it.** One
   writer at a time, whichever app it is; the engine holds the write lock, and a second
@@ -123,25 +123,36 @@ categories; price is one of them, not the whole tool.**
   *skipped* until `pip install -e .[dev,browser]` and `python -m playwright install
   chromium`.
 - **Integration tests run the real `db/engine/schema.sql`**, never a fixture schema.
-- **Respect the politeness budget.** A crawl that hammers a site is a defect, and
-  `crawl_obey_disallow` ships at `0` (`scrapex/settings.py:99`): never set a source
-  `active: true`, or leave `robots` at its default, without his word.
+- **ScrapeX's engine respects the politeness budget.** A crawl that hammers a site is a
+  defect, and `crawl_obey_disallow` ships at `0` (`scrapex/settings.py:99`): never set a
+  source `active: true`, or leave `robots` at its default, without his word.
 - **A source is studied before anything is built from it, to one standard**: the
-  **`study-a-source` skill**, and the study lands in an issue.
+  **`study-a-source` skill**, and the study lands in an issue. One domain is one source,
+  always; its datasets divide inside it. Every source he names shows on Run from then on,
+  inactive, until it is studied and built.
 - **Never start a run you cannot watch to the end.** A crawl outlasts a session and holds
   the write lock while it runs.
+- **At 90% of a weekly limit, hand over before the limit stops you.** Read the limits
+  (`get_usage`) before a fan-out and at the end of each turn. From 90% of any of them, end
+  every turn with your own changes pushed to a branch you hold (never `main`, no mutation
+  left in) and one `HANDOVER` issue (`mbi-record`) kept current with where you stopped and
+  everything that is not code, so another machine can continue. A session that reads 90%
+  and has not been told yet tells the merge session, which tells every session that has run
+  since the weekly limit last reset, once.
+- **`README.md` carries only the basics, and each line of it stays true.** A change that
+  makes one false corrects it in the same PR.
 
 ## Review
 
 **Before every merge — green is not mergeable.** A change merges only when CI is green on
 the head it has right now — a recorded green expires — and the merge gate in the
-**`review` skill**, at the size its table sets, returns no *must fix* and no *should fix*.
+**`mbi-review` skill**, at the size its table sets, returns no *must fix* and no *should fix*.
 Run every review he asks for from that skill too.
 
 ## The tools, not the files
 
 **Never record findings, plans or progress in a repository markdown file.** Every kind of
-record, and every kind of question, has its command: the **`record-it` skill**.
+record, and every kind of question, has its command: the **`mbi-record` skill**.
 
 **A reference is not a record.** What a decision RESTS ON is in
 `docs/ENGINEERING-SOURCES.md` for the engine and `docs/DESIGN-SYSTEM-SOURCES.md` for the
@@ -163,13 +174,11 @@ is pip-installed editable against a checkout that may not be this worktree —
 the worktree root, and in a scratch script assert on a **symbol you just added**;
 `__file__` catches a misdirected import, never a misdirected edit.
 
-**One machine, two accounts: `gh auth switch` is global.** It repoints every session, and
-the others fail mid-run with `Repository not found` — GitHub answers 404, not 403, on a
-private repository the active token cannot see, so a wrong account reads as a deleted one.
-Ask `gh auth status` before believing it. Scope the account to your own process instead —
-`export GH_TOKEN=$(gh auth token --user <the repo's owner>)` — which `gh` obeys over the
-active account and `git` takes through its github.com-scoped helper. Every command is a
-new process, so put it in front of each, and never park it in a file to make it last.
+**One machine, two accounts: `gh auth switch` is global.** It repoints every session, so
+ask `gh auth status` before believing a failure. Scope the account to your own process
+instead — `export GH_TOKEN=$(gh auth token --user <the repo's owner>)` — which `gh` obeys
+over the active account and `git` takes through its github.com-scoped helper. Every command
+is a new process, so put it in front of each, and never park it in a file to make it last.
 
 **Never hash a repo file's raw bytes.** `.gitattributes` sets `* text=auto`, so the repo
 stores LF and Windows checks out CRLF. Normalise `b"\r\n"` → `b"\n"` first.
@@ -183,6 +192,6 @@ stores LF and Windows checks out CRLF. Normalise `b"\r\n"` → `b"\n"` first.
 - **Write it as an instruction, not a story.** One clear line. No dates, no quotes, no
   incident reports — the reason lives in the PR that added the rule.
 - **Delete one that stopped being true** before adding, and merge into an existing rule
-  rather than repeating it — but **never delete a control to make room**. Past 150 lines
+  rather than repeating it — but **never delete a control to make room**. Past 200 lines
   the next change here starts by pruning what no longer changes an action; if nothing can
   go, move detail to a comment beside the code or to a `.claude/` skill.

@@ -297,12 +297,22 @@ def test_site_columns_share_one_group_order_in_table_and_export(conn):
         [(product_id, *attribute) for attribute in attributes])
 
     expected = ["Description fact", "Spec A", "Spec Z", "Store fact"]
-    table_columns = [column["key"] for column
-                     in table_payload(conn, "ELSEWEDYSHOP")["columns"]]
-    assert [name for name in table_columns if name in expected] == expected
 
+    # The export keeps every site filter, in its group's order.
     header, _rows = export_source_table(conn, "ELSEWEDYSHOP")
     assert header[header.index("variant_ar") + 1:][:5] == ["Color", *expected]
+
+    # The table no longer draws a site filter for being one (#1835, #1828). It stays
+    # on the card and in the export until he promotes it.
+    def table_columns():
+        return [column["key"] for column in table_payload(conn, "ELSEWEDYSHOP")["columns"]]
+
+    assert not [name for name in table_columns() if name in expected]
+
+    # Promoted in any order, they come back in the group order the export prints.
+    for code in ("spec_z", "store_fact", "spec_a", "description_fact"):
+        fields.set_promotion(conn, "ELSEWEDYSHOP", code, True)
+    assert [name for name in table_columns() if name in expected] == expected
 
 
 def test_a_source_without_variations_gains_no_empty_axis_columns(conn):

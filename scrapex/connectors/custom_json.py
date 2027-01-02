@@ -92,14 +92,15 @@ enrichment declaration to be complete.
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 
 from ..config import SourceEntry
 from ..normalize import brand_pair, selling_unit_from
 from ..rowspec import ENRICHMENT, PRODUCT_PRICES, RowBuilder
-from ..units import Charter, Resolution, charter_for
+from ..units import Charter, Resolution, charter_for, refused_sizes
 from ..vocab import Availability, DetailGroup, ExtractKind, group_for_code
-from .base import CrawlBlocked, HttpFetcher, ScrapedTable
+from .base import CrawlBlocked, HttpFetcher, ScrapedTable, census_met
 
 # A page is 12 products; 8 pages today. This cap is a runaway guard, not a
 # limit — it sits far above the real page count so a pagination bug cannot spin.
@@ -282,6 +283,11 @@ def _total_pages(payload) -> int:
         return 1
 
 
+def _stated_total(payload) -> object:
+    """The total a page says the catalogue holds, as written; base.census_met reads it."""
+    return (payload.get("pagination") or {}).get("total") if isinstance(payload, dict) else None
+
+
 def _charter_fields(product: dict) -> dict[str, str | None]:
     """Expose family fields under the names declared by a source charter."""
     fields: dict[str, str | None] = {
@@ -324,23 +330,51 @@ def _resolution_values(resolution: Resolution | None) -> dict[str, str]:
 
 
 def _unit_values(product: dict, charter: Charter) -> dict[str, str]:
-    """Use a source charter when declared; otherwise preserve legacy agreement."""
+    """The legacy agreement rule, for a source that declares no charter.
+
+    A source with one has its unit decided on the built row, by
+    _replace_chartered_unit, because the charter's category gate reads the
+    category that row files (#1873)."""
     if charter:
-        return _resolution_values(charter.resolve(_charter_fields(product)))
+        return {}
     english = str(product.get("product_enname") or product.get("name_en") or "").strip()
     basis, unit = selling_unit_from(english, product.get("weight"))
     return {"unit": unit, "basis_quantity": basis}
 
 
-def _replace_chartered_unit(row: list[str], product: dict, charter: Charter) -> None:
-    """Let detail-only witnesses refine an already-built price row."""
+def _replace_chartered_unit(row: list[str], product: dict, charter: Charter) -> str | None:
+    """Let the charter decide a built price row's unit, from the list record and
+    again from the detail, whose attr_1/attr_3 witnesses the list does not carry.
+
+    Returns the category whose size the charter's gate refused (#1873), or None.
+    """
     if not charter:
-        return
-    for column, value in _unit_values(product, charter).items():
-        row[PRODUCT_PRICES.columns.index(column)] = value
+        return None
+    at = PRODUCT_PRICES.columns.index
+    decision = charter.decide({**_charter_fields(product),
+                               "category_path": row[at("category_path")],
+                               "category_path_ar": row[at("category_path_ar")]})
+    for column, value in _resolution_values(decision.resolution).items():
+        row[at(column)] = value
+    return decision.refused
+
+
+def _listed_id(product: dict) -> str:
+    """What identifies a product on a listing page: what its row is filed under."""
+    return str(product.get("product_id") or product.get("id") or product.get("sku") or "")
 
 
 class CustomJsonConnector:
+    # True once fetch has walked every page, every page stated the same total, and the
+    # walk met that many products (base.census_met). Read by capture, which marks what
+    # the walk did not find (#1841).
+    census_proven = False
+    # «met N of M stated», from base.census_met, which capture logs on every run (#2136).
+    census_count = ""
+    # The sizes the unit charter's category gate refused, by category, from
+    # units.refused_sizes, which capture logs on every run that refused one (#1873).
+    size_refusals = ""
+
     connector_id = "custom-json-api"
 
     def __init__(self, fetcher: HttpFetcher) -> None:
@@ -369,33 +403,57 @@ class CustomJsonConnector:
                 f"changed (top level: {keys})")
 
         pages = min(_total_pages(first), _MAX_PAGES)
+        totals = [_stated_total(first)]   # the total each page stated, first to last
         for page in range(2, pages + 1):
-            products += _items(self._fetcher.get(f"{endpoint}?page={page}").json())
+            body = self._fetcher.get(f"{endpoint}?page={page}").json()
+            products += _items(body)
+            totals.append(_stated_total(body))
+        met_all, self.census_count = census_met((_listed_id(p) for p in products), totals)
+        self.census_proven = pages == _total_pages(first) and met_all
 
         rows: list[list[str]] = []
         seen: set[str] = set()
         id_at = builder.header.index("external_product_id")
         sku_at = builder.header.index("external_sku")
+        filed_at = (builder.header.index("category_path"),
+                    builder.header.index("category_path_ar"))
         by_id: dict[str, list[str]] = {}
+        refused: list[str] = []
+        # The category each product's size was refused in, or None: the detail pass
+        # decides again where it reads one, so a product counts once (#1873).
+        gate: dict[str, str | None] = {}
         for product in products:
             row = self._row(builder, product, base, currency, vat,
                             source.default_region, charter)
             if row is None:
+                refused.append(_listed_id(product))
                 continue
             key = row[id_at]
             if key in seen:
                 continue   # the catalogue shifting mid-crawl can repeat one across a page edge
             seen.add(key)
+            gate[key] = _replace_chartered_unit(row, product, charter)
             rows.append(row)
             by_id[key] = row
 
         notes: list[str] = []
+        # A LISTING THAT FILES NO PRODUCT IS A CHANGED SHAPE, NOT AN UNFILED
+        # CATALOGUE (#2155's gate): with no `product_categories` the charter's gate
+        # refuses every size it covers. His answer of 2026-12-07 on #1873 keeps the
+        # run going, so the shape is named and the run goes on.
+        if charter.gated and rows and not any(row[at] for row in rows for at in filed_at):
+            notes.append(f"{endpoint}: no listed product states a category "
+                         f"({len(rows)} listed; product_categories absent or empty; "
+                         f"the first holds: {_shape(products[0])}) — every size the "
+                         f"unit charter reads only in a believed category is refused "
+                         f"this run")
         extra = RowBuilder(ENRICHMENT)
         detail_rows: list[list[str]] = []
 
         def price_table() -> ScrapedTable:
             return ScrapedTable(source.source_key, PRODUCT_PRICES.kind, endpoint,
-                                builder.header, rows, warnings=notes)
+                                builder.header, rows, warnings=notes,
+                                refused_products=refused)
 
         # A SECOND table, and the only thing that costs extra requests: the
         # per-product detail pass. Only when the manifest declares enrichment,
@@ -403,7 +461,7 @@ class CustomJsonConnector:
         if any(spec.kind == ExtractKind.ENRICHMENT for spec in source.extract):
             try:
                 detail_rows = self._detail_rows(extra, products, endpoint, base,
-                                                by_id, sku_at, notes, charter)
+                                                by_id, sku_at, notes, charter, gate)
             except CrawlBlocked:
                 # Stopping mid-detail must not ALSO throw away the prices we
                 # already read. capture.py journals a table the moment it is
@@ -412,6 +470,8 @@ class CustomJsonConnector:
                 # 87 products and losing them to a pause at product 40.
                 yield price_table()
                 raise
+        self.size_refusals = refused_sizes(
+            Counter(category for category in gate.values() if category is not None))
         yield price_table()
         if detail_rows:
             yield ScrapedTable(source.source_key, ENRICHMENT.kind, endpoint,
@@ -419,7 +479,8 @@ class CustomJsonConnector:
 
     def _detail_rows(self, builder: RowBuilder, products: list, endpoint: str,
                      base: str, price_rows: dict[str, list[str]], sku_at: int,
-                     notes: list[str], charter: Charter) -> list[list[str]]:
+                     notes: list[str], charter: Charter,
+                     gate: dict[str, str | None]) -> list[list[str]]:
         """One GET per product: the enrichment the LIST endpoint does not carry.
 
         87 products = 87 extra requests through the shared HttpFetcher (rate
@@ -480,14 +541,15 @@ class CustomJsonConnector:
             if detail is not None:
                 # Detail carries SIKA's attr_1/attr_3 witnesses. Merge with the
                 # list record so a thin response cannot erase its product name.
-                _replace_chartered_unit(price_rows[pid], {**product, **detail}, charter)
+                gate[pid] = _replace_chartered_unit(price_rows[pid], {**product, **detail},
+                                                    charter)
         return rows
 
     @staticmethod
     def _row(builder: RowBuilder, product: dict, base: str, currency: str, vat: str,
              region: str, charter: Charter):
         regular, sale, effective = _prices(product)
-        pid = str(product.get("product_id") or product.get("id") or product.get("sku") or "")
+        pid = _listed_id(product)
         if not effective or not pid:
             return None  # unpriced or unidentifiable — skip, don't emit empty required
         # /products/{id} verified live on 2026-07-20; /product/{id} returns 404.

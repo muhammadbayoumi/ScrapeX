@@ -53,10 +53,21 @@ def _engine_path(args: argparse.Namespace) -> Path:
 
 def _cmd_init_db(args: argparse.Namespace) -> int:
     if not args.db:
+        # A BACKUP FIRST, AS AT THE ENGINE'S START (#2113). The registry's own errors send
+        # a reader here ("delete it and run 'scrapex init-db'"), and `defaults()` names his
+        # warehouse, so a bare `registry.initialize()` migrated it with no copy beside it,
+        # and a migration may delete rows (0028 does). The corruption scan stays on: this
+        # is a command run on purpose, not a start that must answer fast.
         registry = DatabaseRegistry.defaults()
-        applied = registry.initialize()
-        print(f"Engine database at {registry.engine.path}: "
-              f"applied {applied[registry.engine.kind] or 'none'}")
+        if not _make_ready(registry, integrity=True):
+            return 1
+        # AND THE POINTER, as `registry.initialize()` wrote it. `ensure_ready` writes one
+        # only for a file it has just created, and `database-status`, `backup-databases`
+        # and `restore-database` answer a missing pointer by sending the reader here: on a
+        # current warehouse with none, the two would send him back and forth for ever.
+        # `write` scans the file once more before it names it (`verify`).
+        registry.write()
+        print(f"Engine database at {registry.engine.path}: up to date")
         return 0
     db_path = Path(args.db)
     with dbmod.write_lock(db_path):
@@ -157,9 +168,10 @@ def _cmd_backup_databases(args: argparse.Namespace) -> int:
 def _cmd_restore_database(args: argparse.Namespace) -> int:
     registry = DatabaseRegistry.read(Path(args.registry) if args.registry else REGISTRY_FILE)
     displaced = registry.engine.restore(Path(args.backup))
+    kept = f" The replaced database remains at {displaced}." if displaced else ""
     print(
-        f"Restored the engine database from {args.backup}. The replaced database "
-        f"remains at {displaced}. Restart ScrapeX, then run database-status."
+        f"Restored the engine database from {args.backup}.{kept} Restart ScrapeX, "
+        "then run database-status."
     )
     return 0
 
@@ -326,11 +338,12 @@ _DATA_PAGE_RULES = """
 4. **Presence is per source.** A column appears only where that source's own
    rows fill it — no global gate. A shop with no geography shows no Country
    column; a source with no variations gains no axis columns.
-5. **The owner moves fields between the two places.** Choose Columns has two
-   zones; hiding a field moves it into the container rather than losing it. It
-   is reachable from the side panel and from the web page, and both write the
-   same order — the panel is the control room, and nothing it cannot do may
-   live on the page.
+5. **The owner moves fields between the two places.** Choose Columns has a
+   zone for each place, and three for the facts that can be made columns:
+   details, site filters and variation axes. Hiding a field moves it into the
+   container rather than losing it. It is reachable from the side panel and
+   from the web page, and both write the same order — the panel is the control
+   room, and nothing it cannot do may live on the page.
 6. **An order you arranged is yours.** Until you move a column, the table shows
    the agreed order above and we may improve it. The moment you do, that
    arrangement wins on every surface and no update replaces it. Each screen
@@ -368,6 +381,7 @@ def _render_data_page_schema() -> str:
     when the committed file no longer matches.
     """
     from . import reports
+    from .fields import COLUMNS_ON_THE_CARD
     from .vocab import BLOCK_ORDER, DETAIL_GROUP_ORDER
 
     heading = {
@@ -397,24 +411,41 @@ def _render_data_page_schema() -> str:
         "of it.",
         "",
     ]
+
+    def row(key: str, label: str) -> str:
+        note = (reports.COLUMN_NOTES.get(key) or "").strip()
+        note = " ".join(note.split())
+        if len(note) > 150:
+            note = note[:147].rstrip() + "…"
+        return f"| {label or key} | {note or '—'} |"
+
     columns = reports.browse_columns()
     for block in BLOCK_ORDER:
+        # A card column is ruled under its card section below, not here (#1828).
         members = [(key, label) for key, label in columns
-                   if reports.COLUMN_BLOCK[key] is block]
+                   if reports.COLUMN_BLOCK[key] is block and key not in COLUMNS_ON_THE_CARD]
         if not members:
             continue
         lines += [heading[block.value], "", "| column | what it means |", "|---|---|"]
-        for key, label in members:
-            note = (reports.COLUMN_NOTES.get(key) or "").strip()
-            note = " ".join(note.split())
-            if len(note) > 150:
-                note = note[:147].rstrip() + "…"
-            lines.append(f"| {label or key} | {note or '—'} |")
+        lines += [row(key, label) for key, label in members]
         lines.append("")
     lines += [
         f"Category levels are generated: `CATEGORY_LEVELS = {reports.CATEGORY_LEVELS}`,",
         "so raising the ceiling is one line and this table follows it.",
         "",
+        "## The columns on the card",
+        "",
+        "**The table leaves these columns to the card under it**, each in the section",
+        "the engine names for it, until the owner moves one to the table in Choose",
+        "Columns. Every price table has the same list; a source fills more of it or less.",
+        "",
+    ]
+    for section in dict.fromkeys(COLUMNS_ON_THE_CARD.values()):
+        lines += [f"**{section}**", "", "| column | what it means |", "|---|---|"]
+        lines += [row(key, label) for key, label in columns
+                  if COLUMNS_ON_THE_CARD.get(key) == section]
+        lines.append("")
+    lines += [
         "## The container, and what is filed where",
         "",
         "**The container answers \"what is this one thing?\"** — what describes a single",
@@ -554,7 +585,7 @@ def _cmd_sources(args: argparse.Namespace) -> int:
     installation has no database (`R-23` calls that the normal first run), and a
     report that needs data before it can list what could produce data is a report a
     new user cannot use. So the products half comes from the contract file and the
-    contractors half is added only if a warehouse is actually there.
+    organizations half is added only if a warehouse is actually there.
     """
     from . import sourceboard
 
@@ -575,14 +606,14 @@ def _cmd_sources(args: argparse.Namespace) -> int:
         if conn is None:
             print("no warehouse yet, so only the contract file is listed. "
                   "Run 'scrapex init-db' to create one.\n")
-        print(f"{'state':<11} {'category':<12} {'source':<18} "
+        print(f"{'state':<11} {'category':<13} {'source':<18} "
               f"{'collector':<26} registry")
         for one in found:
             print(one)
         print()
         for category_name, states in sorted(sourceboard.summary(found).items()):
             counts = ", ".join(f"{n} {state}" for state, n in sorted(states.items()))
-            print(f"  {category_name:<12} {counts}")
+            print(f"  {category_name:<13} {counts}")
         # SAID OUT LOUD, because it is the answer to half his question: the state
         # that means "on the list, waiting its turn" is implemented and empty.
         if not any(one.state == "registered" for one in found):
@@ -895,6 +926,29 @@ def _upgrade_what_is_only_behind(registry, report: dict) -> dict:
     return report
 
 
+def _make_ready(registry, *, integrity: bool) -> bool:
+    """The one way a command readies the warehouse at its default path: create it when
+    it is missing, back it up and migrate it when it is only behind, and otherwise name
+    every fault. `scrapex ui` and `scrapex init-db` both come through here, so neither
+    can advance a file the other would have copied first (#2113).
+
+    `integrity` is `registry.ensure_ready`'s: the engine's start asks identity only.
+    """
+    report = registry.ensure_ready(integrity=integrity)
+    for kind in report["created"]:
+        print(f"created the {kind} database")
+    if not report["ok"]:
+        # A schema that is merely behind is setup, not a fault the owner must go and fix.
+        report = _upgrade_what_is_only_behind(registry, report)
+    if not report["ok"]:
+        for state in report["databases"].values():
+            if not state["ok"]:
+                print(f"error: the {state['kind']} database is "
+                      f"{state['status'].lower()} — {state['action']}",
+                      file=sys.stderr)
+    return report["ok"]
+
+
 def _cmd_ui(args: argparse.Namespace) -> int:
     # THE ENGINE FIRST OF ALL. Launched from the Startup folder it runs
     # under pythonw, which hands the process no stdout and no stderr at
@@ -930,19 +984,7 @@ def _cmd_ui(args: argparse.Namespace) -> int:
         # page's Check integrity still runs it, and an upgrade still scans after it
         # migrates. All three skip it together: a pre-check that passed a file the
         # engine then refused would start a process that exits at once.
-        report = registry.ensure_ready(integrity=False)
-        for kind in report["created"]:
-            print(f"created the {kind} database")
-        if not report["ok"]:
-            # Starting the engine IS the setup, and a schema that is merely
-            # behind is setup rather than a fault the owner must go and fix.
-            report = _upgrade_what_is_only_behind(registry, report)
-        if not report["ok"]:
-            for state in report["databases"].values():
-                if not state["ok"]:
-                    print(f"error: the {state['kind']} database is "
-                          f"{state['status'].lower()} — {state['action']}",
-                          file=sys.stderr)
+        if not _make_ready(registry, integrity=False):
             return 1
         db_path = registry.engine.path
     else:

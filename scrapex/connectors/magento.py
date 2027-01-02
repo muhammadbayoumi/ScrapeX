@@ -30,14 +30,15 @@ So a configurable row is stored at 50.4 with tax_included=0 and reads "Excl.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable
 
 from ..config import SourceEntry
 from ..normalize import option_axes_json, option_fingerprint, selling_unit_from, strip_markup
 from ..rowspec import ENRICHMENT, PRODUCT_PRICES, RowBuilder
-from ..units import charter_for
+from ..units import charter_for, refused_sizes
 from ..vocab import Availability, DisplayMethod, ExtractKind, group_for_code
-from .base import CrawlBlocked, HttpFetcher, ScrapedTable, declare_frontier
+from .base import CrawlBlocked, HttpFetcher, ScrapedTable, census_met, declare_frontier
 
 PAGE_SIZE = 100
 
@@ -51,6 +52,9 @@ class GraphqlRefused(RuntimeError):
     page a crawl reported clean over a truncated catalogue. Raised instead, the run
     fails with the store's own words; jobs.py isolates the source, as it does
     `SitemapUnreadable`.
+
+    Raised too where the store will not state its weight unit and a charter
+    confirms on that answer (#1833): see `_weight_unit`.
     """
 
 # configurable_options carries the site's own NAME for each variant axis
@@ -83,6 +87,7 @@ _QUANTITY_FACTS = ("is_qty_decimal min_sale_qty qty_increments "
 
 _QUERY_TEMPLATE = """query($pageSize:Int!,$currentPage:Int!){{
   products(filter:{{price:{{from:"0"}}}},pageSize:$pageSize,currentPage:$currentPage){{
+    total_count
     page_info{{current_page total_pages}}
     items{{
       __typename uid sku name url_key stock_status
@@ -180,7 +185,8 @@ _AGGREGATIONS_QUERY = """query{products(filter:{price:{from:"0"}},pageSize:1,cur
 # "lbs" renders lbs with nothing here changing, and a crawl that cannot reach
 # this answer publishes no basis at all rather than a number with a unit we
 # assumed — the same rule selling_unit_from already applies when a name and a
-# weight disagree.
+# weight disagree. Where a charter confirms on this answer, the crawl stops here,
+# before any other request: see `fetch`.
 #
 # One request per crawl, and unlike aggregations it runs on EVERY crawl: this
 # one qualifies a price, so a prices-only run needs it as much as an enriched
@@ -311,6 +317,12 @@ def _clean(html: str) -> str:
     return strip_markup(html)
 
 
+def _description_ar(product: dict | None) -> str:
+    """The product's Arabic description as text: what the description_ar detail
+    stores and what a charter reads, one answer so the two cannot differ."""
+    return _clean(((product or {}).get("description") or {}).get("html") or "")
+
+
 def _classification(product: dict) -> tuple[str, str]:
     """(category_path, category_external_id) — the DEEPEST filing the site states.
 
@@ -410,13 +422,12 @@ def _quantity_facts(child: dict) -> tuple[str, str, str]:
     states them — and "" wherever it states nothing.
 
     NOTHING IS DERIVED HERE. madar's rebar publishes weight 1000 with a 0.25
-    minimum in 0.05 steps and never writes «طن» anywhere a crawl can reach
-    (verified exhaustively 2026-07-29: member and parent attributes,
-    description, short_description, every meta field, both category
-    descriptions, both store views, and the full rendered page). The owner
-    ruled «الحقائق الخام فقط» — raw facts only — so this returns the numbers
-    and lets the display layer say "per 1,000 kg". Turning them into a unit
-    would put a word on the row that the shop has never printed.
+    minimum in 0.05 steps. On 2026-07-29 it wrote «طن» nowhere a crawl could
+    reach; by the crawl of 2026-10-25 its own descriptions said «يباع بالطن»,
+    and the unit now comes from that sentence through the charter (sources.yaml,
+    MADAR's sold_by witness), never from these numbers. The owner ruled
+    «الحقائق الخام فقط» — raw facts only — so this returns the numbers as stated
+    and leaves the unit to whatever the shop says in words.
 
     Magento's default for a product nobody configured is min_sale_qty 1 /
     qty_increments 1, which says nothing; it is stored anyway rather than
@@ -455,24 +466,26 @@ def _spec_size(product: dict | None) -> str:
     return ""
 
 
-def _apply_charter(row: list[str], charter, product: dict | None = None) -> None:
+def _apply_charter(row: list[str], charter, product: dict | None = None) -> str | None:
     """Let a declared charter decide the unit, from the row this crawl built.
 
     Applied AFTER the row exists rather than inside the three call sites of
     normalize.selling_unit_from, because that function serves other families
     and its agreement rule is right for them: a name stating a kg quantity that
     matches the weight field. What it cannot do is read a unit the shop states
-    in two fields, or a container it names in an option value — and those are
-    the two ways madar speaks. Measured over its 3,537 offers: the old rule
-    reaches 92, this reaches 3,532.
+    in two fields, a container it names in an option value, or a sentence in its
+    description — and those are the ways madar speaks. Measured over its 3,537
+    offers on 2026-08-03: the old rule reaches 92, this reaches 3,532.
 
     A source with no charter is untouched, so nothing outside madar moves.
+
+    Returns the category whose size the charter's gate refused (#1873), or None.
     """
     if not charter:
-        return
+        return None
     columns = PRODUCT_PRICES.columns
     at = columns.index
-    resolution = charter.resolve({
+    decision = charter.decide({
         "weight": row[at("weight")],
         "weight_unit": row[at("weight_unit")],
         "variant_axes": row[at("variant_axes")],
@@ -485,9 +498,28 @@ def _apply_charter(row: list[str], charter, product: dict | None = None) -> None
         # printed on every variant is how a family's figure becomes each
         # member's, which is the mistake reports.py already names in writing.
         "spec_size": _spec_size(product),
+        # Not a row column either: the product's Arabic description. Where it
+        # says «يباع بالطن» the shop may be stating what one of the price is; the
+        # charter decides whether to believe it, and madar's asks the weight to
+        # agree first.
+        "description_ar": _description_ar(product),
+        "category_path": row[at("category_path")],
+        "category_path_ar": row[at("category_path_ar")],
     })
+    resolution = decision.resolution
+    refused = decision.refused
     if resolution is None:
-        return
+        # The charter read nothing, so a unit the row holds is the pre-charter
+        # rule's: normalize.selling_unit_from, reading a kg from the child's name
+        # where the weight agrees. A name is a size the gate covers, so outside a
+        # believed category that kg is refused with the rest rather than kept
+        # (#1873). Inside one it stands, as 1640's 25 kg does.
+        if refused is None and row[at("unit")] and not charter.believes(decision.category):
+            refused = decision.category
+        if refused is not None:
+            row[at("unit")] = ""
+            row[at("basis_quantity")] = ""
+        return refused
     row[at("unit")] = resolution.unit
     row[at("basis_quantity")] = resolution.basis
     row[at("selling_unit_raw")] = resolution.raw
@@ -497,11 +529,22 @@ def _apply_charter(row: list[str], charter, product: dict | None = None) -> None
     row[at("content_unit")] = resolution.content_unit
     row[at("unit_basis_provenance")] = resolution.provenance
     row[at("unit_basis_witness")] = resolution.witness
+    return refused
 
 
 
 
 class MagentoGraphqlConnector:
+    # True once fetch has walked every listing page the store said it has, every page
+    # stated the same total_count, and the walk met that many products (base.census_met).
+    # Read by capture, which marks what the walk did not find (#1841, #2136).
+    census_proven = False
+    # «met N of M stated», from base.census_met, which capture logs on every run (#2136).
+    census_count = ""
+    # The sizes the unit charter's category gate refused, by category, from
+    # units.refused_sizes, which capture logs on every run that refused one (#1873).
+    size_refusals = ""
+
     connector_id = "magento-graphql"
 
     def __init__(self, fetcher: HttpFetcher) -> None:
@@ -532,6 +575,26 @@ class MagentoGraphqlConnector:
         }
         notes: list[str] = []
         ctx["notes"] = notes
+        # The unit the shop states its weights in, read once and stamped on
+        # every row that carries a weight — the qualifier travels with the
+        # number it qualifies, same rule as `currency`.
+        #
+        # ASKED FIRST, BECAUSE A CHARTER THAT CONFIRMS ON THIS ANSWER CANNOT RUN WITHOUT
+        # IT. Every row it confirms would be refused at once, not because the shop said
+        # anything new but because one side request failed: 143 of madar's offers would
+        # lose the tonne, each writing an observation though no price moved, and his
+        # warehouse holds a run where exactly this answer came back blank (crawl_run
+        # 109). So the run stops before any other request, with no offer moved and the
+        # reason on the job.
+        ctx["weight_unit"] = self._weight_unit(
+            endpoint, notes,
+            required=any(confirm and confirm["unit_field"] == "weight_unit"
+                         for confirm in (charter.confirms if charter else ())))
+        # NOT REQUIRED, by his answer of 2026-12-07 on #1873 («أكمل الزحف كما في
+        # main»): a tree that fails or names nothing leaves the run going, as on
+        # main, with the warning its reader appends naming the failure. Every size
+        # a gated witness reads is then refused for the run, and size_refusals
+        # counts them.
         ctx["paths"] = self._category_map(endpoint, source, notes)
         # The SAME tree, read in English: leaf uids are store-independent, so
         # one extra categoryList query relabels every path the walk already
@@ -549,11 +612,12 @@ class MagentoGraphqlConnector:
         ctx["details_en"] = english.get("details", {})
         # The brand is HALF this store's, and the other half is in the price key.
         # So a failed English pass may not be allowed to publish the Arabic half
-        # alone: that keeps the field set identical while the digest changes,
-        # which the history layer can only read as a price change — on prices
-        # that never moved, into an append-only table. Suppressing BOTH halves
-        # drops `brand` out of the key's field set instead, and the run is then
-        # told apart as fields_changed, which is what actually happened.
+        # alone, as if it were the whole brand: the field set would stay identical
+        # while the digest changed, a key saying the brand changed when only a
+        # request failed. Suppressing BOTH halves drops `brand` out of the key's
+        # field set instead, which says the source told us less this run, which is
+        # what actually happened. Neither opens a price period: a period follows
+        # the price and its currency alone (#1903).
         #
         # Only when enrichment was asked for: without it details_en is empty by
         # design every run, the pair is Arabic-only every run, and suppressing it
@@ -571,12 +635,20 @@ class MagentoGraphqlConnector:
                 "when the store answers restores it")
         ctx["axis_labels_en"] = english["axis_labels"]
         ctx["axis_values_en"] = english["axis_values"]
-        # The unit the shop states its weights in, read once and stamped on
-        # every row that carries a weight — the qualifier travels with the
-        # number it qualifies, same rule as `currency`.
-        ctx["weight_unit"] = self._weight_unit(endpoint, notes)
         query = _QUERY_ENRICHED if wants_enrichment else _QUERY
         fetched: list[dict] = []      # kept so enrichment needs no second fetch
+        met: list[str] = []           # every uid the walk met, priced or not
+        totals: list = []             # the total_count each page stated, first to last
+        reached = False               # the last page the store stated was read
+        refusals: Counter[str] = Counter()   # offers whose size the gate refused, by category
+        # The row keys whose refusal is already counted. An offer is counted once,
+        # however many pages list its product: a catalogue that shifts mid-walk
+        # repeats one across a page edge (#2136), the walk builds its rows again,
+        # and counting the second build said the same offer lost its size twice
+        # (finding 7 of #2156). Keyed on the row's identity, so a parent's members
+        # stay the distinct offers they are; custom_json holds the same one-per-
+        # listed-product rule through its `seen` set.
+        counted: set[tuple[str, str]] = set()
         page = 1
         while True:
             token = f"page-{page}"
@@ -610,10 +682,23 @@ class MagentoGraphqlConnector:
             # quiet data loss the warnings exist to prevent.
             before = len(notes)
             page_rows: list[list[str]] = []
+            page_refused: list[str] = []
             for product in items:
+                met.append(str(product.get("uid") or ""))
                 made = self._product_rows(builder, product, ctx)
+                if not made:
+                    page_refused.append(str(product.get("uid") or ""))
                 for built in made:
-                    _apply_charter(built, charter, product)
+                    refused = _apply_charter(built, charter, product)
+                    if refused is not None:
+                        # One refusal is one OFFER: the row's identity is the key
+                        # (finding 7 of #2156), never the product's uid — two
+                        # members of one parent are two offers the gate refused.
+                        key = (built[PRODUCT_PRICES.columns.index("external_product_id")],
+                               built[PRODUCT_PRICES.columns.index("external_variant_id")])
+                        if key not in counted:
+                            counted.add(key)
+                            refusals[refused] += 1
                 page_rows.extend(made)
                 if made and wants_enrichment:
                     # Details hang off the PRICE row's product, so the
@@ -633,8 +718,11 @@ class MagentoGraphqlConnector:
                 warnings=list(notes) if page == 1 else notes[before:],
                 defects=list(defects),
                 page_token=token,
+                refused_products=page_refused,
             )
-            total_pages = ((products.get("page_info") or {}).get("total_pages")) or page
+            totals.append(products.get("total_count"))
+            stated_pages = (products.get("page_info") or {}).get("total_pages")
+            total_pages = stated_pages or page
             # The store has just told us how many listing pages there are, so
             # from here the crawl's size is known rather than guessed. Declared
             # every page (expect_requests only ever raises the number) because
@@ -644,14 +732,23 @@ class MagentoGraphqlConnector:
                              len([p for p in range(page + 1, int(total_pages) + 1)
                                   if f"page-{p}" not in self.skip_tokens]))
             if page >= total_pages:
+                # The last page the STORE said it has. One that states no count has
+                # not said this page was its last.
+                reached = bool(stated_pages)
                 break
             page += 1
+        met_all, self.census_count = census_met(met, totals)
+        self.census_proven = reached and met_all
+        self.size_refusals = refused_sizes(refusals)
         # The details the same responses already carried — descriptions and
         # per-variant weights — cost no extra request. Only when the manifest
         # asks (same gate as the woo connector).
         if wants_enrichment:
             extra = RowBuilder(ENRICHMENT)
             attribute_rows: list[list[str]] = []
+            # Every price table has been yielded by now, so a note raised from
+            # here on reaches the run only on the details table (#1836).
+            raised_from = len(notes)
             filterable = self._filterable(endpoint, notes)
             # The human label for EVERY attribute, in each store's own
             # words — «المصنع» beside "Manufacturer" — where the facet list
@@ -682,11 +779,12 @@ class MagentoGraphqlConnector:
                     "information by default — decide where they belong and "
                     "add them to vocab._DETAIL_GROUP_BY_CODE: "
                     + ", ".join(sorted(unknown_codes)[:20]))
-            if attribute_rows:
+            raised = notes[raised_from:]
+            if attribute_rows or raised:
                 yield ScrapedTable(
                     source_key=source.source_key, kind=ENRICHMENT.kind,
                     source_url=endpoint, header=extra.header,
-                    rows=attribute_rows,
+                    rows=attribute_rows, warnings=raised,
                 )
 
     def _attribute_labels(self, endpoint: str, store: str | None,
@@ -775,7 +873,7 @@ class MagentoGraphqlConnector:
             found[code] = str(aggregation.get("label") or "") or code
         return found
 
-    def _weight_unit(self, endpoint: str, notes: list) -> str:
+    def _weight_unit(self, endpoint: str, notes: list, required: bool = False) -> str:
         """The unit this store states its `weight` values in — or "" if it won't say.
 
         One request per crawl, on every crawl. The answer qualifies a NUMBER
@@ -784,22 +882,30 @@ class MagentoGraphqlConnector:
         display layer shows no basis at all, and the price cell reads exactly
         as it does today. That is the same refusal selling_unit_from makes when
         a name and a weight disagree — publishing 1000 with a unit nobody
-        stated is the one outcome this whole change exists to avoid.
+        stated is the one outcome this whole change exists to avoid. A source
+        whose charter confirms on this answer goes further: `required` stops the
+        run here, naming what the store answered, because this may be the first
+        request a dead site fails.
         """
+        stated, why = "", ""
         try:
             answer = (self._fetcher.post(endpoint, json={"query": _STORE_CONFIG_QUERY})
                       .json() or {})
+            stated = str((((answer.get("data") or {}).get("storeConfig")) or {})
+                         .get("weight_unit") or "")
+            if not stated:
+                why = "storeConfig published no weight_unit"
         except CrawlBlocked:
             raise
         except Exception as exc:
-            notes.append(f"the store did not state the unit of its weights ({exc}) "
-                         "— prices quoted against a weight show no basis this run")
-            return ""
-        stated = str((((answer.get("data") or {}).get("storeConfig")) or {})
-                     .get("weight_unit") or "")
-        if not stated:
-            notes.append("storeConfig published no weight_unit — prices quoted "
-                         "against a weight show no basis this run")
+            why = f"the store did not state the unit of its weights ({exc})"
+        if why and required:
+            raise GraphqlRefused(
+                f"Stopped before reading the catalogue: {why}. This source's unit charter "
+                f"confirms on that answer, and every unit it confirms would be lost for "
+                f"this run ({endpoint})")
+        if why:
+            notes.append(f"{why} — prices quoted against a weight show no basis this run")
         return stated
 
     def _english_names(self, endpoint: str, notes: list,
@@ -821,12 +927,9 @@ class MagentoGraphqlConnector:
         owner's rule is that a translation the site publishes and we drop is a
         defect, and this store publishes every axis twice.
 
-        Failure degrades to Arabic-only WITH a note. That used to end "prices are
-        never at stake", and it stopped being true the day the brand entered the
-        price key: half a pair («السويدي» without "SWEDY") hashes to a different
-        digest under an UNCHANGED field set, which reads as every offer's price
-        moving. `ok` is therefore part of the answer, and the caller suppresses
-        the pair rather than publishing half of it — see _manufacturer.
+        Failure degrades to Arabic-only WITH a note. `ok` is part of the answer, and
+        the caller suppresses the brand pair WHOLE rather than store half of it,
+        a brand the shop did not publish — see _manufacturer.
         """
         names: dict[str, str] = {}
         axis_labels: dict[str, str] = {}
@@ -938,6 +1041,12 @@ class MagentoGraphqlConnector:
         except Exception as exc:
             notes.append(f"english category tree unavailable — classification "
                          f"stays Arabic-only this run: {exc}")
+            return labels
+        # An answer that names no category is the same loss, and is said the same
+        # way rather than read as a store with no English names (#2155's gate).
+        if not labels:
+            notes.append("english category tree named no category — classification "
+                         "stays Arabic-only this run")
         return labels
 
     def _category_map(self, endpoint: str, source: SourceEntry,
@@ -994,8 +1103,24 @@ class MagentoGraphqlConnector:
                     body = {"query": _LEAF_PRODUCTS_QUERY,
                             "variables": {"uid": uid, "pageSize": PAGE_SIZE,
                                           "currentPage": page}}
-                    listing = (((self._fetcher.post(endpoint, json=body).json() or {})
-                                .get("data") or {}).get("products")) or {}
+                    said = self._fetcher.post(endpoint, json=body).json() or {}
+                    listing = (said.get("data") or {}).get("products")
+                    # A LEAF THAT ANSWERS NO LISTING IS NOT AN EMPTY LEAF (#2155's
+                    # gate). GraphQL reports a failed query as `errors` beside HTTP
+                    # 200, and read as empty it filed none of the leaf's products
+                    # with no word anywhere. A listing beside an error is not read
+                    # either: it is not known to be the leaf's. His answer of
+                    # 2026-12-07 on #1873 keeps the run going, so the leaf is named
+                    # and the walk goes on.
+                    errors = said.get("errors")
+                    if errors or not isinstance(listing, dict):
+                        why = (f"errors {errors!r:.200}" if errors
+                               else "the answer held no product listing")
+                        notes.append(
+                            f"category leaf {uid} ({path}) failed on page {page}: "
+                            f"{why} — its products from there on are not filed "
+                            f"under it this run")
+                        break
                     for item in listing.get("items") or []:
                         puid = str(item.get("uid") or "")
                         if puid and _depth(path) > _depth(paths.get(puid, ("", ""))[0]):
@@ -1124,12 +1249,14 @@ class MagentoGraphqlConnector:
                 # it away unless the product's NAME corroborates it — so the
                 # rebar's 1000 was fetched and dropped on every crawl.
                 #
-                # NOT interpreted here. This connector does not decide whether
-                # 1000 is a basis or a mass; it records that the shop said
-                # 1000 kgs, next to the shop saying the quantity is decimal,
-                # and the display layer reads the two together. The unit is
-                # dropped when there is no weight to qualify — a store-wide
-                # constant on a row that carries no number is noise.
+                # NOT interpreted here. This row does not decide whether 1000 is
+                # a basis or a mass; it records that the shop said 1000 kgs, next
+                # to its minimum, its step and whether the quantity is decimal. The
+                # display layer reads them together, and a charter may read the
+                # weight only as agreement with a sentence the shop wrote
+                # (_apply_charter).
+                # The unit is dropped when there is no weight to qualify — a
+                # store-wide constant on a row that carries no number is noise.
                 weight="" if weight in (None, "") else str(weight),
                 weight_unit=("" if weight in (None, "")
                              else (ctx.get("weight_unit") or "")),
@@ -1354,11 +1481,12 @@ def _manufacturer(product: dict, details_en: dict,
     """madar's brand, per language, from the store that published it.
 
     `unreliable` is the English store having been asked and having failed. The
-    pair is then suppressed WHOLE. Publishing the Arabic half alone would keep
-    the price key's field set identical while changing its digest, and the only
-    reading of that is "the price moved" — recorded once, in an append-only
-    table, for every offer the source publishes. An absent brand is a smaller,
-    truthful, reversible loss: the next run that reaches the store restores it.
+    pair is then suppressed WHOLE. Both choices cost the same since #1903: each
+    moves every offer's price key, so each writes one observation per offer, and
+    neither opens a price period. What they store differs. Half a pair («السويدي»
+    without "SWEDY") keys every observation on a brand the shop did not publish;
+    no pair keys it on "no brand stated this run", which is what happened, and
+    the next run that reaches the store restores it.
 
     The same `manufacturer` attribute the "More information" panel prints. It
     stays a detail as well as becoming a column: the shop prints it on the page,
@@ -1410,7 +1538,9 @@ def _enrichment_rows(builder: RowBuilder, product: dict, filterable: dict,
     mine = (english or {}).get(pid, {})
 
     def add(code, label, value, *, numeric="", unit="", url="", lang=""):
-        if not value:
+        # A single space is how madar's API leaves a field empty: 738 rows on
+        # 39 products, and 14 table columns with nothing in them (#1831).
+        if not str(value or "").strip():
             return
         # WHERE a reader looks comes from ONE shared map (vocab), never from
         # a connector's own guess. Being a site FACET no longer decides it:
@@ -1461,9 +1591,7 @@ def _enrichment_rows(builder: RowBuilder, product: dict, filterable: dict,
     # column the migrations read. This crawl reads the DEFAULT (Arabic) store;
     # the English half arrives from the en_SA pass, on pages the names already
     # paid for.
-    add("description_ar", "Description (AR)",
-        _clean(((product.get("description") or {}).get("html")) or ""),
-        lang="ar")
+    add("description_ar", "Description (AR)", _description_ar(product), lang="ar")
     add("description", "Description", mine.get("description", ""), lang="en")
     add("short_description_ar", "Summary (AR)",
         _clean(((product.get("short_description") or {}).get("html")) or ""),

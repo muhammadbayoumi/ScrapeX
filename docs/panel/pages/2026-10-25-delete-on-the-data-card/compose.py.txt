@@ -1,0 +1,551 @@
+"""Compose the #1669 round-2 sheets: one image per (state, theme), the three widths side by
+side on a neutral grey canvas, each captioned with its width; under the title, what produced
+the state and what the measurements found (measure/*.json). Scratch; nothing ships.
+
+    python compose.py                 # every state in index.json, plus G4-10
+    python compose.py --states G1-03a,G1-03b
+
+Writes sheets/{state}-{theme}.png (clean: what he reads) and sheets/{state}-{theme}-marked.png
+(numbered markers in a gutter, with the reference sheet's rows for the markers it shows).
+G4-10 is composed from the dark shots of G1-03b, G2-04c, G2-09, G3-12a, G3-14a, G3-21a and
+G3-22a (his D1 left (b) the only placement), with the contrast of the danger action, the warning
+tone, the muted summary, the order setting and the notes read from their measurements.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import html
+import json
+import re
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+MOCK = Path(__file__).resolve().parent
+SHOTS, SHEETS, MEASURE = MOCK / "shots", MOCK / "sheets", MOCK / "measure"
+CHROMIUM = "/opt/pw-browsers/chromium_headless_shell-1194/chrome-linux/headless_shell"
+WIDTHS = (320, 400, 480)
+THEMES = ("light", "dark")
+# STATES DRAWN ON ONE PAGE SHARE ITS ORIGIN/MAIN BASELINE (stage-5 round 3): G3-26b and
+# G3-26c are G3-26a's Database page, the same backup rows at the same widths, with a dialog
+# open or after the restore; scripts/main_baseline_db.py measured that page once, as G3-26a.
+# A line is still labelled pre-existing only when main flags the same element and text.
+MAIN_PAGE_OF = {"G3-26b": "G3-26a", "G3-26c": "G3-26a", "G3-26f": "G3-26a"}
+
+# The reference sheet: marker · element · reference · class (PROPOSAL-v2 §8.1).
+REFERENCE = {
+    "M1": ("Separator before “Delete ›”", "dropdown-menu.tsx@86c813ec:179 (-mx-1 my-1 h-px bg-border-overlay → --line-strong)", "S"),
+    "M3": ("Trash glyph on “Delete ›” -- THE DEPARTURE, drawn on G1-02a only", "Studio glyphs a destructive row only where every row of its menu has one: 30 menus all glyphed, the 2 icon-less ones (CreditCard.tsx@86c813ec:164, PublishAppSidePanel/index.tsx@86c813ec:281) leave it bare, none glyphs it alone (review-refs-values-rules/destructive_rows.py). No glyph is S and the design (G1-02b)", "departure with no source, recommended against; no glyph (G1-02b) is S and the design"),
+    "M4": ("“Delete ›” as SubTrigger: chevron right, never turns; open = hover fill", "dropdown-menu.tsx@86c813ec:51, :58; label his word (round 1 M4)", "S"),
+    "M6": ("The child beside the menu", "atom SubContent dropdown-menu.tsx@86c813ec:63-76 (min-w-32, shadow-lg); rule datagrid.js:1301-1311 via menus.js; clause (b) “never over its own trigger” (menus.js `avoid`, passed by the card's child ONLY -- the grid's Pin Column submenu keeps (a), unchanged) has no source; (b) is HIS CHOICE, D1 (2026-10-11), and (a) and cmpS are declined references. Closes on the pointer RESTING 300 ms on another row (hover intent, Radix's pointer grace as recalled [I], N) or on focus entering another row", "S + repo; (b) his choice, mandate row (D1); hover intent N"),
+    "M7": ("Each choice's consequence line", "PauseFailedState.tsx@86c813ec:143 text-foreground-lighter (--text-subtle)", "S (round 1)"),
+    "D1": ("Title repeats the entry point", "copywriting.mdx@86c813ec:195-201; modality.mdx@86c813ec:25", "S"),
+    "D2": ("Named line: domain · KEY, Arabic name under it", "sourceIdentity's bidi (app.js:1569-1590)", "repo"),
+    "D3": ("Body: consequences, active voice; the job and backup paragraph", "copywriting.mdx@86c813ec:204-209; C-d3..C-d5", "S (copy proposed)"),
+    "D6": ("Typed key field, trimmed, case-sensitive", "TextConfirmModal.tsx@86c813ec:94-101, :183-205", "S"),
+    "D7": ("Danger action, disabled until the key matches; working label", "TextConfirmModal.tsx@86c813ec:230-247; copywriting.mdx@86c813ec:176-184; components.css:449-455", "S"),
+    "D9": ("Refusal / no answer, role=alert, below the actions", "sonner.mdx@86c813ec:66-70; forms.mdx@86c813ec:60; connect-interstitials.mdx@86c813ec:214-216", "S"),
+    "J1": ("Status line with the kind label (= the choice's words)", "jobsview.js:30-36, 135-141; modality.mdx@86c813ec:25", "S + repo"),
+    "J2": ("“n of N steps” and the bar", "jobsview.js:163-197; app.py:5235-5266; CronJobsTab.CleanupNotice.tsx@86c813ec:218-230", "S + repo"),
+    "J3": ("Note line on a running deletion: the lock wait, the backup", "jobsview.js:199-243 (why this job is not moving); words proposed", "repo"),
+    "J5": ("Retry, the row's one action, by ONE RULE (stage-5 round 3): no job of its source open; no newer deletion of its source that does at least as much (a Delete covers either kind, an Erase only an Erase); and the route can still take its source -- in the sources list, or out of it only because this Delete closed its registration. A Retry whose read meets a 404 says so in the row's own refusal line and is withdrawn", "CronJobsTab.CleanupNotice.tsx@86c813ec:259-269; table.mdx@86c813ec:201; app.py:2181 (the list is every manifest entry) and :2359-2362 (the detail read's 404, the queue door's first question)", "S"),
+    "J6": ("Summary: result muted on completed, red on failed / partial; 2-line clamp + View log", "vocab.py:485-490, jobsview.js:262-266; CronJobsTab.CleanupNotice.tsx@86c813ec:247-252", "repo + S"),
+    "J7": ("Mini-player: names a deletion whole (its name wraps, progress under it); Pause hidden, Cancel only when controlsFor offers it", "app.js:5829-5858, :10481-10482; the wrap is this design's (a deletion only)", "repo"),
+    "J9": ("Note on a job running beside a deletion that HOLDS the write lock (backing up, erasing, removing -- not while it waits for it) under his order “now”, D4: “its writes wait for …”", "jobsview.js jobWaitingLine (“why this job is not moving”, :199-243); db.py:495 one writer; words proposed", "repo"),
+    "J4": ("Cancel until the backup ends, no Pause, NONE WHILE ERASING: ⋮ offers Cancel job… only before any change; “cancelling at its next safe boundary” (panel today, jobsview.js:241); a Cancel that lands too late is refused (C-j10)", "jobs.py:170 (a held job settles at its next safe boundary); jobsview.js:248 (controls matched to set_control); wipe_source erases in ONE transaction (storage.py:1804-1827), so the erase has no boundary inside it. A DEPARTURE from Studio, which offers Cancel while its batched deletion deletes (CronJobsTab.CleanupNotice.tsx@86c813ec:233-236): drawn beside it, G3-05 vs G3-05s", "rule (repo); departure from S, shown"),
+    "J4b": ("No Cancel while a Delete REMOVES (steps 4-6: its settings, the registration, sources.yaml) -- here, the alternative: Cancel offered at those step boundaries", "NOT the one-transaction rule: those steps are separate and stamped. The proposal's own choice: a Cancel there settles as G3-14a's partial row (erased, unconfigured, still listed, G3-14c), a state only a Retry finishes; the three steps take about 3 s [I], under two 1.5 s polls. Studio offers Cancel while it deletes (CronJobsTab.CleanupNotice.tsx@86c813ec:233-236). Drawn beside it: G3-06 vs G3-06s", "study-backed proposal; departure from S, shown"),
+    "J11": ("A deletion that settles is said on the page he is on (off Jobs), ONE OUTCOME PER TOAST, for Sonner's 4 s (stage-5 round 3): “{jobLabel}: {status}.”, the summary's first sentence (for a failure: what went wrong and what to do first), then “Retry it in Jobs.” where Jobs offers Retry. Of several settled in one tick it says the most urgent (failed or partial first); every outcome stays on its Jobs row. HELD WHILE A DIALOG IS OPEN and said when it closes (stage-5 round 4); under the veil and click-through, as shipped; the focused control kept clear of it", "sonner.mdx@86c813ec:63-64 (an outcome after its surface closed), :74 “Keep error copy specific and include the next step”; sonner.tsx@86c813ec:9 (4000); copywriting.mdx@86c813ec:66, :91; the toast as shipped, click-through under the veil (app.css:290-291, :297-298); the hold is the one answerConfirm runs for the Data and Jobs redraws (datasetsHolding, jobsHolding). A DEPARTURE FROM SONNER, whose toaster shows it at once above Radix modals and takes the pointer there (sonner.tsx@86c813ec:21-23): drawn beside it, G3-23d vs G3-23s", "S (words, 4 s, one per toast) + rule (repo); the hold a departure from S, shown"),
+    "L1": ("The Library's one line, when the editor he was in closed because its source's Delete took it out of every list: why the editor closed, then the job's name and how it ended; focus on it; no toast for that job; cleared once focus moves on from it (stage-5 round 4) and by any navigation", "sonner.mdx@86c813ec:66, :71-72 (“A blocking or materially changed page state. Use an inline state component such as `Admonition`”); admonition.mdx@86c813ec:20 (a description with no title); the panel's inline state component .banner (components.css:370), as Jobs' jobsBanner draws it", "S + repo"),
+    "R1": ("A Delete's backup on the Database page, “with its copy of sources.yaml” (his E3)", "the row is today's (renderSnapshots, manageRow); `sources_copy` is a proposed engine field (PR B); the copy's name never matches list_backups' glob-and-suffix rule (storage.py:907-908); PR B adds it to the prune's sidecar loop (storage.py:1080-1088 removes -wal and -shm today)", "repo; words proposed"),
+    "R2": ("Its restore confirmation names the copy, where it goes and what is moved aside, before the press (his E3)", "today's dialog and its copy check (openRestoreDialog, checkTheCopy); restore moves the live file aside, not deleted (storage.py:1160-1162); the sentences are proposed panel text", "repo; words proposed"),
+    "R3": ("The restore's result line names both files back and both moved aside (his E3)", "today's result line after a restore (restoreSnapshot → #db-msg, role=status); the restore moves the replaced file aside, not deleted (storage.py:1222-1232); the sentence is proposed panel text", "repo; words proposed"),
+    "J8": ("Identity falls back to the key after a Delete (Sources no longer lists it)", "jobsview.js:115-123 (unchanged)", "repo"),
+    "J10": ("Notes for his order “after” (D4): “waiting for N running jobs to finish (…); nothing new starts beside it”, and “waiting for {jobLabel}, which runs alone” on a job behind it", "_queued_behind's rule (app.py:5190-5215); jobsview.js:217-243; words and fields proposed", "rule (repo)"),
+    "D11": ("One dialog, three entry points (card ⋮, editor's Erase data, Jobs Retry); focus returns to the entry point", "his decision 3; SR-11 docs/archive/RULINGS.md:349; APG Dialog", "rule (his)"),
+    "D12": ("Hand-off by toast: “Queued in Jobs: {jobLabel}” (C-t1, proposed panel text), not a result line", "sonner.mdx@86c813ec:63-64; showToast app.js:7099-7105; app.css:288-307", "S"),
+    "E3a": ("The editor's “Erase data”: the shared dialog on a new engine; WITHHELD (with its intro) at a known 0 and while a deletion is open, including right after its own press -- marked here on the section that no longer holds it", "PROPOSAL-v2 §4; app.js:6802-6809 (no live action, no trigger); version.py:304-305", "repo"),
+    "E3b": ("The editor's result line: refused mode's capability sentence (C-e1, panel today), brought into view; legacy's “Nothing was erased.” (panel today)", "app.js:1983-1985 (source_rules precedent); version.js:72-76", "repo"),
+    "S1": ("His order setting (D4): two radios, label + description, beside “Sites crawled at the same time”", "RadioGroupStacked's label + description: packages/ui/src/components/radio-group-stacked.tsx@86c813ec:27-29, :92-96 (demo radio-group-stacked-demo.tsx@86c813ec:10); app.html:413-428 (the panel's own radio choice); app.html:2291-2293; modality.mdx@86c813ec:26 and 0 of 22 TextConfirmModal blocks with a control (no choice in the dialog); stage-5 round 2: drawn only where the engine deploys its own capability, deletion_order (B2), which claims the setting", "S + repo"),
+}
+
+STYLE = """
+body{margin:0;background:#8a8a8a;font:13px/1.4 Inter,system-ui,sans-serif;color:#fff}
+.sheet{display:inline-block;padding:16px 18px 18px}
+h1{margin:0 0 4px;font-size:15px;font-weight:600}
+.sub{margin:0 0 10px;font-size:12px;color:#fff}
+h1,.sub,.notes,.label,table{box-sizing:border-box;width:0;min-width:100%}
+.notes{margin:0 0 14px;padding:10px 14px 10px 28px;background:#fff;color:#1c1c1c;
+  border-radius:6px;font-size:12px;line-height:1.45}
+.notes li{margin:0 0 3px}
+.notes b{font-weight:600}
+.row{display:flex;gap:18px;align-items:flex-start}
+.block + .block{margin-top:22px}
+.label{margin:0 0 8px;font-size:13px;font-weight:600}
+figure{margin:0}
+figcaption{margin:0 0 6px;font-size:12px;font-weight:600}
+img{display:block;border:1px solid #3f3f3f}
+table{border-collapse:collapse;background:#fff;color:#1c1c1c;font-size:12px;margin-top:16px}
+th,td{border:1px solid #c9c9c9;padding:4px 8px;text-align:left;vertical-align:top}
+th{background:#efefef;font-weight:600}
+"""
+
+
+def uri(path: Path) -> str:
+    return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def figures(state: str, theme: str, marked: bool) -> str:
+    cells = []
+    for width in WIDTHS:
+        shot = SHOTS / f"{state}-{theme}@{width}{'-marked' if marked else ''}.png"
+        if not shot.exists():
+            raise SystemExit(f"missing {shot}: run render.py for {state} first")
+        cells.append(f'<figure><figcaption>{width} px</figcaption><img src="{uri(shot)}"></figure>')
+    return '<div class="row">' + "".join(cells) + "</div>"
+
+
+def measures(state: str, theme: str) -> dict[int, dict]:
+    out = {}
+    for width in WIDTHS:
+        path = MEASURE / f"{state}-{theme}@{width}.json"
+        if not path.exists():
+            raise SystemExit(f"missing {path}: run render.py for {state} first")
+        out[width] = json.loads(path.read_text(encoding="utf-8"))
+    return out
+
+
+def grouped(pairs) -> dict:
+    out: dict = {}
+    for width, value in pairs:
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value, ensure_ascii=False)
+        out.setdefault(value, []).append(width)
+    return out
+
+
+def at(widths) -> str:
+    widths = sorted(set(widths))
+    return "every width" if tuple(widths) == WIDTHS else "/".join(f"{w}" for w in widths)
+
+
+def say(label: str, pairs) -> list[str]:
+    """One line per distinct value, naming the widths it holds at."""
+    out = []
+    for value, widths in grouped(pairs).items():
+        if value in (None, "", [], {}):
+            continue
+        out.append(f"<b>{html.escape(label)}</b> ({at(widths)}): {html.escape(str(value))}")
+    return out
+
+
+def pre_existing(rec: dict) -> bool:
+    # The cards' identity brackets and other card text this design does not touch.
+    return "source-identity" in rec.get("what", "") or rec.get("what", "").startswith("time")
+
+
+def findings(m: dict[int, dict]) -> list[str]:
+    lines: list[str] = []
+    w = WIDTHS
+    def focus_text(f):
+        shown = f.get("shown_px") or {}
+        where = (f" (in the card for {f['in_card']})" if f.get("in_card") else "")
+        full_w = round((f.get("rect") or {}).get("w", 0))
+        if f.get("in_viewport", True):
+            seen = ""
+        elif shown.get("h", 0) >= shown.get("of_h", 0) and shown.get("w", 0) > 0:
+            seen = (f" — in view, its side cut by what clips it (painted {shown.get('w')} of "
+                    f"{full_w} px wide)")
+        else:
+            seen = (f" — NOT in view (painted {shown.get('h', 0)} of {shown.get('of_h', 0)} px "
+                    "high: the window or a scrolling list clips it)")
+        ring = "" if f.get("focus_visible") is None else (" — ring drawn (:focus-visible)"
+                                                          if f.get("focus_visible") else " — no ring (pointer focus)")
+        return f"{f.get('element')} “{f.get('text', '') or f.get('aria_label', '')}”{where}{seen}{ring}"
+    lines += say("Focus", [(x, focus_text(m[x]['focused'])) for x in w])
+    sub = [(x, m[x].get("submenu")) for x in w]
+    if any(s for _, s in sub):
+        lines += say("Child box", [(x, (f"rule {s['rule']}; x {s['rect']['x']} y {s['rect']['y']} "
+                                       f"({s['width_px']}×{s['height_px']}); over the trigger row "
+                                       f"{s['over_trigger_row'] or 'none'}; over its label "
+                                       f"{s['over_trigger_label'] or 'none'}; over the parent menu "
+                                       f"{(str(s['over_menu']['x_px']) + '×' + str(s['over_menu']['y_px']) + ' px') if s.get('over_menu') else 'none'}; over the rail "
+                                       f"{s['over_rail'] or 'none'}; inside the window "
+                                       f"{'yes' if s['inside_window'] else 'NO'}; at the label's centre: "
+                                       f"{s['at_label_centre']}") if s else "") for x, s in sub])
+        lines += say("Choice lines (label + consequence)",
+                     [(x, ", ".join(f"{c['label'].split(' Keeps')[0].split(' Removes')[0]} "
+                                    f"{c['label_lines']}+{c['consequence_lines']}" for c in s["choices"]) if s else "")
+                      for x, s in sub])
+    menu = [(x, m[x].get("menu")) for x in w]
+    if any(v for _, v in menu):
+        lines += say("Menu rows", [(x, " · ".join(v["labels"]) + (" (separator)" if v["separator"] else "")
+                                    if v else "") for x, v in menu])
+    dia = [(x, m[x].get("dialog")) for x in w]
+    if any(v for _, v in dia):
+        lines += say("Dialog", [(x, (f"action “{v['action_text']}” "
+                                    f"{'disabled' if v['action_disabled'] else 'aria-disabled' if v['action_aria_disabled'] else 'enabled'}"
+                                    f"; Cancel {'disabled' if v['keep_disabled'] else 'enabled'}"
+                                    f"; field {'disabled' if v['field_disabled'] else 'enabled'}"
+                                    f" holding “{v['field_value']}”") if v else "") for x, v in dia])
+        lines += say("Dialog body", [(x, v["copy"] if v else "") for x, v in dia])
+        lines += say("Dialog taller than the panel (it scrolls)", [(x, (
+            f"scrolled {v['scroll_top']} px of {v['scroll_height'] - v['client_height']}; title shown "
+            f"{(v['shown'].get('title') or {}).get('shown', 0)} of {(v['shown'].get('title') or {}).get('h', 0)} px")
+            if v and v["scroll_height"] > v["client_height"] + 1 else "") for x, v in dia])
+        lines += say("Alert (role=alert)", [(x, v["alert"] if v else "") for x, v in dia])
+        lines += say("Hidden polite status", [(x, v["status"] if v else "") for x, v in dia])
+    jobs = [(x, m[x].get("jobs") or []) for x in w]
+    if any(v for _, v in jobs):
+        for i in range(max(len(v) for _, v in jobs)):
+            def part(key):
+                return [(x, v[i][key] if i < len(v) else "") for x, v in jobs]
+            lines += say(f"Row {i + 1} status", part("status_line"))
+            lines += say(f"Row {i + 1} progress", part("progress"))
+            lines += say(f"Row {i + 1} note", part("note"))
+            lines += say(f"Row {i + 1} summary", [(x, (f"[{v[i]['summary_class'].split()[0]}] " + v[i]["summary"])
+                                                   if i < len(v) and v[i]["summary"] else "") for x, v in jobs])
+            lines += say(f"Row {i + 1} action", [(x, (f"{v[i]['primary']} — accessible name “{v[i]['primary_label']}”")
+                                                  if i < len(v) and v[i]["primary"] else "") for x, v in jobs])
+            lines += say(f"Row {i + 1} ⋮ menu", [(x, " · ".join(v[i]["menu_items"]) if i < len(v) else "") for x, v in jobs])
+            lines += say(f"Row {i + 1} refusal", part("refusal"))
+            lines += say(f"Row {i + 1} log, whole (it scrolls inside its own box)",
+                         [(x, v[i]["log_text"].replace("\n", " ⏎ ") if i < len(v) and v[i]["log_open"] else "")
+                          for x, v in jobs])
+    lines += say("Toast", [(x, (m[x]["toast"] or {}).get("text", "")) for x in w])
+    def overlap(v):
+        return f"{v['x_px']}×{v['y_px']} px" if v else "none"
+    lines += say("Toast over the focused element", [(x, overlap((m[x]["toast"] or {}).get("over_focused"))
+                                                     if m[x]["toast"] else "") for x in w])
+    lines += say("Toast over the mini-player", [(x, overlap((m[x]["toast"] or {}).get("over_miniplayer"))
+                                                 if m[x]["toast"] and m[x]["toast"].get("miniplayer_rect") else "")
+                                                for x in w])
+    lines += say("Mini-player", [(x, (f"“{v['title']}” {v['pct']}; {v['sub']}; Pause "
+                                      f"{'shown' if v['pause_shown'] else 'hidden'}, Cancel "
+                                      f"{'shown' if v['cancel_shown'] else 'hidden'}") if (v := m[x].get('miniplayer')) else "")
+                                 for x in w])
+    lines += say("Order setting (D4)", [(x, (("drawn; " + " | ".join(
+        f"{'(•)' if o['checked'] else '( )'} {o['text']}" for o in v["options"])
+        + (f"; message “{v['saved_message']}”" if v["saved_message"] else "")) if v["shown"]
+        else "not drawn") if (v := m[x].get("settings_order")) else "") for x in w])
+    lines += say("Editor", [(x, (f"Erase data {'shown' if v['erase_shown'] else 'hidden'}; holds “{v['holds']}”"
+                                 + (f"; result “{v['result']}”" if v["result"] else "")) if (v := m[x].get("editor")) else "")
+                            for x in w])
+    lines += say("Data list held", [(x, "yes (a redraw waits)" if m[x].get("data_held") else "") for x in w])
+    eng = [(x, m[x].get("engine")) for x in w]
+    lines += say("Engine saw", [(x, (f"{len(v['posts'])} POST(s){': ' + '; '.join(v['posts']) if v['posts'] else ''}"
+                                     f"{'; controls ' + json.dumps(v['control_posts']) if v['control_posts'] else ''}"
+                                     f"{'; settings saved ' + json.dumps(v.get('settings_posts')) if v.get('settings_posts') else ''}"
+                                     f"{'; tabs opened ' + ', '.join(v['tabs_opened']) if v['tabs_opened'] else ''}")
+                                    if v and (v["posts"] or v["control_posts"] or v["tabs_opened"]
+                                              or v.get("settings_posts")) else "")
+                                for x, v in eng])
+    def window(v):
+        if not v:
+            return ""
+        whole = []
+        if v.get("top_line_whole") is not None:
+            whole.append(f"its first line {'whole' if v['top_line_whole'] else 'NOT whole'}")
+        if v.get("show_line_whole") is not None:
+            whole.append(f"its last line {'whole' if v['show_line_whole'] else 'NOT whole (below, in the log’s own scroll)'}")
+        return (f"scrolled {v['scroll_top']} of {v['scroll_height'] - v['client_height']} px in a "
+                f"{v['client_height']} px box; {'; '.join(whole)}; entries start at "
+                + ", ".join(e.split(":", 1)[0] for e in v.get("entry_tops", [])) + " px")
+    lines += say("Log window", [(x, window(m[x]["drive_notes"].get("log_window"))) for x in w])
+    notes = [(x, json.dumps({k: v for k, v in m[x]["drive_notes"].items() if k != "log_window"},
+                            ensure_ascii=False)) for x in w
+             if {k: v for k, v in m[x]["drive_notes"].items() if k != "log_window"}]
+    lines += say("Drive measured", notes)
+    keep = ("#toast", "#confirm-status", "#confirm-alert", "#jobs-announce", "mini-status-line",
+            "#source-edit-danger-result", "#datasets-msg", "[data-part", "job-full")
+    lines += say("Live regions with text (this flow's)", [(x, " | ".join(
+        f"{r['element']} [{r['role'] or r['live']}]{'' if r.get('drawn', True) else ' (hidden)'}: {r['text']}"
+        for r in m[x]["live_regions"] if any(k in r["element"] for k in keep) or r["role"] == "alert"))
+        for x in w])
+    # What fails, or nothing.
+    lines += say("Horizontal page overflow px", [(x, m[x]["overflow"]["document_px"] or "") for x in w])
+    # PRE-EXISTING ONLY WHERE MEASURED SO: a flagged line is labelled today's only when
+    # origin/main, driven the same way (scripts/main_baseline.py), flags the same line --
+    # same element, same text -- at the same width and theme. Everything else is this design's.
+    def line_text(r):
+        what = (f"covered by {r['covered_by']}" if r.get("covered_by") else
+                f"wider {r['wider_than_box_px']} px, cut {r['cut_sideways_px']} px"
+                f"{', cut vertically' if r['cut_vertically'] else ''}")
+        return f"{r['element']} line {r['line']}: “{r['text']}” {what}"
+    def on_main(x):
+        f = MEASURE / "_main" / f"{MAIN_PAGE_OF.get(m[x].get('state'), m[x].get('state'))}-{m[x].get('theme')}@{x}.json"
+        if not f.exists():
+            return None
+        base = json.loads(f.read_text(encoding="utf-8"))["overflow"]["text_lines_flagged"]
+        return {(r["element"], r["text"]) for r in base}
+    ours, today = [], []
+    for x in w:
+        base = on_main(x)
+        mine = [r for r in m[x]["overflow"]["text_lines_flagged"]
+                if base is None or (r["element"], r["text"]) not in base]
+        old = [r for r in m[x]["overflow"]["text_lines_flagged"]
+               if base is not None and (r["element"], r["text"]) in base]
+        ours.append((x, "; ".join(line_text(r) for r in mine)))
+        today.append((x, "; ".join(line_text(r) for r in old)))
+    lines += say("CLIPPED OR COVERED TEXT LINES (flagged, this design)", ours)
+    lines += say("Clipped or covered text lines, PRE-EXISTING: origin/main flags the same line at "
+                 "the same width (scripts/main_baseline.py, measure/_main/) -- the card drawn as it "
+                 "ships, not this design", today)
+    if not any(v for _, v in ours) and not any(v for _, v in today):
+        lines.append("<b>Clipped or covered text lines</b>: none flagged at any width (each line in "
+                     "the measured regions -- " + html.escape(", ".join(sorted({r['region'] for x in w
+                     for r in m[x]['regions_found']})) or "none") + " -- checked against its own box, "
+                     "every clipping ancestor and what is painted over it; ellipsis, the 2-line clamp "
+                     "with View log, lines inside a scroller and lines under an open popup are "
+                     "recorded as allowed).")
+    elif not any(v for _, v in ours):
+        lines.append("<b>Clipped or covered text lines, this design</b>: none at any width.")
+    hidden = [(x, "; ".join(f"{r['element']} ({r['overflow']}) scrollTop {r['scroll_top']} px"
+                            f"{', scrollLeft ' + str(r['scroll_left']) + ' px' if r['scroll_left'] else ''}"
+                            for r in m[x]["overflow"].get("hidden_scrolled", []))) for x in w]
+    lines += say("BOXES SCROLLED THAT NOBODY CAN SCROLL BACK (overflow hidden, scrolled by script)", hidden)
+    if not any(v for _, v in hidden):
+        lines.append("<b>Boxes scrolled that nobody can scroll back</b>: none at any width (every "
+                     "element on the page whose overflow is hidden or clip has a scroll offset of 0).")
+    # Today's too where origin/main, driven the same way, measures the same text below its
+    # floor (scripts/main_baseline.py) -- the badges of a dataset card, G1-13a/b.
+    def contrast_on_main(x):
+        f = MEASURE / "_main" / f"{MAIN_PAGE_OF.get(m[x].get('state'), m[x].get('state'))}-{m[x].get('theme')}@{x}.json"
+        if not f.exists():
+            return set()
+        return {(r["what"], r["text"]) for r in
+                json.loads(f.read_text(encoding="utf-8")).get("contrast_failures", [])}
+    def today(x, r):
+        return pre_existing(r) or (r["what"], r["text"]) in contrast_on_main(x)
+    cf = [(x, "; ".join(f"{r['what']} “{r['text']}” {r['fg']} on {r['bg']} {r['ratio']}:1"
+                        for r in m[x]["contrast_failures"] if not today(x, r))) for x in w]
+    lines += say("CONTRAST BELOW 4.5:1 / 3:1 (this design)", cf)
+    pre = [(x, "; ".join(sorted({f"{r['what']} “{r['text']}” {r['ratio']}:1" for r in m[x]["contrast_failures"]
+                                 if today(x, r)}))) for x in w]
+    lines += say("Contrast below, pre-existing card text (not this design; the card's identity "
+                 "brackets, or measured the same on origin/main by scripts/main_baseline.py)", pre)
+    lines += say("Focus ring below 3:1 (the panel-wide --focus token, kept at this value by his ruling "
+                 "R-85, tokens.css:188-197 -- not this design's)",
+                 [(x, f"{m[x]['focus_ring_failure']['element']} {m[x]['focus_ring_failure']['colour']} "
+                      f"{m[x]['focus_ring_failure']['ratio']}:1" if m[x]["focus_ring_failure"] else "")
+                  for x in w])
+    ex = [(x, "; ".join(sorted({f"{r['what']} “{r['text']}” {r['ratio']}:1" for r in m[x]["contrast_below_but_exempt"]})))
+          for x in w]
+    lines += say("Below but exempt (inactive control, SC 1.4.3)", ex)
+    small = [(x, "; ".join(sorted({f"{t['element']} “{t['text']}” {t['w']}×{t['h']}" for t in m[x]["touch_targets"]
+                                   if not t["sc_2_5_8_min_24"]}))) for x in w]
+    lines += say("Targets under 24×24 (SC 2.5.8)", small)
+    lines += say("Radio / checkbox rings (read from the screenshot's pixels; SC 1.4.11 needs 3:1)",
+                 [(x, "; ".join(f"{r['label'] or r['value']} {'(checked) ' if r['checked'] else ''}"
+                                f"ring {r['ring_pixel']} on {r['outside_pixel']} = {r['ratio']}:1"
+                                for r in m[x].get("control_rings", []))) for x in w])
+    def bounds(x, ours):
+        seen = {}
+        for b in m[x]["boundary_failures"]:
+            mine = any(k in b["what"] for k in THIS_DESIGN)
+            if mine != ours:
+                continue
+            what = b["what"].rsplit(" ", 1)[0]
+            if what not in seen or b["ratio"] < seen[what]["ratio"]:
+                seen[what] = b
+        return "; ".join(f"{k} {b['colour']} against {b['outside']} {b['ratio']}:1"
+                         for k, b in sorted(seen.items()))
+    lines += say("BOUNDARIES BELOW 3:1, this design's parts (SC 1.4.11 asks 3:1 where the line is "
+                 "what identifies a control or its state)", [(x, bounds(x, True)) for x in w])
+    lines += say("Boundaries below 3:1, shipped components drawn here unchanged", [(x, bounds(x, False)) for x in w])
+    lines += say("A popup cut by what clips it", [(x, "; ".join(
+        f"{r['region']} cut {', '.join(f'{k[8:-3]} {v} px' for k, v in r.items() if k.startswith('clipped_') and v)}"
+        for r in m[x]["overflow"]["regions"]
+        if any(k in r["region"] for k in ("split-button-options", "source-delete", "confirm-dialog", "#toast"))
+        and any(v for k, v in r.items() if k.startswith("clipped_")))) for x in w])
+    lines += say("Page clock (pinned to the scenario's own times)", [(x, m[x].get("page_clock", "")) for x in w])
+    errs = [(x, "; ".join(m[x]["page_errors"])) for x in w]
+    lines += say("PAGE ERRORS", errs)
+    cons = [(x, "; ".join(f"{c} ({', '.join(u.rsplit('/', 1)[-1] for u in m[x]['failed_requests']) or 'an HTTP refusal the stub planned'})"
+                          for c in m[x]["console_errors"])) for x in w]
+    if not any(v for _, v in errs):
+        lines.append("<b>Page errors</b>: none at any width (render.py stops on any).")
+    lines += say("Console errors, each allowed by name", cons)
+    if any("boot-app.js" in v for _, v in cons):
+        lines.append("<b>Why boot-app.js</b>: the harness inlines app.js and leaves app.html's "
+                     "&lt;script defer src=\"boot-app.js\"&gt; (panel_harness.build_page), so that one "
+                     "file 404s on every page; render.py allows it only when it is the only failed "
+                     "request. Nothing the prototype needs is missing.")
+    return lines
+
+
+# This design's own parts, for the boundary lines (everything else is a shipped component
+# drawn here unchanged).
+THIS_DESIGN = ("source-delete", "confirm-typed", "confirm-keep", "deletion-order", "#toast")
+
+PRE_CARD = ("Pre-existing, not this design: a card with a count of 1 reads “1 products” and “1 rows "
+            "seen” (app.js:6400, :6525), and the card's identity brackets “[ ]” measure 4.28:1 "
+            "(4.1:1 on a hovered card) -- the card is drawn as it ships.")
+PRE_MENU_LEFT = ("Pre-existing, not this design: at 320 the card menu (its 11rem floor, app.css:613) is "
+                 "wider than the room left of its ⋮, so it starts left of the list and the list clips its "
+                 "left edge and border (measured below); today's menu on a legacy engine (G1-11) measures "
+                 "the same 16 px.")
+TOAST_TEXT = ("The toast “Queued in Jobs: {jobLabel}” is PROPOSED PANEL TEXT (C-t1) through today's "
+              "showToast (app.js:7099-7105), the hand-off Supabase names for a surface that has closed "
+              "(sonner.mdx@86c813ec:63-64).")
+SETTLE_TEXT = ("The toast is PROPOSED PANEL TEXT (C-t2; stage-5 rounds 1-4): a deletion this panel saw "
+               "open that settles is said on the page he is on, in the toast (role=status; it is "
+               "display:none while empty, app.css:307 on origin/main, so it enters the accessibility "
+               "tree when written -- true of every toast today), ONE OUTCOME PER TOAST, for Sonner's 4 s "
+               "(sonner.tsx@86c813ec:9): “{jobLabel}: {status}.”, then the job summary's FIRST SENTENCE "
+               "-- for a failure, what went wrong and what to do first (states-r3-shwc-3) -- then, for a "
+               "failed or partial job, its next step (“Retry it in Jobs.”, or “Its log is in Jobs.” "
+               "where Jobs offers no Retry): copywriting.mdx@86c813ec:66, :91; sonner.mdx@86c813ec:63-64, "
+               ":74. Of the deletions settled in one tick the toast says the most urgent, failed and "
+               "partial first; what must persist or be reached is on each job's Jobs row, which stays. "
+               "While a dialog is open the outcome is HELD and said when the dialog closes (stage-5 "
+               "round 4, G3-23d, G3-23e; a departure from Sonner, whose toaster shows it at once above "
+               "the modal, G3-23s), so no toast is drawn over a dialog; the toast stays under the veil "
+               "and click-through, as shipped, and the control holding focus is kept clear of it. On Jobs "
+               "the toast stays quiet: jobsAnnounce says it there. One GET /api/jobs/{ref} per settled "
+               "deletion.")
+BUSY_TEXT = ("The 409 line is PROPOSED PANEL TEXT (C-d11): the panel names the open job by its Jobs "
+             "name (jobLabel) and its status, from the refusal's fields job_kind / status / "
+             "source_keys (PROPOSED ENGINE FIELDS, PR B), so he can find it in Jobs by what the row "
+             "says; the engine's own `detail` sentence (PROPOSED ENGINE TEXT) is kept for older "
+             "panels and is shown only when the fields are absent. “or cancel it in Jobs” is said "
+             "only when the refusal's `cancellable` (PROPOSED ENGINE FIELD, PR B) is not false: a "
+             "deletion past its backup takes no Cancel (G4-09b). A PAUSED job (stage-5 round 2, "
+             "G2-10c) is told “Resume it and let it finish, or cancel it in Jobs, then try again.”: "
+             "it moves only once resumed (jobsview.js:233).")
+B_OVER_MENU = ("FINDING, a cost of (b) (his choice, D1), measured: the window has no room for the "
+               "child beside the menu, so the grid's rule flips it left of “Delete ›” and clamps it "
+               "8 px inside the window, where it overlaps the parent menu ({over}). Where the overlap "
+               "is nearly the menu's width (320, 400) it hides the rows above “Delete ›” (G1-09); "
+               "where it is partial (480, 35 px) those rows show only as fragments of their labels "
+               "(“cent changes”, “urce settings”…). Its edge (--line-strong) and shadow-lg are what "
+               "separate it from them (see the boundary line).")
+
+
+def measured_notes(sid: str, m: dict[int, dict], given: list[str]) -> list[str]:
+    """Notes a sheet earns from what was drawn, so every sheet that shows the thing says it."""
+    out = []
+    if any(m[x].get("data_cards") for x in WIDTHS) and PRE_CARD not in given:
+        out.append(PRE_CARD)
+    if any(r["clipped_left_px"] for x in WIDTHS for r in m[x]["overflow"]["regions"]
+           if "split-button-options" in r["region"]):
+        out.append(PRE_MENU_LEFT)
+    if any((m[x].get("toast") or {}).get("text", "").startswith("Queued in Jobs") for x in WIDTHS):
+        out.append(TOAST_TEXT)
+    if any(re.search(r": (completed|failed|partially completed|cancelled)",
+                     (m[x].get("toast") or {}).get("text", "")) for x in WIDTHS):
+        out.append(SETTLE_TEXT)
+    if any("Nothing new was queued" in ((m[x].get("dialog") or {}).get("alert") or "") for x in WIDTHS):
+        out.append(BUSY_TEXT)
+    over = [f"{x}: {s['over_menu']['x_px']} px × {s['over_menu']['y_px']} px"
+            for x in WIDTHS if (s := m[x].get("submenu")) and s.get("rule") == "b" and s.get("over_menu")]
+    if over:
+        out.append(B_OVER_MENU.format(over="; ".join(over)))
+    return out
+
+
+def sheet_html(entry: dict, theme: str, marked: bool) -> str:
+    sid = entry["id"]
+    m = measures(sid, theme)
+    given = entry.get("notes", [])
+    notes = [html.escape(n) for n in given + measured_notes(sid, m, given)] + findings(m)
+    body = (f"<h1>{html.escape(sid)} · {html.escape(entry['title'])} — {theme}"
+            f"{' — markers' if marked else ''}</h1>"
+            f"<p class='sub'>How it was produced: {html.escape(entry['how'])}"
+            f"{' Height ' + str(entry['height']) + ' px.' if entry['height'] != 720 else ''}</p>"
+            f"<ul class='notes'>{''.join(f'<li>{n}</li>' for n in notes)}</ul>"
+            f"{figures(sid, theme, marked)}")
+    if marked:
+        shown = []
+        for x in WIDTHS:
+            for box in m[x]["markers"]:
+                if box["id"] not in shown:
+                    shown.append(box["id"])
+        if shown:
+            rows = "".join(f"<tr><td>{k}</td><td>{html.escape(REFERENCE[k][0])}</td>"
+                           f"<td>{html.escape(REFERENCE[k][1])}</td><td>{html.escape(REFERENCE[k][2])}</td></tr>"
+                           for k in shown if k in REFERENCE)
+            body += ("<table><tr><th>Marker</th><th>Element</th><th>Reference</th><th>Class</th></tr>"
+                     f"{rows}</table>")
+    return f"<!doctype html><meta charset='utf-8'><style>{STYLE}</style><div class='sheet'>{body}</div>"
+
+
+# His D1 (2026-10-11) leaves (b) the only placement, so the dark check is of (b), the Delete
+# dialog's new copy, the press, the failed and partial rows, his order setting and the "now"
+# Jobs rows.
+G4_10 = ["G1-03b", "G2-04c", "G2-09", "G3-12a", "G3-14a", "G3-21a", "G3-22a"]
+
+
+def g4_10_html(marked: bool) -> str:
+    blocks, notes = [], []
+    for sid in G4_10:
+        m = measures(sid, "dark")
+        blocks.append(f"<div class='block'><div class='label'>{sid}, dark</div>{figures(sid, 'dark', marked)}</div>")
+        picks = []
+        for x in WIDTHS:
+            for r in m[x]["contrast"]:
+                what, region = r.get("what", ""), r.get("region", "")
+                # The danger action, the body, the muted summary, the notes (p.job-full: the
+                # lock, backup and order notes), the child's consequences, the order setting.
+                if r["kind"] == "text" and (any(k in what for k in (
+                        "confirm-go", "confirm-copy", "confirm-named", "job-clamp", "job-status",
+                        "job-full", "source-delete-consequence", "hint"))
+                        or region == "#deletion-order"):
+                    picks.append((x, f"{what} “{r['text'][:40]}” {r['fg']} on {r['bg']} = {r['ratio']}:1 "
+                                     f"(needs {r['required']}){' [inactive, exempt]' if r.get('exempt_inactive_control') else ''}"))
+                # The status glyphs (the warning tone among them) and the child's chevron.
+                if r["kind"] == "icon" and ("#material-warning" in what or "#material-cancel" in what
+                                            or "job-tone" in what or "source-delete" in what
+                                            or "#material-chevron-right" in what or "#material-delete" in what):
+                    picks.append((x, f"{what} {r['fg']} on {r['bg']} = {r['ratio']}:1 (needs 3)"))
+            for r in m[x].get("control_rings", []):
+                picks.append((x, f"radio “{r['label']}” ring {r['ring_pixel']} on {r['outside_pixel']} = "
+                                 f"{r['ratio']}:1 (needs 3; pixels)"))
+            for b in m[x]["boundary_failures"]:
+                if any(k in b["what"] for k in THIS_DESIGN):
+                    picks.append((x, f"boundary {b['what']} {b['colour']} against {b['outside']} = "
+                                     f"{b['ratio']}:1 (BELOW 3)"))
+        notes += [f"<b>{sid}</b> " + s for s in say("contrast", picks)]
+    body = ("<h1>G4-10 · Dark theme of G1-03b, G2-04c, G2-09, G3-12a, G3-14a, G3-21a and G3-22a: the "
+            "danger action, the warning tone, the muted summary, the order setting and the notes</h1>"
+            "<p class='sub'>Composed from the dark shots those states rendered; the contrast is read "
+            "from their measurements (computed from the drawn colours, cross-checked against the "
+            "screenshot's pixels).</p>"
+            f"<ul class='notes'>{''.join(f'<li>{n}</li>' for n in notes)}</ul>{''.join(blocks)}")
+    return f"<!doctype html><meta charset='utf-8'><style>{STYLE}</style><div class='sheet'>{body}</div>"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--states", default="all")
+    args = parser.parse_args()
+    index = json.loads((MOCK / "index.json").read_text(encoding="utf-8"))
+    wanted = [e for e in index if args.states == "all" or e["id"] in args.states.split(",")]
+    SHEETS.mkdir(exist_ok=True)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=CHROMIUM)
+        page = browser.new_page(viewport={"width": 1400, "height": 900})
+        for entry in wanted:
+            if not (MEASURE / f"{entry['id']}-light@320.json").exists():
+                print("skip (not rendered)", entry["id"])
+                continue
+            for theme in THEMES:
+                for marked in (False, True):
+                    page.set_content(sheet_html(entry, theme, marked))
+                    page.wait_for_timeout(30)
+                    out = SHEETS / f"{entry['id']}-{theme}{'-marked' if marked else ''}.png"
+                    page.locator(".sheet").screenshot(path=str(out))
+            print("composed", entry["id"], flush=True)
+        if args.states == "all" or "G4-10" in args.states.split(","):
+            for marked in (False, True):
+                page.set_content(g4_10_html(marked))
+                page.wait_for_timeout(30)
+                page.locator(".sheet").screenshot(
+                    path=str(SHEETS / f"G4-10-dark{'-marked' if marked else ''}.png"))
+            print("composed G4-10")
+        browser.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

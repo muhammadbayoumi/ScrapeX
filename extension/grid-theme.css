@@ -103,11 +103,6 @@
 .data-grid-eyebrow {
   display: block;
   margin-bottom: .1rem;
-  color: var(--accent-ink);
-  font-size: .58rem;
-  font-weight: 750;
-  letter-spacing: .09em;
-  text-transform: uppercase;
 }
 .data-grid-heading h2 { margin: 0; font-size: 1.08rem; }
 .data-grid-heading p { max-width: 42rem; margin: .14rem 0 0; color: var(--muted); font-size: .72rem; }
@@ -152,7 +147,12 @@
   position: sticky;
   top: 0;
   z-index: var(--z-sticky);
-  background: var(--grid-header-surface);
+  /* Opaque: it is sticky, and --grid-header-surface is translucent since #634, so the
+   * rows scrolling under it would show through. The tint is a layer over the
+   * scroller's surface, the pattern of the body's pinned cells below. Every header
+   * cell has the same base, so nested cells draw one layer of the tint, not three. */
+  background-color: var(--table-surface);
+  background-image: linear-gradient(var(--grid-header-surface), var(--grid-header-surface));
   user-select: none;
 }
 .dg-row { display: flex; box-sizing: border-box; }
@@ -171,13 +171,14 @@
 /* ---- the header: same as `th` ---- */
 .dg-header-row { border-bottom: var(--table-rule); }
 .dg-col {
-  background: var(--grid-header-surface);
+  background-color: var(--table-surface);
+  background-image: linear-gradient(var(--grid-header-surface), var(--grid-header-surface));
   color: var(--grid-header-text);
   font-weight: var(--grid-header-weight);
   font-size: var(--table-header-font-size);
 }
 .dg-col.dg-sortable { cursor: pointer; }
-.dg-col.dg-sortable:hover { background: var(--grid-header-hover); }
+.dg-col.dg-sortable:hover { background-image: linear-gradient(var(--grid-header-hover), var(--grid-header-hover)); }
 .dg-col.dg-col-moving { opacity: .55; }
 .dg-move-marker {
   position: absolute;
@@ -233,11 +234,14 @@
   background-color: var(--table-surface);
   background-image: linear-gradient(var(--dg-row-tint, transparent), var(--dg-row-tint, transparent));
 }
-.dg-header .dg-pinned { background: var(--grid-header-surface); }
+.dg-header .dg-pinned {
+  background-color: var(--table-surface);
+  background-image: linear-gradient(var(--grid-header-surface), var(--grid-header-surface));
+}
 /* The totals row's pinned cells keep that row's tint, over the header's surface. */
 .dg-header .dg-calcs .dg-pinned {
-  background-color: var(--grid-header-surface);
-  background-image: linear-gradient(var(--dg-calcs-tint), var(--dg-calcs-tint));
+  background-color: var(--table-surface);
+  background-image: linear-gradient(var(--dg-calcs-tint), var(--dg-calcs-tint)), linear-gradient(var(--grid-header-surface), var(--grid-header-surface));
 }
 
 /* ---- row selection: one integrated table column -------------------------- */
@@ -748,7 +752,7 @@
   color: var(--muted);
   font: inherit;
   font-size: .67rem;
-  font-weight: 750;
+  font-weight: var(--fw-medium);
   line-height: 1;
   cursor: pointer;
   transition: color var(--dur) var(--ease-in-out);
@@ -867,11 +871,8 @@
 .grid-feature-section {
   grid-column: 1 / -1;
   padding: .55rem .45rem .25rem;
-  color: var(--muted);
-  font-size: .58rem;
-  font-weight: 750;
-  letter-spacing: .07em;
-  text-transform: uppercase;
+  font-weight: var(--fw-regular);
+  color: var(--text-subtle);
 }
 
 @media (max-width: 680px) {
@@ -1670,6 +1671,19 @@
   min-height: 0;
   grid-column: 1 / -1;
 }
+/* A card that joins a section's card takes the height its rows need, up to the equal
+   share the rule above gives every card in the section. A few facts leave the card
+   already there the rest; a long list (every column hidden with Choose Columns) stops
+   at its share and scrolls, so neither card loses its rows (#1828). Where a browser
+   reads no intrinsic max-height, the card keeps its equal share, as on main. */
+.record-inspector-content .record-card.record-card-fit {
+  flex: 1 1 0;
+  max-height: max-content;
+}
+/* The footer stays put under the scrolling body, as the head stays above it. */
+.record-inspector-content .record-card-foot {
+  flex: 0 0 auto;
+}
 
 /* One section shell for every inspector tab: card titles stay fixed while
    prose, specifications, store facts, files and history scroll inside the
@@ -1732,6 +1746,18 @@
 /* Pictures, prose and the price tables are read across, not beside: they take
    the whole row however many columns the grid happens to have. */
 .record-card-wide { grid-column: 1 / -1; }
+/* Supabase's CardFooter (card.tsx@86c813ec:56-65) as Studio's table uses it: a rule
+   above, and the sentence in text-sm and foreground-muted
+   (PlatformWebhooksEndpointDetails.tsx@86c813ec:359-360), which are --fs-sm and
+   --text-subtle here. The rule parts the sentence from rows cut off mid-scroll. The
+   head's own spacing mirrors it, so no new value. */
+.record-card-foot {
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: var(--table-rule);
+  color: var(--text-subtle);
+  font-size: var(--fs-sm);
+}
 .record-card-head {
   display: flex;
   align-items: center;
@@ -1748,7 +1774,6 @@
 .record-card-title {
   margin: 0;
   font-size: var(--fs-xs, .75rem);
-  font-weight: var(--fw-heavy);
   letter-spacing: .06em;
   text-transform: uppercase;
   color: var(--text);
@@ -1809,12 +1834,10 @@
 .record-prose-title {
   margin: var(--sp-2, .5rem) 0 var(--sp-1, .25rem);
   font-size: var(--fs-sm, .8125rem);
-  font-weight: var(--fw-bold, 600);
 }
 .record-prose-section-title {
   margin: var(--sp-5) 0 var(--sp-2);
   font-size: var(--fs-sm);
-  font-weight: var(--fw-heavy);
   letter-spacing: .025em;
   line-height: var(--lh-tight);
 }
@@ -1842,7 +1865,6 @@
 .record-detail-subsection-title {
   margin: 0 0 var(--sp-3);
   font-size: var(--fs-sm);
-  font-weight: var(--fw-heavy);
   line-height: var(--lh-tight);
 }
 .record-keywords {

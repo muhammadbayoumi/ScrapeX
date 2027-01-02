@@ -220,6 +220,11 @@ class ScrapedTable:
     # skip_tokens on resume, so a paused 400-page crawl re-fetches only what
     # it has not already fetched.
     page_token: str = ""
+    # Products this table's connector met and deliberately did not emit. Not in
+    # to_payload, like warnings. A complete crawl marks what it did not find as
+    # no longer listed (ingest.mark_unlisted_products), and a product it refused
+    # is on the site all the same: madar's "publishes a price RANGE" is not gone.
+    refused_products: list[str] = field(default_factory=list)
     # Exchange rates the SITE ITSELF publishes: ISO code -> units per USD.
     # A storefront that prices for more than one country prints the rate it
     # converts with in its own page bootstrap. That number is a fact ABOUT THE
@@ -353,6 +358,64 @@ def stopped_because(blocked: CrawlBlocked) -> str:
     return f"blocked by the site ({blocked})"
 
 
+# A stated total longer than this is not a count: no shop lists a quintillion products,
+# 18 digits is the most a signed 64-bit count holds, and Python's own limit (4,300
+# digits) sits far above it -- past that limit int() raises and takes the run with it.
+# Such a total reads as no total (#2150, finding 1).
+_TOTAL_DIGITS_AT_MOST = 18
+
+
+def census_met(met: Iterable[str], totals: Iterable[object]) -> tuple[bool, str]:
+    """Whether a walk met every product the site states it lists, and the line saying how
+    close it came (#2136).
+
+    `totals` holds the total each page the walk read stated, first to last. A walk can
+    reach the last page a site states and still miss a product: something inserted or
+    removed earlier in the sort moves one across a page edge mid-walk. An insertion
+    repeats a product on two pages, which only the distinct ids show (#1917). A removal
+    from a page already read lowers the total every later page states, and the walk then
+    meets exactly that lower total, so every page must state the same total (#1841). One
+    case still proves falsely, said by id: a product the walk already met is removed and a
+    new one is added, both between the same two page reads. The walk then misses the new
+    product, or one that the removal or a re-sort moved onto a page already read, and no
+    response shows the difference (#2144). A re-sort with nothing removed adds no id to
+    count, so a product it makes the walk miss leaves the total unmet.
+
+    A product listed with no id proves nothing, because it could be any product: one the
+    stated total counts, or one it leaves out (#2138). jsonld's `census_proven` and shopify's
+    `unnamed` decide the same. An id is missing exactly when the row builder calls a field
+    missing, None or "" (`rowspec.py:376`): a " " id lands as a product under that string,
+    so it counts as one. A total not written in ASCII digits alone proves nothing: a float,
+    a negative, a boolean, an absent or empty header. A total too long to be a count
+    proves nothing either (`_TOTAL_DIGITS_AT_MOST`): reading it with `int()` would raise
+    past Python's own 4,300-digit limit and fail the run (#2150, finding 1).
+
+    The line goes to the job log on every run, proven or not, so a source whose stated
+    total is never met shows by how much (his ruling on #2136). It names the products
+    listed with no id, so a count that meets the total never reads as a proof.
+    """
+    ids = ["" if pid is None else str(pid) for pid in met]
+    unnamed = ids.count("")
+    distinct = len(set(ids) - {""})
+    nameless = f"; {unnamed} listed with no id" if unnamed else ""
+    texts = [str(total).strip() for total in totals]   # None, True, 2.0: "None", "True", "2.0"
+    read = [int(text) for text in texts if text.isascii() and text.isdigit()
+            and len(text) <= _TOTAL_DIGITS_AT_MOST]
+    if not read:
+        return False, (f"met {distinct}, and the site stated no total to check it "
+                       f"against{nameless}")
+    if len(read) < len(texts):
+        return False, (f"met {distinct}, and {len(texts) - len(read)} of the {len(texts)} "
+                       f"pages read stated no total to check it against{nameless}")
+    if min(read) != max(read):
+        return False, (f"met {distinct}, and the pages read stated different totals, from "
+                       f"{min(read)} to {max(read)}{nameless}")
+    if unnamed:
+        return False, (f"met {distinct} of {read[0]} stated, and {unnamed} listed with no id, "
+                       "which could be any product")
+    return distinct == read[0], f"met {distinct} of {read[0]} stated"
+
+
 def declare_frontier(fetcher, pages: int) -> None:
     """"I now know I will fetch `pages` more pages" — for any fetcher, or none.
 
@@ -427,8 +490,10 @@ class RobotsRead:
     url: str
     #: The file, when it was served (200). None for no file or no answer.
     text: str | None
-    #: Why it could not be read, when it could not: "HTTP 403", "ConnectError: ...".
-    #: Empty for a 200 and for a 404, which is an answer: there is no file.
+    #: Why it could not be read, when it could not: "HTTP 403", "HTML page" (a
+    #: 200 whose body is a web page, not the file -- #1410), "ConnectError: ...".
+    #: Empty for a readable 200 and for a 404, which is an answer: there is no
+    #: file.
     unreadable: str
     #: RFC 9309 §2.3.1.4: the crawl must pause (`robots.is_unreachable`).
     unreachable: bool
@@ -999,7 +1064,21 @@ class HttpFetcher:
             assert answer is not None, "the loop ends on an answer or a failure"
             outcome = answer.status_code
             if answer.status_code == 200:
-                text = answer.text
+                if answer.headers.get("content-type", "").split(";")[0].strip().lower() \
+                        == "text/html":
+                    # A WEB PAGE IS NOT A RULES FILE (#1410, finding 3): a
+                    # single-page site answers every path with its shell --
+                    # sikaegshop's robots.txt came back as its Next.js page,
+                    # 200 text/html -- and parsing a page finds no rule, so the
+                    # look claimed a file the site never published. The owner's
+                    # ruling on #1413 names the answer: treated as if the site
+                    # had none, the tool's own rules apply, and the log says so.
+                    # A 200 is an ANSWER, not the server's or the network's
+                    # failure, so `unreachable` stays false and the crawl does
+                    # not pause (#1585's rule is for the server and the network).
+                    unreadable = "HTML page"
+                else:
+                    text = answer.text
             elif answer.status_code != 404:
                 # 404 is an ANSWER: the site has no file. Anything else means we
                 # never got to read one (#1413).

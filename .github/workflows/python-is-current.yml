@@ -15,19 +15,43 @@ name: The engine's Python is the newest stable one
 # on the board he reads, where a red scheduled run is only an email. It does not move the
 # pin itself: a new CPython is adopted in a pull request, after the suite and the
 # PyInstaller build pass on it, since a x.0 release can ship before its wheels do.
+#
+# AND IT SAYS ON THAT ISSUE WHEN THE WHEELS HAVE ARRIVED (#2045). Every week a newer one
+# exists, `tools/wheels_for_python.py` asks pip, wheels only, whether every dependency
+# installs on it on Windows x64. It comments which ones have no wheel yet, again only when
+# that list changes, and once more when the list is empty; a comment is its only write.
+# THE JOB RUNS ON WINDOWS, UNDER THE NEWEST PYTHON, BECAUSE OF THAT CHECK: pip judges a
+# dependency's markers (`sys_platform`, `python_version`) against the interpreter running
+# it, so on Linux, or under the pinned Python, it would check another set of packages
+# than the one his PC installs.
 
 on:
   schedule:
     - cron: "0 6 * * 1"   # Mondays 06:00 UTC
   workflow_dispatch:
+    inputs:
+      python:
+        description: "Only check the Windows wheels for this Python (MAJOR.MINOR, such as 3.14). Files nothing and comments nothing."
+        type: string
+        default: ""
 
 permissions:
   contents: read
   issues: write
 
+# One run at a time: two at once would both find no record on the issue and both comment.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   newest:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    # A hang, not a slow index: the set, then each of its 18 requirements alone, two more
+    # for each package a conflict lists, then one control per missing name -- 20
+    # resolutions took 25 s here on 2026-11-29, and for 3.16, which no version-specific
+    # wheel exists for yet, 31 took 111 s on 2026-12-01.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - id: newest-python
@@ -36,6 +60,8 @@ jobs:
           python-version: "3.x"
           check-latest: true
       - name: Compare with .python-version, and record a newer one as an issue
+        id: compare
+        if: github.event_name != 'workflow_dispatch' || inputs.python == ''
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -49,17 +75,38 @@ jobs:
             exit 0
           fi
           title="Python $newest is out and the engine is on $pinned"
-          open=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq 'length')
-          if [ "$open" != "0" ]; then
-            echo "Already recorded: $title"
-            exit 0
-          fi
+          # Only an issue this token opened: on a public repository anyone can file this title.
+          issue=$(gh issue list --state open --author app/github-actions --search "\"$title\" in:title" --json number --jq 'map(.number) | min // empty')
           body=$(printf '%s\n' \
             "Opened by \`.github/workflows/python-is-current.yml\`: \`actions/setup-python\` resolves \`3.x\` to **$newest**, and \`.python-version\` says **$pinned**." \
             "" \
             "The rule is that the engine is always upgraded. The move is one line — \`.python-version\` — plus \`requires-python\` and ruff's \`target-version\` in \`pyproject.toml\`, which \`tests/test_one_python_version.py\` will name if they are missed." \
             "" \
-            "Before it merges: the full suite passes on $newest, every dependency installs on it, and \`packaging/build_engine.py\` builds the engine with PyInstaller on it. A x.0 release can arrive before its wheels do; if one is missing, say which here and wait for it rather than pinning around it." \
+            "Before it merges: the full suite passes on $newest, every dependency installs on it, and \`packaging/build_engine.py\` builds the engine with PyInstaller on it. A x.0 release can arrive before its wheels do, so this workflow comments here which dependencies have no Windows wheel for $newest yet (\`tools/wheels_for_python.py\`), again whenever that list changes, and once more when it is empty. Wait for a missing one rather than pinning around it." \
             "" \
             "The pin does not move the engine he runs. On each of his machines that engine runs from source, through a native-host launcher that names its interpreter once, when it is registered (\`write_launcher\` in \`scrapex/nativehost.py\`). With his OK, on each machine: install CPython $newest; with it, \`pip install -e .\` with the extras the old interpreter has (the engine does not start without \`[ui]\`); and re-register the native host from it, \`python -m scrapex.cli install-native-host\`, naming every extension id its manifest allows today, because that command replaces the list. The panel's re-link cannot do this step: it keeps the interpreter that is already running. Until a machine has done it, its engine is behind the pin.")
-          gh issue create --title "$title" --body "$body"
+          if [ -n "$issue" ]; then
+            echo "Already recorded: $title (#$issue)"
+          else
+            url=$(gh issue create --title "$title" --body "$body")
+            issue=${url##*/}
+          fi
+          case "$issue" in
+            ''|*[!0-9]*) echo "No issue number to record the wheels on: '$issue'" >&2; exit 1 ;;
+          esac
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
+          echo "issue=$issue" >> "$GITHUB_OUTPUT"
+      - name: Say on that issue which dependencies have no Windows wheel for it yet, when that changes
+        if: steps.compare.outputs.issue != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEWEST: ${{ steps.compare.outputs.newest }}
+          ISSUE: ${{ steps.compare.outputs.issue }}
+        shell: bash
+        run: python tools/wheels_for_python.py --python "$NEWEST" --issue "$ISSUE"
+      - name: Only check the Windows wheels for the Python asked for, and write nothing
+        if: github.event_name == 'workflow_dispatch' && inputs.python != ''
+        env:
+          ASKED: ${{ inputs.python }}
+        shell: bash
+        run: python tools/wheels_for_python.py --python "$ASKED"

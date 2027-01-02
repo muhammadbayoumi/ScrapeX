@@ -36,8 +36,10 @@ from fastapi.testclient import TestClient
 
 from scrapex.databases import DatabaseRegistry, EngineDatabase
 from scrapex.extract import service
+from scrapex.fields import COLUMNS_ON_THE_CARD
 from scrapex.extract.models import ApprovalField, CandidateApproval, SnapshotCreate
 from scrapex.extract.muqawil import listing_candidate
+from scrapex.publish import workbook_tables
 from scrapex.webui.app import create_app
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "muqawil"
@@ -52,9 +54,16 @@ PRICE_KEYS_FOUND_IN_THE_WILD = (
 )
 
 
-@pytest.fixture()
-def warehouse(tmp_path: Path):
-    """One approved `contractors` dataset, and the registry that holds it."""
+#: Two of the directory's fields approved under the keys a price table sends to the
+#: card, with the headings that `extract/html_table.py`'s `_field_key` turns into them.
+CARD_NAMED = {"membership_level": ("stock_quantity", "Stock quantity"),
+              "customer_rating_count": ("observations", "Observations")}
+
+
+def approved(tmp_path: Path, renamed: dict[str, tuple[str, str]] | None = None):
+    """One approved `contractors` dataset, and the registry that holds it. `renamed`
+    approves a detected field under another key and heading, as the panel's review may."""
+    renamed = renamed or {}
     registry = DatabaseRegistry(EngineDatabase(tmp_path / "scrapex-engine.db"),
                                 pointer_file=tmp_path / "databases.json")
     registry.initialize()
@@ -71,7 +80,8 @@ def warehouse(tmp_path: Path):
                 site_display_name="SCA", dataset_key="contractors",
                 dataset_name="Contractors",
                 fields=[ApprovalField(
-                    field_key=f.field_key, display_name=f.source_name,
+                    field_key=renamed.get(f.field_key, (f.field_key,))[0],
+                    display_name=renamed.get(f.field_key, (None, f.source_name))[1],
                     data_type="text",
                     identity=(f.field_key == "contractor_id"))
                     for f in candidate.fields]),
@@ -80,6 +90,18 @@ def warehouse(tmp_path: Path):
     finally:
         conn.close()
     return registry
+
+
+@pytest.fixture()
+def warehouse(tmp_path: Path):
+    """One approved `contractors` dataset, and the registry that holds it."""
+    return approved(tmp_path)
+
+
+@pytest.fixture()
+def card_named(tmp_path: Path):
+    """The same directory, two of its fields named like a price table's card columns."""
+    return approved(tmp_path, CARD_NAMED)
 
 
 def schema_keys(registry) -> set[str]:
@@ -266,3 +288,62 @@ def test_the_observed_columns_survive_an_arrangement(warehouse):
 
     assert any(key.startswith("observed_") or "state" in key for key in drawn), (
         "the observation columns were dropped by the presentation filter")
+
+
+# ---- 3 · a field named like a price table's card column is still his to hide --
+
+def stored(registry, key: str) -> tuple[int | None, int]:
+    """The field's stored is_hidden, and how many promotions the directory holds."""
+    conn = registry.engine.connect()
+    try:
+        row = conn.execute("SELECT is_hidden FROM dataset_field WHERE source_key = "
+                           "'contractors' AND field_key = ?", (key,)).fetchone()
+        promotions = conn.execute("SELECT COUNT(*) FROM source_attribute_promotion "
+                                  "WHERE source_key = 'contractors'").fetchone()[0]
+    finally:
+        conn.close()
+    return (row[0] if row else None), promotions
+
+
+def exported(registry) -> list[str]:
+    """The header of the directory's export, the tab every export path writes."""
+    conn = registry.engine.connect()
+    try:
+        (_tab, header, _rows), = workbook_tables(conn, "contractors")
+    finally:
+        conn.close()
+    return header
+
+
+def listed(answer: dict, key: str) -> bool:
+    return next(f for f in answer["fields"] if f["field_key"] == key)["is_hidden"]
+
+
+@pytest.mark.parametrize("old_key", sorted(CARD_NAMED))
+def test_a_field_named_like_a_card_column_hides_and_shows_like_any_other(card_named,
+                                                                        old_key):
+    """A card column is a price table's (#1828), and a directory's field that shares the
+    name is only a field. #2140's merge gate found the card rule running for every
+    source: hiding the directory's «Stock quantity» answered 200 and hidden, stored
+    nothing, and the table and the export still carried it."""
+    key, heading = CARD_NAMED[old_key]
+    assert key in COLUMNS_ON_THE_CARD, "the fixture no longer names a card column"
+    assert key in {c["key"] for c in payload(card_named, cap=5)["columns"]}
+    assert heading in exported(card_named)
+
+    hidden = arrange(card_named, {"field_key": key, "hidden": True})
+
+    assert listed(hidden, key) is True
+    assert stored(card_named, key) == (1, 0), (
+        "the hide was answered and not stored, or stored as a card column's promotion")
+    result = payload(card_named, cap=5)
+    assert key not in {c["key"] for c in result["columns"]}
+    assert key in [c["key"] for c in result["moved_to_details"]]
+    assert heading not in exported(card_named), "he hid the field and the export kept it"
+
+    shown = arrange(card_named, {"field_key": key, "hidden": False})
+
+    assert listed(shown, key) is False, "the field is shown and the answer says hidden"
+    assert stored(card_named, key) == (0, 0)
+    assert key in {c["key"] for c in payload(card_named, cap=5)["columns"]}
+    assert heading in exported(card_named)
