@@ -137,7 +137,9 @@ async function loadTable(path) {
   return answer;
 }
 
-const summaryOf = (answer) => (SOURCES_TABLE ? sourceTableSummary(answer) : filterSummary(answer));
+const summaryOf = (answer) => (SOURCES_TABLE
+  ? sourceTableSummary(answer, {day: (value) => window.ScrapeXTime.format(value, "date")})
+  : filterSummary(answer));
 
 const MOVED = "The engine's address changed while the table was loading. Reload the page.";
 
@@ -381,7 +383,7 @@ function sayStages({studies_read: read, studies_published: published}) {
     }));
   box.querySelector("p")?.remove();
   if (!published) return;
-  // HOW OLD THIS IS: a list that stopped being published would read as today's.
+  // TO THE MINUTE. The line above the legend speaks only once the list has gone old.
   const when = document.createElement("p");
   when.append("Study and build state is each study's labels, published ",
     window.ScrapeXTime.node(published, "datetime"), ".");

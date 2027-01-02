@@ -26,12 +26,15 @@ export function studiesFrom(status, body) {
   if (!status) return not("GitHub did not answer");
   if (status === 404) return not("no list of studies is published yet");
   if (status !== 200) return not(`GitHub refused the read (HTTP ${status})`);
+  // AN EMPTY LIST IS REFUSED TOO: it would call every source "Under study". So is one that
+  // does not say when it was written, because the page could not say how old it is.
   const studies = body?.studies;
-  if (!Array.isArray(studies) || !studies.every((one) => Number.isInteger(one?.number)
-      && typeof one.title === "string" && Array.isArray(one.labels))) {
+  if (!Array.isArray(studies) || !studies.length || Number.isNaN(Date.parse(body.published_at))
+      || !studies.every((one) => Number.isInteger(one?.number)
+        && typeof one.title === "string" && Array.isArray(one.labels))) {
     return not("the published list could not be read");
   }
-  return {studies, published: String(body.published_at || ""), why: ""};
+  return {studies, published: String(body.published_at), why: ""};
 }
 
 export const SOURCE_TABLE_COLUMNS = Object.freeze([
@@ -52,9 +55,9 @@ export const SOURCE_TABLE_COLUMNS = Object.freeze([
   {key: "country", label: "Country", width: 160},
   {key: "connector", label: "Connector", width: 220},
   {key: "products", label: "Products", width: 170},
-  {key: "cadence", label: "Cadence", width: 170},
   {key: "currency", label: "Currency", width: 170},
-  {key: "vat", label: "VAT", width: 190},
+  //: NOT "tax": grid.js draws that key from a price row's own verdict.
+  {key: "tax_proved", label: "Tax", width: 270},
   {key: "robots", label: "Robots (ScrapeX)", width: 270},
   {key: "pace", label: "Pace (ScrapeX)", width: 200},
   {key: "key", label: "Key", width: 280},
@@ -64,13 +67,9 @@ const CATEGORY_WORDS = {products: "Products", organizations: "Organizations", te
   exchange_rates: "Exchange rates"};
 //: A bank's rates: stored in their own table, sold by nobody, opened by no page yet.
 const RATES_FAMILY = "central-bank-rates";
-//: Furthest along first. Each is one or two words, as `badge.mdx` asks of a Badge.
-const STAGE_ORDER = ["Active", "Built", "Partly built", "In build", "Needs you", "Not built",
-  "Study stopped", "Under study"];
 //: Edit source's own select, `app.html`, one spelling.
 const ROBOTS_WORDS = {default: "Use the tool default", obey: "Obey this site's robots.txt",
   custom: "A custom rule for this site"};
-const VAT_WORDS = {incl: "Prices include VAT", excl: "Prices exclude VAT"};
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 //: What "Not built" can say when no study was read: that the source was studied is not known.
@@ -81,16 +80,24 @@ export function stageSentences(studiesRead) {
   return studiesRead ? STAGE_SENTENCES : {...STAGE_SENTENCES, "Not built": NOT_BUILT_UNREAD};
 }
 
+//: IN THE ORDER THE LIST OPENS IN. THE TWO THAT MOVE COME FIRST, here and on a row: nothing
+//: else on a row says either, while Tables, Stored and Scheduled runs still say what is built.
+//: The rest are furthest along first. Each is one or two words, as `badge.mdx` asks of a Badge.
 export const STAGE_SENTENCES = Object.freeze({
+  "Needs you": "Its study or its build has a question only you can answer, built or not.",
+  "In build": "A session is building it, or more of it, as marked on its study.",
   Active: "A collector exists and a stored schedule runs it.",
   Built: "A collector exists and no schedule runs it.",
   "Partly built": "Some of its tables are built and some are not.",
-  "In build": "A session is building it, as marked on its study.",
-  "Needs you": "Its study or its build has a question only you can answer.",
   "Not built": "Studied. No collector exists yet and nobody is marked as building it.",
   "Study stopped": "A study was filed and could not read the site.",
   "Under study": "On the list. No study of it is filed yet.",
 });
+const STAGE_ORDER = Object.keys(STAGE_SENTENCES);
+
+//: THE LIST IS WRITTEN EVERY DAY, changed or not. One older than this has stopped being
+//: written, and its stages would otherwise read as today's.
+const LIST_IS_OLD_MS = 2 * 86_400_000;
 
 /** BUILD: these two move out of app.js into a shared module, so one rule answers both. */
 export function scheduleLabel(sched) {
@@ -124,8 +131,10 @@ function parsedStudies(studies) {
 }
 
 function studyOf(domain, studies) {
+  // THE STUDY THAT SAYS WHAT THE STAGE SAYS COMES FIRST: the first link is the one to open.
   const mine = studies.filter((one) => one.host
-    && (one.host === domain || one.host.endsWith("." + domain)));
+    && (one.host === domain || one.host.endsWith("." + domain)))
+    .sort((a, b) => b.needs - a.needs || b.building - a.building);
   if (!mine.length) return null;
   return {
     issues: mine.map((one) => one.issue), says: mine.map((one) => one.says).join(" · "),
@@ -135,6 +144,7 @@ function studyOf(domain, studies) {
   };
 }
 
+/** What one TABLE has come to. A label on the study speaks for the parts nobody has built. */
 export function stageOf(row, sched, study, studiesRead) {
   if (row.implemented) {
     const scheduled = !row.kind && scheduleLabel(sched) !== "Not scheduled"
@@ -143,9 +153,18 @@ export function stageOf(row, sched, study, studiesRead) {
   }
   if (!studiesRead) return "Not built";
   if (!study) return "Under study";
-  if (study.stopped) return "Study stopped";
   if (study.needs) return "Needs you";
-  return study.building ? "In build" : "Not built";
+  if (study.building) return "In build";
+  return study.stopped ? "Study stopped" : "Not built";
+}
+
+/** What a SOURCE has come to: what moves first, then what its tables say together. */
+function sourceStage(tables, partly, study) {
+  if (study?.needs) return "Needs you";
+  if (study?.building) return "In build";
+  if (partly) return "Partly built";
+  const stages = new Set(tables.map((one) => one.stage));
+  return stages.size > 1 && stages.has("Active") ? "Built" : tables[0].stage;
 }
 
 export function stageTone(stage) {
@@ -190,8 +209,8 @@ function emptyFacts() {
   return {url: "", address: "", name: "", name_ar: "", tables: "", study: "", study_issues: [],
     study_says: "", observations: null, stored_unit: "", stored_rank: null, table_url: "",
     last_crawl: "", last_crawl_word: "", last_error: "", last_success: "", crawl_unknown: false,
-    scheduled: "", country: "", connector: "", products: null, cadence: "", currency: "",
-    vat: "", robots: "", pace: "", key: ""};
+    scheduled: "", country: "", connector: "", products: null, currency: "",
+    tax_proved: "", robots: "", pace: "", key: ""};
 }
 
 function cells(row, source, stage, sched) {
@@ -219,16 +238,24 @@ function cells(row, source, stage, sched) {
     last_success: row.last_success?.started_at || "",
     scheduled: !label || label === "Not scheduled" || scheduledRunsOn(row, sched)
       ? label : `${label} · Off`,
-    country: row.country === "*" ? "Worldwide" : row.country || "",
+    country: countries(row.countries),
     connector: connector(row),
     products: built && !row.kind && !rates ? Number(row.products || 0) : null,
-    // A LIST ENTRY MUST NAME ALL THREE, so a source nobody has built holds a placeholder.
-    cadence: (built && row.cadence) || "", currency: (built && row.currency) || "",
-    vat: built && !rates ? VAT_WORDS[row.vat_mode] || "" : "",
+    // A LIST ENTRY MUST NAME A CURRENCY AND A TAX, so an unbuilt source holds placeholders.
+    currency: !built ? "" : row.currency_per_row ? "By country" : row.currency || "",
+    // THE DATA PAGE'S OWN SENTENCE (scrapex/tax.py): what the source's evidence proves.
+    tax_proved: built && !rates ? row.tax || "" : "",
     robots: ROBOTS_WORDS[row.robots] || String(row.robots || ""),
     pace: built ? (row.crawl_pace_s ? `${row.crawl_pace_s} s` : "Use the tool default") : "",
     key: row.source_key,
   };
+}
+
+/** One country, all of them, or how many a source names. Nothing declared says nothing. */
+function countries(named) {
+  if (!named?.length) return "";
+  if (named.includes("*")) return "Worldwide";
+  return named.length === 1 ? named[0] : `${named.length} countries`;
 }
 
 /** What a card folds (`coverage`, R-47) is a table of its source too, with its own count. */
@@ -276,14 +303,11 @@ function tableRow(group, schedules, studies, studiesRead) {
   const planned = study?.tables || (tables.length > 1 && built < tables.length ? tables.length : 0);
   const count = planned ? `${built} of ${planned}` : built ? String(built) : "";
   const partly = planned ? built > 0 && built < planned : false;
+  const stage = sourceStage(tables, partly, study);
   if (tables.length === 1) {
-    const only = cells(first, title, stageFor(first), schedules.get(first.source_key));
-    const stage = partly ? "Partly built" : only.stage;
-    return withStudy({...only, stage, stage_rank: rankOf(stage), tables: count}, study);
+    return withStudy({...cells(first, title, stage, schedules.get(first.source_key)),
+      tables: count}, study);
   }
-  const stages = new Set(tables.map((one) => one.stage));
-  const stage = partly ? "Partly built" : stages.size === 1 ? tables[0].stage
-    : stages.has("Active") ? "Built" : tables[0].stage;
   const facts = alone ? cells(first, title, stage, schedules.get(first.source_key)) : {};
   return withStudy({
     ...emptyFacts(), ...facts,
@@ -325,8 +349,9 @@ export function sourceTable(sources,
     studies_published: published, why_no_studies: why};
 }
 
-/** "96 sources, 19 tables: 4 active, ..." One count per domain, furthest along first. */
-export function sourceTableSummary(table) {
+/** "96 sources, 19 tables: 1 needs you, ..." One count per domain, in the list's own order.
+ *  `day` writes a moment as the page does, in his own time zone. */
+export function sourceTableSummary(table, {now = Date.now(), day = String} = {}) {
   const rows = table?.rows || [];
   if (!rows.length) return "No sources yet. Add one from Library.";
   const counts = new Map();
@@ -344,6 +369,9 @@ export function sourceTableSummary(table) {
   const notes = [];
   if (table.studies_read === false) {
     notes.push(`Study and build state not read: ${table.why_no_studies || "GitHub did not answer"}.`);
+  } else if (now - Date.parse(table.studies_published) > LIST_IS_OLD_MS) {
+    notes.push(`Study and build state is from ${day(table.studies_published)} `
+      + "and may have changed since.");
   }
   if (table.schedules_read === false) notes.push("Schedules not read, so nothing reads as active.");
   const lost = table.unmatched || [];

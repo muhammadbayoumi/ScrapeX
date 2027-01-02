@@ -58,6 +58,7 @@ from .. import (
     tenders,
 )
 from .. import db as dbmod
+from .. import tax as taxes
 from .. import jobs as jobs_module
 from .. import version as engine_version
 from ..capture import capture_source, crawl_settings
@@ -2392,6 +2393,23 @@ def create_app(
     #: `crawl_run` says `success`, `partial`, `failed`; the panel's job words are these.
     _RUN_STATUS = {"success": "completed", "partial": "partially_completed", "failed": "failed"}
 
+    def _declared(entry: SourceEntry) -> dict:
+        """Country, currency and tax as the manifest declares and proves them (#1956).
+
+        `default_region` DEFAULTS to "*": a source that leaves it there carries country and
+        currency on each row (config.py), and its own `currency` is only a fallback --
+        globalpetrolprices.com declares USD and its stored prices are in 131 currencies. Tax is
+        what its evidence proves, in the Data page's own sentence: `vat_mode` alone is a claim.
+        """
+        one_market = "default_region" in entry.model_fields_set
+        named = {region for rule in entry.extract if "regions" in rule.model_fields_set
+                 for region in rule.regions}
+        proved = [taxes.TaxState(spec.evidence, (spec.vat_mode or entry.vat_mode).value,
+                                 spec.rate_pct, "", "", "*", "*").label() for spec in entry.tax]
+        return {"countries": [entry.default_region] if one_market else sorted(named),
+                "currency_per_row": not one_market,
+                "tax": " and ".join(dict.fromkeys(proved)) or taxes.UNVERIFIED.label()}
+
     def _source_table_facts(rows: list[dict]) -> list[dict]:
         """What the Library's sources table reads and no other screen does (#1956).
 
@@ -2425,7 +2443,7 @@ def create_app(
                 rules = source_settings.effective(conn, site, shipped) if shipped else None
                 row.update(category=categories.get(site, ""),
                            robots=rules.robots.value if rules else "",
-                           crawl_pace_s=rules.crawl_pace_s if rules else None, country="")
+                           crawl_pace_s=rules.crawl_pace_s if rules else None)
         finally:
             conn.close()
         return rows
@@ -2460,9 +2478,7 @@ def create_app(
                 "category": entry.category.value,
                 "robots": rules[entry.source_key].robots.value,
                 "crawl_pace_s": rules[entry.source_key].crawl_pace_s,
-                # `default_region` DEFAULTS to "*", so only a declared one is a statement.
-                "country": (entry.default_region
-                            if "default_region" in entry.model_fields_set else ""),
+                **_declared(entry),
                 # A per-source CAPABILITY, not a universal mode: the panel
                 # offers History backfill only where this is true.
                 "supports_history": supports_history(entry.family),
